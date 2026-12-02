@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"netshift/internal/model"
+	"netshift/internal/netcfg"
 )
 
 // File names, next to the executable as the original tool keeps them.
@@ -39,9 +40,10 @@ func (s *Store) backupPath(t time.Time) string {
 	return filepath.Join(s.Dir, fmt.Sprintf("ip.dat.bak-%s", t.Format("20060102-150405")))
 }
 
-// Load reads the profiles from ip.dat. A missing file is not an error and
-// yields no profiles. A file that does not parse is backed up and ignored, so
-// a stale file never stops the app.
+// Load reads the profiles from ip.dat, whatever encoding an editor left it
+// in (see netcfg.DecodeText). A missing file is not an error and yields no
+// profiles. A file that does not parse is backed up and ignored, so a stale
+// file never stops the app.
 func (s *Store) Load() ([]model.Profile, error) {
 	raw, err := os.ReadFile(s.profilePath())
 	if err != nil {
@@ -50,19 +52,23 @@ func (s *Store) Load() ([]model.Profile, error) {
 		}
 		return nil, err
 	}
-	profiles, perr := parseINI(string(raw))
+	profiles, perr := parseINI(netcfg.DecodeText(raw))
 	if perr != nil {
 		_ = os.WriteFile(s.backupPath(time.Now()), raw, 0o644)
-		return nil, fmt.Errorf("%s 无法解析（已备份）：%w", ProfileFile, perr)
+		return nil, fmt.Errorf("%s 无法解析（原文件已备份为 ip.dat.bak-时间戳）：%w", ProfileFile, perr)
 	}
 	model.SortProfiles(profiles)
 	return profiles, nil
 }
 
-// Save writes the profiles to ip.dat. It writes a temporary file and renames
-// it over the old one, so an interrupted save leaves the previous file whole.
+// Save writes the profiles to ip.dat as UTF-8 with a byte order mark: the
+// Notepad of Windows 10 1607 to 1809 reads a BOM-less UTF-8 file as ANSI and
+// would turn every Chinese profile name into mojibake the moment the user
+// looks at the file and saves it. It writes a temporary file and renames it
+// over the old one, so an interrupted save leaves the previous file whole.
 func (s *Store) Save(profiles []model.Profile) error {
 	var b strings.Builder
+	b.WriteString("\ufeff")
 	b.WriteString("; NetShift 配置文件\n")
 	b.WriteString("; 每个 [方案名] 是一份可应用的配置，日期格式为 RFC3339\n")
 	for i, p := range profiles {
@@ -91,12 +97,12 @@ func (s *Store) Save(profiles []model.Profile) error {
 }
 
 func writeSection(b *strings.Builder, p model.Profile) {
-	fmt.Fprintf(b, "[%s]\n", p.Name)
+	fmt.Fprintf(b, "[%s]\n", strings.ToValidUTF8(p.Name, "\uFFFD"))
 	kv := func(k, v string) {
 		if v == "" {
 			return
 		}
-		fmt.Fprintf(b, "%s=%s\n", k, v)
+		fmt.Fprintf(b, "%s=%s\n", k, strings.ToValidUTF8(v, "\uFFFD"))
 	}
 	kv("Location", p.Location)
 	kv("Adapter", p.Adapter)
@@ -121,14 +127,33 @@ func writeSection(b *strings.Builder, p model.Profile) {
 }
 
 // parseINI reads the section-per-profile INI the app writes. Unknown keys are
-// ignored so a newer file still loads. Strips UTF-8 BOM if present.
+// ignored so a newer file still loads, and a few hand-written aliases (ip,
+// mask, gateway, dns1, dns2) are accepted next to NetShift's own keys. A
+// section whose keys are none of these is the original tool's obfuscated
+// ip.dat: loading it would only produce blank profiles, so it is an error,
+// and Load backs the file up instead.
 func parseINI(raw string) ([]model.Profile, error) {
 	raw = strings.TrimPrefix(raw, "\ufeff")
 	var (
-		out []model.Profile
-		cur *model.Profile
+		out        []model.Profile
+		cur        *model.Profile
+		sectionNo  int      // 1-based number of the section being read
+		curKeys    int      // key=value lines it holds
+		curKnown   int      // of which NetShift recognizes
+		curUnknown []string // the others, for the error message
 	)
 	lineNo := 0
+	closeSection := func() error {
+		if cur == nil {
+			return nil
+		}
+		if curKeys > 0 && curKnown == 0 {
+			return fmt.Errorf("第 %d 个方案 [%s] 的 %d 个键（%s）均不是 NetShift 配置键，疑似原版工具的 ip.dat",
+				sectionNo, cur.Name, curKeys, strings.Join(curUnknown, "、"))
+		}
+		out = append(out, *cur)
+		return nil
+	}
 	for _, line := range strings.Split(raw, "\n") {
 		lineNo++
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
@@ -139,10 +164,12 @@ func parseINI(raw string) ([]model.Profile, error) {
 			if !strings.HasSuffix(line, "]") {
 				return nil, fmt.Errorf("第 %d 行缺少 ]", lineNo)
 			}
-			if cur != nil {
-				out = append(out, *cur)
+			if err := closeSection(); err != nil {
+				return nil, err
 			}
+			sectionNo++
 			cur = &model.Profile{Name: strings.TrimSpace(line[1 : len(line)-1])}
+			curKeys, curKnown, curUnknown = 0, 0, nil
 			continue
 		}
 		if cur == nil {
@@ -154,6 +181,7 @@ func parseINI(raw string) ([]model.Profile, error) {
 		}
 		key := strings.ToLower(strings.TrimSpace(line[:i]))
 		val := strings.TrimSpace(line[i+1:])
+		known := true
 		switch key {
 		case "location":
 			cur.Location = val
@@ -185,12 +213,51 @@ func parseINI(raw string) ([]model.Profile, error) {
 			if t, err := time.Parse(time.RFC3339, val); err == nil {
 				cur.UpdatedAt = t
 			}
+		// Hand-written or older aliases, honoured only where NetShift's own
+		// key did not already fill the field.
+		case "ip":
+			if len(cur.IPv4) == 0 {
+				cur.IPv4 = splitList(val, "|")
+			}
+		case "mask":
+			if len(cur.Masks) == 0 {
+				cur.Masks = splitList(val, "|")
+			}
+		case "gateway":
+			if len(cur.Gateways) == 0 {
+				for _, s := range splitList(val, ";") {
+					if g, err := model.ParseGateway(s); err == nil {
+						cur.Gateways = append(cur.Gateways, g)
+					}
+				}
+			}
+		case "dns1", "dns2":
+			if val != "" && !containsString(cur.DNS, val) {
+				cur.DNS = append(cur.DNS, val)
+			}
+		default:
+			known = false
+			curUnknown = append(curUnknown, key)
+		}
+		curKeys++
+		if known {
+			curKnown++
 		}
 	}
-	if cur != nil {
-		out = append(out, *cur)
+	if err := closeSection(); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// containsString reports whether list holds s exactly.
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func splitList(s, sep string) []string {
@@ -217,7 +284,8 @@ func (s *Store) LegacyExists() bool {
 
 // ImportLegacy turns ip_history.txt into profiles. The file's lines hold
 // 地点,系统名,网卡,IP,掩码,网关,首选DNS,备用DNS with 未填写 for empty values;
-// older 7-field lines have no 系统名.
+// older 7-field lines have no 系统名. The batch script wrote it in the ANSI
+// code page (GBK on a Chinese Windows), which DecodeText reads.
 func (s *Store) ImportLegacy() ([]model.Profile, error) {
 	raw, err := os.ReadFile(s.legacyPath())
 	if err != nil {
@@ -226,7 +294,7 @@ func (s *Store) ImportLegacy() ([]model.Profile, error) {
 		}
 		return nil, err
 	}
-	text := strings.TrimPrefix(string(raw), "\ufeff")
+	text := netcfg.DecodeText(raw)
 	var out []model.Profile
 	used := map[string]bool{}
 	for _, line := range strings.Split(text, "\n") {
@@ -371,7 +439,8 @@ func (s *Store) AppendLog(text string) error {
 }
 
 // ReadRecentLog returns up to the last maxLines lines of network_config.log.
-// Missing file returns "", nil.
+// Missing file returns "", nil. The log may hold GBK entries from the batch
+// script above UTF-8 entries from this app; DecodeText sorts that out.
 func (s *Store) ReadRecentLog(maxLines int) (string, error) {
 	raw, err := os.ReadFile(s.LogPath())
 	if err != nil {
@@ -380,7 +449,7 @@ func (s *Store) ReadRecentLog(maxLines int) (string, error) {
 		}
 		return "", err
 	}
-	text := strings.TrimPrefix(string(raw), "\ufeff")
+	text := netcfg.DecodeText(raw)
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if maxLines > 0 && len(lines) > maxLines {

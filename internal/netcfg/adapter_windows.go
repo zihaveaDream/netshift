@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -22,8 +21,10 @@ import (
 // defaultCmdTimeout protects every external command from hanging indefinitely.
 const defaultCmdTimeout = 30 * time.Second
 
-// List returns the machine's IPv4 connections, up ones first, then by name.
-// Loopback and adapters without a connection name are skipped.
+// List returns the machine's IPv4 connections, each classified as physical,
+// virtual or VPN and ordered by SortAdapters: connected Wi-Fi and Ethernet
+// first, virtual and VPN adapters after them. Loopback and adapters without
+// a connection name are skipped.
 func List() ([]Adapter, error) {
 	addrs, err := adapterAddresses()
 	if err != nil {
@@ -39,12 +40,13 @@ func List() ([]Adapter, error) {
 		}
 		out = append(out, a)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Up != out[j].Up {
-			return out[i].Up
-		}
-		return out[i].Name < out[j].Name
-	})
+	// One pass over the driver class key tells every adapter apart; reading it
+	// per adapter would open the same registry key N times.
+	classInfos := adapterClassInfos()
+	for i := range out {
+		out[i].ApplyClassification(classInfos[strings.ToLower(out[i].GUID)])
+	}
+	SortAdapters(out)
 	return out, nil
 }
 
@@ -125,6 +127,48 @@ func adapterAddresses() ([]Adapter, error) {
 		err = fmt.Errorf("GetAdaptersAddresses 缓冲区不足")
 	}
 	return nil, err
+}
+
+// adapterClassKey is the driver class of network adapters; each subkey is one
+// installed adapter instance with its NetCfgInstanceId, Characteristics and
+// ComponentId values.
+const adapterClassKey = `SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}`
+
+// adapterClassInfos reads every installed adapter's driver entry, keyed by its
+// NetCfgInstanceId in lower case without braces, the way GetAdaptersAddresses
+// reports it. Subkeys that cannot be opened (Properties, Configuration) are
+// skipped, and so is a value that is missing.
+func adapterClassInfos() map[string]AdapterClassInfo {
+	root, err := registry.OpenKey(registry.LOCAL_MACHINE, adapterClassKey, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	names, err := root.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]AdapterClassInfo)
+	for _, name := range names {
+		key, err := registry.OpenKey(registry.LOCAL_MACHINE, adapterClassKey+`\`+name, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		guid, _, errGUID := key.GetStringValue("NetCfgInstanceId")
+		char, _, errChar := key.GetIntegerValue("Characteristics")
+		component, _, _ := key.GetStringValue("ComponentId")
+		key.Close()
+		if errGUID != nil || guid == "" {
+			continue
+		}
+		info := AdapterClassInfo{ComponentID: component}
+		if errChar == nil {
+			info.HasCharacteristics = true
+			info.Characteristics = uint32(char)
+		}
+		out[strings.ToLower(strings.Trim(guid, "{}"))] = info
+	}
+	return out
 }
 
 // guidOf returns the adapter's registry GUID, the {XXXXXXXX-...} string
@@ -295,6 +339,9 @@ func AwaitAdapter(ctx context.Context, name string, interval time.Duration, pred
 func IsElevated() bool {
 	shell32 := windows.NewLazySystemDLL("shell32.dll")
 	isUserAnAdmin := shell32.NewProc("IsUserAnAdmin")
+	if err := isUserAnAdmin.Find(); err != nil {
+		return false
+	}
 	r, _, _ := isUserAnAdmin.Call()
 	return r != 0
 }
@@ -303,6 +350,9 @@ func IsElevated() bool {
 func RelaunchAsAdmin(exe string, args []string) error {
 	shell32 := windows.NewLazySystemDLL("shell32.dll")
 	shellExecute := shell32.NewProc("ShellExecuteW")
+	if err := shellExecute.Find(); err != nil {
+		return err
+	}
 	verb, err := windows.UTF16PtrFromString("runas")
 	if err != nil {
 		return err
@@ -332,12 +382,24 @@ func RelaunchAsAdmin(exe string, args []string) error {
 // EnableDPIAwareness makes the process draw at the display's real resolution
 // instead of being scaled up as a bitmap, which is what makes text blurry on a
 // 150% or 200% display. It must run before the first window is created.
+//
+// Three levels, each tried only when the previous one is missing or refused:
+// per-monitor v2 (Windows 10 1703+), per-monitor (Windows 8.1 and Windows 10
+// 1607, through shcore.dll), then system-wide (Vista+).
 func EnableDPIAwareness() {
 	user32 := windows.NewLazySystemDLL("user32.dll")
+	shcore := windows.NewLazySystemDLL("shcore.dll")
 	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, Windows 10 1703 and later.
 	const perMonitorV2 = ^uintptr(3) // -4 as UINT_PTR
 	if proc := user32.NewProc("SetProcessDpiAwarenessContext"); proc.Find() == nil {
 		if ret, _, _ := proc.Call(perMonitorV2); ret != 0 {
+			return
+		}
+	}
+	// PROCESS_PER_MONITOR_DPI_AWARE = 2; the call returns an HRESULT, S_OK is 0.
+	const processPerMonitorDPIAware = 2
+	if proc := shcore.NewProc("SetProcessDpiAwareness"); proc.Find() == nil {
+		if ret, _, _ := proc.Call(processPerMonitorDPIAware); ret == 0 {
 			return
 		}
 	}
@@ -354,17 +416,13 @@ func IPOf(s string) net.IP { return net.ParseIP(strings.TrimSpace(s)) }
 // it opens on.
 func WorkAreaDIPs() (width, height int, scale float64) {
 	user32 := windows.NewLazySystemDLL("user32.dll")
-	getDpiForSystem := user32.NewProc("GetDpiForSystem")
 	systemParametersInfo := user32.NewProc("SystemParametersInfoW")
-
-	dpi := uint32(96)
-	if err := getDpiForSystem.Find(); err == nil {
-		if v, _, _ := getDpiForSystem.Call(); v > 0 {
-			dpi = uint32(v)
-		}
-	}
+	dpi := systemDPI()
 	scale = float64(dpi) / 96
 
+	if err := systemParametersInfo.Find(); err != nil {
+		return 0, 0, scale
+	}
 	const spiGetWorkArea = 0x0030
 	var rect [4]int32 // left, top, right, bottom
 	if ret, _, _ := systemParametersInfo.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rect[0])), 0); ret == 0 {
@@ -375,11 +433,42 @@ func WorkAreaDIPs() (width, height int, scale float64) {
 	return w, h, scale
 }
 
+// systemDPI returns the system DPI: GetDpiForSystem where Windows 10 1607+
+// has it, otherwise the screen's LOGPIXELSX through a device context, and 96
+// when neither answers.
+func systemDPI() uint32 {
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	if proc := user32.NewProc("GetDpiForSystem"); proc.Find() == nil {
+		if v, _, _ := proc.Call(); v > 0 {
+			return uint32(v)
+		}
+	}
+	getDC := user32.NewProc("GetDC")
+	releaseDC := user32.NewProc("ReleaseDC")
+	getDeviceCaps := windows.NewLazySystemDLL("gdi32.dll").NewProc("GetDeviceCaps")
+	if getDC.Find() != nil || releaseDC.Find() != nil || getDeviceCaps.Find() != nil {
+		return 96
+	}
+	dc, _, _ := getDC.Call(0)
+	if dc == 0 {
+		return 96
+	}
+	defer releaseDC.Call(0, dc)
+	const logPixelsX = 88
+	if v, _, _ := getDeviceCaps.Call(dc, logPixelsX); v > 0 {
+		return uint32(v)
+	}
+	return 96
+}
+
 // MessageBox shows an error dialog, for the cases where the app cannot start
 // its window (no console is visible in a GUI build).
 func MessageBox(title, text string) {
 	user32 := windows.NewLazySystemDLL("user32.dll")
 	messageBox := user32.NewProc("MessageBoxW")
+	if err := messageBox.Find(); err != nil {
+		return
+	}
 	t, err1 := windows.UTF16PtrFromString(title)
 	b, err2 := windows.UTF16PtrFromString(text)
 	if err1 != nil || err2 != nil {

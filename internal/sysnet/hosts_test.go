@@ -5,8 +5,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 )
+
+// utf16LE encodes s as UTF-16LE units without a byte order mark.
+func utf16LE(s string) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 2*len(units))
+	for i, u := range units {
+		out[2*i], out[2*i+1] = byte(u), byte(u>>8)
+	}
+	return out
+}
 
 func TestParseToggleAddDeleteHosts(t *testing.T) {
 	sample := "# Copyright comment\r\n\r\n127.0.0.1 localhost\r\n# 10.0.0.5 api.internal # staging\r\n# just a note line\r\n"
@@ -68,6 +79,33 @@ func TestHostsSaveRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".netshift.bak"); err != nil {
 		t.Error("backup file was not created")
+	}
+}
+
+// TestLoadHostsUTF16LEBOM reads a hosts file saved by Notepad's "Unicode"
+// encoding: UTF-16LE with a byte order mark, Chinese comment included.
+func TestLoadHostsUTF16LEBOM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	content := "127.0.0.1 localhost\r\n10.0.0.5 api.local # 中文备注\r\n"
+	raw := append([]byte{0xFF, 0xFE}, utf16LE(content)...)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hf, err := LoadHosts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hf.Entries) != 2 {
+		t.Fatalf("parsed %d entries, want 2: %+v", len(hf.Entries), hf.Entries)
+	}
+	if hf.Entries[0].IP != "127.0.0.1" || hf.Entries[0].Host != "localhost" {
+		t.Errorf("entry 0 = %+v", hf.Entries[0])
+	}
+	if hf.Entries[1].Host != "api.local" || hf.Entries[1].Comment != "中文备注" {
+		t.Errorf("entry 1 = %+v", hf.Entries[1])
+	}
+	if strings.Contains(hf.Render(), "\ufeff") {
+		t.Error("the byte order mark leaked into the rendered file")
 	}
 }
 

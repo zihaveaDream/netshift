@@ -153,11 +153,19 @@ func setComputerNameWin32(name string) error {
 	return nil
 }
 
-// JoinWorkgroup moves the machine into a workgroup.
+// JoinWorkgroup moves the machine into a workgroup. Prefers the native
+// NetJoinDomain API (no subprocess, no PowerShell) and falls back to
+// PowerShell's Add-Computer only when that fails.
 func JoinWorkgroup(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if err := ValidateWorkgroup(name); err != nil {
 		return "", err
+	}
+	if current := netGetJoinWorkgroup(); current != "" && strings.EqualFold(current, name) {
+		return "OK", nil // already there: nothing to change
+	}
+	if err := joinWorkgroupWin32(name); err == nil {
+		return "OK", nil
 	}
 	ps := fmt.Sprintf(`powershell -NoProfile -Command "Add-Computer -WorkgroupName '%s' -Force -ErrorAction Stop; 'OK'"`, name)
 	out, err := netcfg.Run(ps)
@@ -165,6 +173,30 @@ func JoinWorkgroup(name string) (string, error) {
 		return out, fmt.Errorf("修改工作组失败：%w", err)
 	}
 	return out, nil
+}
+
+// joinWorkgroupWin32 joins the workgroup through netapi32!NetJoinDomain,
+// part of every Windows since 2000: it needs no PowerShell, WMI or process
+// start, so it also works on trimmed LTSC images. The account and password
+// arguments stay empty for a workgroup and the change applies at the next
+// restart, as with Add-Computer.
+func joinWorkgroupWin32(name string) error {
+	netapi32 := windows.NewLazySystemDLL("netapi32.dll")
+	proc := netapi32.NewProc("NetJoinDomain")
+	if err := proc.Find(); err != nil {
+		return err
+	}
+	domain, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	// fJoinOptions must stay 0 to join a workgroup: NETSETUP_JOIN_DOMAIN
+	// (0x1) is what joins an AD domain and would make this call fail.
+	ret, _, _ := proc.Call(0, uintptr(unsafe.Pointer(domain)), 0, 0, 0, 0)
+	if ret != 0 {
+		return fmt.Errorf("NetJoinDomain 失败（错误码 %d）", ret)
+	}
+	return nil
 }
 
 var namePrefixes = []string{"PC", "WS", "DESK", "NODE", "LAB"}

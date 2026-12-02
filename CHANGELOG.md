@@ -2,6 +2,24 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [v0.1.2] - 2026-12-02
+
+### Features / 新功能
+- **虚拟/VPN 网卡一键屏蔽开关与智能排序**：
+  - 结合注册表网卡类 `Characteristics`（`NCF_PHYSICAL`/`NCF_VIRTUAL`）、`IfType` 与驱动名称/组件 ID，精准识别物理 Wi-Fi、物理有线、VPN/隧道（WireGuard、Wintun、OpenVPN、Tailscale、Clash/Mihomo、Sing-box、EasyConnect、Cisco AnyConnect、Fortinet、ZeroTier 等）及虚拟网卡（VMware VMnet、VirtualBox、Hyper-V vEthernet、WSL、Docker、Wi-Fi Direct Virtual、蓝牙 PAN 等），同时不误杀虚拟机内 PCI 主网卡。
+  - **优先排序**：默认按「物理网卡优先于虚拟/VPN 网卡 → 已连接且有可用 IPv4 优先于已连接无 IP 与已断开 → 物理层 Wi-Fi 优先于有线以太网 → 名称稳定序」排列；并在硬件信息栏准确显示「Wi-Fi / 以太网 / VPN / 隧道 / 虚拟网卡」。
+  - **一键屏蔽与按需获取开关**：启动默认屏蔽虚拟/VPN 网卡（若机器无物理网卡则自动兜底展示）；在主界面「选择硬件」面板新增开关按钮（`显示虚拟/VPN (N)` / `屏蔽虚拟/VPN`），点击显示时弹窗询问是否将虚拟/VPN 网卡加入列表，开启后可随时一键重新屏蔽；ARP 冲突预检始终保留全部本机 MAC（含已隐藏虚拟网卡）以防误报。
+
+### Compatibility / Windows 10 兼容性优化
+- **明确最低支持基线与启动预检**：完成 PE 导入表、Go 1.27 运行时与 `mygo v0.7.4` 底层 Win32/D3D11/DirectWrite 审计，确认最低支持 **Windows 10 版本 1607 (Build 14393) / Windows Server 2016 及以上 64 位系统**（含 Win10 LTSC / Win11，免 WebView2/.NET/VC++，无独立显卡自动回退 WARP 软件渲染）。新增基于 `ntdll!RtlGetVersion` 与核心图形 DLL 探测的启动预检，不满足条件时弹出中文诊断说明（支持 `NETSHIFT_SKIP_COMPAT=1` 调试跳过）。
+- **DPI 三级降级与工作组原生 Win32 化**：`EnableDPIAwareness` 补充 `shcore.dll!SetProcessDpiAwareness`（适配 Win10 1607 LTSB）；`WorkAreaDIPs` 补充 `GetDeviceCaps(LOGPIXELSX)` 降级；`JoinWorkgroup` 优先调用原生 `netapi32.dll!NetJoinDomain` 摆脱 PowerShell 强依赖（失败时再回退 `Add-Computer`）；全项目 `iphlpapi.dll` 等改为 `windows.NewLazySystemDLL` 并补齐 `.Find()` 守卫。
+
+### Bug Fixes / 问题修复
+- **根治方案列表及全链路文件中文乱码**：新增统一文本解码器 `netcfg.DecodeText`，完整支持 UTF-8（带/不带 BOM）、UTF-16LE/BE（带 BOM）、系统 ANSI/GBK（CP936/GB18030）以及 GBK + UTF-8 混合编码行；统一覆盖 `ip.dat`（方案加载）、`ip_history.txt`（历史导入）、`network_config.log`（操作日志）与系统 `hosts`，并让 `DecodeConsole` 同步兼容 UTF-16 BOM。
+- **防止旧版记事本破坏 `ip.dat` 与旧版混淆文件隔离**：`ip.dat` 保存时自动写入 UTF-8 BOM（兼容 Win10 1607–1809 旧版记事本编辑）；对仅含未知混淆键的旧版不兼容 `ip.dat` 自动备份为 `ip.dat.bak-<时间戳>` 并提示，避免产生空白乱码方案；兼容常见手写别名键（`IP`/`Mask`/`Gateway`/`DNS1`/`DNS2`）；方案列表超长中文名增加省略号防裁切。
+
+---
+
 ## [v0.1.1] - 2026-11-26
 
 ### Bug Fixes / 问题修复

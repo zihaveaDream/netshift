@@ -10,6 +10,32 @@ import (
 	"netshift/internal/model"
 )
 
+// AdapterCategory is what an adapter is, as opposed to what its IfType says:
+// a VMware VMnet reports itself as plain Ethernet, which is why the type
+// alone cannot keep virtual NICs behind the physical ones in the list.
+type AdapterCategory int
+
+const (
+	CategoryEthernet AdapterCategory = iota // physical wired adapter
+	CategoryWiFi                            // physical wireless adapter
+	CategoryVPN                             // VPN or tunnel adapter
+	CategoryVirtual                         // other virtual adapter: VMware, Hyper-V, WSL, Bluetooth, Wi-Fi Direct...
+)
+
+// String names the category for logs.
+func (c AdapterCategory) String() string {
+	switch c {
+	case CategoryWiFi:
+		return "Wi-Fi"
+	case CategoryVPN:
+		return "VPN"
+	case CategoryVirtual:
+		return "Virtual"
+	default:
+		return "Ethernet"
+	}
+}
+
 // Adapter is one network connection.
 type Adapter struct {
 	GUID          string // NetCfgInstanceId, the registry key name
@@ -23,22 +49,42 @@ type Adapter struct {
 	DNS           []string
 	DHCP          bool
 	Up            bool
-	IfType        uint32 // MIB_IF_TYPE_ETHERNET(6), IF_TYPE_IEEE80211(71), etc.
-	LinkSpeedMbps uint64 // transmit link speed in Mbps (0 when unknown)
+	IfType        uint32          // MIB_IF_TYPE_ETHERNET(6), IF_TYPE_IEEE80211(71), etc.
+	LinkSpeedMbps uint64          // transmit link speed in Mbps (0 when unknown)
+	Category      AdapterCategory // from ClassifyAdapter
+	VirtualOrVPN  bool            // Category is VPN or Virtual; such adapters are hidden by default
 }
+
+// IsVirtualOrVPN reports whether the adapter is virtual or a VPN, from its
+// Category rather than from the cached flag.
+func (a Adapter) IsVirtualOrVPN() bool {
+	return a.Category == CategoryVPN || a.Category == CategoryVirtual
+}
+
+// IsWiFi reports whether the adapter is a physical wireless adapter.
+func (a Adapter) IsWiFi() bool { return a.Category == CategoryWiFi }
+
+// IsPhysical reports whether the adapter is real hardware.
+func (a Adapter) IsPhysical() bool { return !a.IsVirtualOrVPN() }
 
 // TypeLabel returns a short human-readable adapter type.
 func (a Adapter) TypeLabel() string {
-	switch a.IfType {
-	case 6:
-		return "以太网"
-	case 71:
+	switch a.Category {
+	case CategoryWiFi:
 		return "Wi-Fi"
-	case 53:
+	case CategoryVPN:
+		return "VPN / 隧道"
+	case CategoryVirtual:
 		return "虚拟网卡"
-	case 131:
-		return "隧道"
 	default:
+		// Adapters built without ClassifyAdapter carry the zero category;
+		// their IfType still tells Wi-Fi from Ethernet.
+		if a.IfType == 71 {
+			return "Wi-Fi"
+		}
+		if a.IfType == 6 {
+			return "以太网"
+		}
 		return "网络适配器"
 	}
 }

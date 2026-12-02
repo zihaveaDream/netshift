@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Result is one probe.
@@ -46,13 +48,26 @@ type icmpEchoReply struct {
 }
 
 var (
-	iphlpapi            = syscall.NewLazyDLL("iphlpapi.dll")
+	// A system DLL, so iphlpapi.dll is only looked up in the system
+	// directory, never next to the executable.
+	iphlpapi            = windows.NewLazySystemDLL("iphlpapi.dll")
 	procIcmpCreateFile  = iphlpapi.NewProc("IcmpCreateFile")
 	procIcmpCloseHandle = iphlpapi.NewProc("IcmpCloseHandle")
 	procIcmpSendEcho    = iphlpapi.NewProc("IcmpSendEcho")
 )
 
 var pingPayload = []byte("netshift-ping-0123456789abcdef")
+
+// errNoICMP is what probe calls return on a system whose iphlpapi.dll lacks
+// the IcmpSendEcho family, instead of panicking on a missing procedure.
+var errNoICMP = fmt.Errorf("系统缺少 IcmpSendEcho 接口（iphlpapi.dll），无法发送 ICMP 探测")
+
+// icmpAvailable reports whether every ICMP procedure the package calls exists.
+func icmpAvailable() bool {
+	return procIcmpCreateFile.Find() == nil &&
+		procIcmpCloseHandle.Find() == nil &&
+		procIcmpSendEcho.Find() == nil
+}
 
 // ValidatePrefix validates a /24 prefix like "192.168.1".
 func ValidatePrefix(prefix string) (string, error) {
@@ -75,6 +90,9 @@ func ValidatePrefix(prefix string) (string, error) {
 
 // Probe sends one echo request and reports whether a reply came back.
 func Probe(ip string, timeout time.Duration) Result {
+	if !icmpAvailable() {
+		return Result{IP: ip, Err: errNoICMP}
+	}
 	handle, _, err := procIcmpCreateFile.Call()
 	if handle == 0 || handle == uintptr(syscall.InvalidHandle) {
 		return Result{IP: ip, Err: fmt.Errorf("IcmpCreateFile 失败：%v", err)}
@@ -94,6 +112,10 @@ func probeWithHandle(handle uintptr, ip string, host int, timeout time.Duration,
 	ms := uint32(timeout / time.Millisecond)
 	if ms == 0 {
 		ms = 1000
+	}
+	if procIcmpSendEcho.Find() != nil {
+		res.Err = errNoICMP
+		return res
 	}
 	// IcmpSendEcho takes IPAddr in network byte order (in_addr laid out in memory
 	// as [a0, a1, a2, a3]), which on little-endian x86/x64 is LittleEndian.Uint32.
@@ -151,7 +173,13 @@ func FanContext(ctx context.Context, prefix string, workers int, timeout time.Du
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			handle, _, err := procIcmpCreateFile.Call()
+			// Calling a missing procedure panics, so the lookup comes first and
+			// every host of this worker reports the same error.
+			var handle uintptr
+			err := error(errNoICMP)
+			if icmpAvailable() {
+				handle, _, err = procIcmpCreateFile.Call()
+			}
 			hasHandle := handle != 0 && handle != uintptr(syscall.InvalidHandle)
 			if hasHandle {
 				defer procIcmpCloseHandle.Call(handle)

@@ -30,11 +30,13 @@ func TestCaptureFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := newTestApp(t)
-	app.version = "0.1.1"
+	app.version = "0.1.2"
 	app.elevated = true
 	// Use deterministic synthetic adapters so generated screenshots never leak
-	// real machine NIC names, IPs or hardware MAC addresses.
-	app.adapters = []netcfg.Adapter{
+	// real machine NIC names, IPs or hardware MAC addresses. Two physical and two
+	// virtual/VPN ones go through applyAdapters, so the switch's
+	// 「显示虚拟/VPN (2)」 count is fixed instead of following the host machine.
+	list := []netcfg.Adapter{
 		{
 			Name:          "以太网",
 			Description:   "PCIe GbE Controller",
@@ -43,6 +45,7 @@ func TestCaptureFrames(t *testing.T) {
 			DHCP:          false,
 			MAC:           "021A2B3C4D5E",
 			IfType:        6,
+			Category:      netcfg.CategoryEthernet,
 			LinkSpeedMbps: 1000,
 			IPv4:          []string{"192.168.1.10"},
 			Masks:         []string{"255.255.255.0"},
@@ -57,15 +60,23 @@ func TestCaptureFrames(t *testing.T) {
 			DHCP:          true,
 			MAC:           "021A2B3C4D5F",
 			IfType:        71,
+			Category:      netcfg.CategoryWiFi,
 			LinkSpeedMbps: 866,
 			IPv4:          []string{"192.168.10.25"},
 			Masks:         []string{"255.255.255.0"},
 			Gateways:      []string{"192.168.10.1"},
 			DNS:           []string{"192.168.10.1"},
 		},
+		syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual),
+		syntheticAdapter("WireGuard Tunnel", "10.66.0.2", "000C29AABBCD", netcfg.CategoryVPN),
 	}
-	app.adapter = app.adapters[0].Name
-	app.adapterLabel = app.adapters[0].Label()
+	netcfg.SortAdapters(list)
+	app.adapter = ""
+	app.applyAdapters(list)
+	// Wi-Fi sorts before Ethernet, so tell the app which one the frame is about:
+	// the form values below belong to 以太网.
+	app.adapter = "以太网"
+	app.adapterLabel = app.adapterChoice()
 	app.profiles = []model.Profile{
 		{
 			Name:     "北京总部-办公",
@@ -130,7 +141,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"route", routeW, routeH, app.RouteView},
 		{"route-table", routeW, routeH, app.RouteView},
 		{"log", 740, 540, app.LogView},
-		{"about", 500, 320, app.AboutView},
+		{"about", 540, 440, app.AboutView},
 	}
 	for _, tc := range cases {
 		func() {

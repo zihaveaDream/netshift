@@ -25,9 +25,20 @@ var (
 // does that when it packages this tool) reports 65001 to GetOEMCP/GetACP, while
 // cmd.exe, netsh and route keep writing the system's OEM code page (936 on a
 // Chinese Windows). Reading the code pages from the registry keeps the decode
-// correct in both cases.
+// correct in both cases. Output that came out as UTF-16 with a BOM (some
+// PowerShell and wmic setups) is read as such.
 func DecodeConsole(b []byte) string {
+	if s, ok := decodeUTF16BOM(b); ok {
+		return s
+	}
 	return decodeWithCandidates(b, consoleCodePages(), multiByteToUTF8)
+}
+
+// DecodeText turns the bytes of a text file into UTF-8: UTF-8, UTF-16 with
+// BOM, the system's ANSI/OEM code page or a mix of them. See
+// decodeTextWithCandidates for the rules.
+func DecodeText(b []byte) string {
+	return decodeTextWithCandidates(b, consoleCodePages(), multiByteToUTF8)
 }
 
 // multiByteToUTF8 is the MultiByteToWideChar conversion the decoder tries; ok is

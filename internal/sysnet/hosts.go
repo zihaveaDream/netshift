@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"netshift/internal/netcfg"
 )
@@ -46,12 +45,10 @@ func LoadHosts(path string) (*HostFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取 hosts 文件失败：%w", err)
 	}
-	if !utf8.Valid(raw) {
-		// A hosts file edited with an ANSI editor is in the console code page
-		// (GBK on a Chinese Windows), not UTF-8: decode it before parsing.
-		raw = []byte(netcfg.DecodeConsole(raw))
-	}
-	return ParseHosts(path, string(raw)), nil
+	// A hosts file comes as UTF-8, UTF-16 (Notepad's "Unicode") or in the
+	// ANSI code page (GBK on a Chinese Windows), possibly mixed; read it
+	// whichever way it was written.
+	return ParseHosts(path, netcfg.DecodeText(raw)), nil
 }
 
 // ParseHosts parses hosts file content into a HostFile preserving raw lines.

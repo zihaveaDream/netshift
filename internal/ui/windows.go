@@ -207,7 +207,7 @@ func (a *App) openLog() {
 
 // openAbout shows the about window.
 func (a *App) openAbout() {
-	a.openWindow("about", "关于 NetShift", 500, 320, 440, 290, a.AboutView)
+	a.openWindow("about", "关于 NetShift", 540, 440, 480, 400, a.AboutView)
 }
 
 func lastDot(s string) int {

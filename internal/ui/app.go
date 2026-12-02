@@ -191,15 +191,25 @@ type RouteState struct {
 type App struct {
 	store *store.Store
 
+	// allAdapters is every adapter the machine has, classified and sorted;
+	// adapters is what the dropdown shows: allAdapters minus the virtual and
+	// VPN adapters while they are hidden.
+	allAdapters  []netcfg.Adapter
 	adapters     []netcfg.Adapter
 	adaptersErr  string
 	adapter      string
 	adapterLabel string // value bound to the adapter select
-	host         hostsys.Info
-	hostErr      string
-	profiles     []model.Profile
-	profilesErr  string
-	elevated     bool
+
+	ShowVirtualVPN     bool // virtual and VPN adapters are listed; hidden by default
+	HiddenVirtualCount int  // how many virtual/VPN adapters the filter hides
+	VirtualFallback    bool // no physical adapter exists, so all are listed
+	ConfirmShowVirtual bool // the ask-before-showing dialog is open
+
+	host        hostsys.Info
+	hostErr     string
+	profiles    []model.Profile
+	profilesErr string
+	elevated    bool
 
 	Form     Form
 	Adv      Advanced
@@ -310,8 +320,10 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 func (a *App) Version() string { return a.version }
 
 // IdealMainSize calculates the recommended main window width & height in DIPs
-// so that the longest detected network adapter label fits completely in the
-// dropdown without ellipsis truncation.
+// so that the longest visible network adapter label fits completely in the
+// dropdown without ellipsis truncation. Hidden virtual adapters (VMware
+// Network Adapter VMnet8 and the like) do not count, or they would stretch
+// the window for names the user never sees.
 func (a *App) IdealMainSize() (int, int) {
 	const (
 		minWantW = 1020
@@ -358,12 +370,23 @@ func (a *App) refreshAdapters() {
 	a.applyAdapters(list)
 }
 
+// applyAdapters takes the complete, sorted adapter list and derives the
+// visible one from it and ShowVirtualVPN, keeping the selection when it is
+// still visible and falling back to the first visible adapter otherwise.
 func (a *App) applyAdapters(list []netcfg.Adapter) {
 	a.adaptersErr = ""
-	a.adapters = list
+	a.allAdapters = list
+	visible, hidden := netcfg.FilterAdapters(list, a.ShowVirtualVPN)
+	a.adapters = visible
+	a.HiddenVirtualCount = hidden
+	// Every adapter hidden would leave an empty dropdown: FilterAdapters then
+	// hands back the whole list, which the user should be told about. The
+	// whole list comes back only in that case, so compare lengths, not the
+	// visible and hidden counts, which can happen to be equal.
+	a.VirtualFallback = !a.ShowVirtualVPN && hidden > 0 && len(visible) == len(list)
 	kept := false
 	if a.adapter != "" {
-		for _, ad := range list {
+		for _, ad := range visible {
 			if ad.Name == a.adapter {
 				kept = true
 				break
@@ -371,8 +394,8 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 		}
 	}
 	if !kept {
-		if len(list) > 0 {
-			a.adapter = list[0].Name
+		if len(visible) > 0 {
+			a.adapter = visible[0].Name
 		} else {
 			a.adapter = ""
 		}
@@ -431,22 +454,119 @@ func (a *App) selectAdapterByLabel(label string) {
 				a.cancelAdapterSync()
 				a.adapter = ad.Name
 				a.adapterLabel = ad.Label()
-				a.Form.LoadFromAdapter(ad, a.host)
-				a.loadAdvancedFromAdapter(ad)
-				a.Sub.IP = ad.CurrentIP()
-				if a.Sub.IP == "" {
-					a.Sub.IP = "192.168.1.10"
-				}
-				if p := model.MaskPrefix(a.Form.Mask); p >= 0 {
-					a.Sub.Prefix = float64(p)
-					a.Sub.PrefixText = strconv.Itoa(p)
-				}
-				a.recalcSubnet()
+				a.adoptAdapter(ad)
 				a.setStatus("已切换网卡：" + ad.Name)
 			}
 			return
 		}
 	}
+}
+
+// adoptAdapter loads ad's live settings into the main form, the advanced
+// tables and the subnet calculator.
+func (a *App) adoptAdapter(ad netcfg.Adapter) {
+	a.Form.LoadFromAdapter(ad, a.host)
+	a.loadAdvancedFromAdapter(ad)
+	a.Sub.IP = ad.CurrentIP()
+	if a.Sub.IP == "" {
+		a.Sub.IP = "192.168.1.10"
+	}
+	if p := model.MaskPrefix(a.Form.Mask); p >= 0 {
+		a.Sub.Prefix = float64(p)
+		a.Sub.PrefixText = strconv.Itoa(p)
+	}
+	a.recalcSubnet()
+}
+
+// virtualToggleButtonLabel is the text of the virtual/VPN switch in the
+// hardware panel.
+func (a *App) virtualToggleButtonLabel() string {
+	switch {
+	case a.ShowVirtualVPN:
+		return "屏蔽虚拟/VPN"
+	case a.VirtualFallback:
+		return fmt.Sprintf("仅虚拟/VPN 网卡 (%d)", a.HiddenVirtualCount)
+	case a.HiddenVirtualCount > 0:
+		return fmt.Sprintf("显示虚拟/VPN (%d)", a.HiddenVirtualCount)
+	default:
+		return "已屏蔽虚拟/VPN"
+	}
+}
+
+// toggleVirtualVPN is the switch's click: one step hides the virtual and VPN
+// adapters, showing them again goes through a confirmation first.
+func (a *App) toggleVirtualVPN() {
+	if a.ShowVirtualVPN {
+		a.hideVirtualVPN()
+		return
+	}
+	a.ConfirmShowVirtual = true
+}
+
+// showVirtualVPN adds the virtual and VPN adapters to the dropdown, behind
+// the physical ones, and refreshes the list from the machine in the
+// background when the window is up.
+func (a *App) showVirtualVPN() {
+	// Count before applyAdapters: showing them clears HiddenVirtualCount.
+	count := 0
+	for _, ad := range a.allAdapters {
+		if ad.VirtualOrVPN {
+			count++
+		}
+	}
+	a.ShowVirtualVPN = true
+	a.applyAdapters(a.allAdapters)
+	a.RefreshTrayMenu()
+	if count == 0 {
+		a.setStatus("✓ 已开启显示虚拟/VPN 网卡（当前未检测到虚拟/VPN 网卡）")
+	} else {
+		a.setStatus(fmt.Sprintf("✓ 已将 %d 个虚拟/VPN 网卡加入适配器列表", count))
+	}
+	a.reloadAdaptersQuietly()
+}
+
+// hideVirtualVPN removes the virtual and VPN adapters at once. An adapter of
+// theirs that was selected is replaced by the first visible one, whose
+// settings are loaded into the form.
+func (a *App) hideVirtualVPN() {
+	before := a.adapter
+	a.ShowVirtualVPN = false
+	a.applyAdapters(a.allAdapters)
+	if a.adapter != before {
+		if ad, ok := a.currentAdapterOK(); ok {
+			a.cancelAdapterSync()
+			a.adoptAdapter(ad)
+		}
+	}
+	a.RefreshTrayMenu()
+	switch {
+	case a.VirtualFallback:
+		a.setStatus("⚠ 当前未检测到物理网卡，暂保留全部虚拟/VPN 网卡以便配置")
+	case a.HiddenVirtualCount == 0:
+		a.setStatus("✓ 已开启屏蔽虚拟/VPN 网卡（当前无虚拟/VPN 网卡）")
+	default:
+		a.setStatus(fmt.Sprintf("✓ 已一键屏蔽 %d 个虚拟/VPN 网卡", a.HiddenVirtualCount))
+	}
+}
+
+// reloadAdaptersQuietly re-reads the adapter list off the UI thread and feeds
+// it to applyRefreshedData without touching the status bar, for changes that
+// just made the list itself stale (the virtual/VPN switch was flipped).
+func (a *App) reloadAdaptersQuietly() {
+	if a.main == nil {
+		return
+	}
+	go func() {
+		list, err := netcfg.List()
+		if err != nil {
+			return
+		}
+		host, _ := hostsys.Current()
+		a.post(func() {
+			a.applyRefreshedData(list, host, false)
+			a.RefreshTrayMenu()
+		})
+	}()
 }
 
 // loadAdvancedFromAdapter seeds the advanced tables with all live addresses of ad.
@@ -872,23 +992,21 @@ func (a *App) refreshData() {
 		a.refreshAdapters()
 		a.refreshHost()
 		if ad, ok := a.currentAdapterOK(); ok {
-			a.Form.LoadFromAdapter(ad, a.host)
-			a.loadAdvancedFromAdapter(ad)
-			a.Sub.IP = ad.CurrentIP()
-			if a.Sub.IP == "" {
-				a.Sub.IP = "192.168.1.10"
-			}
-			a.recalcSubnet()
+			a.adoptAdapter(ad)
 		}
-		a.setStatus(fmt.Sprintf("✓ 已刷新：%d 个网卡", len(a.adapters)))
+		a.setStatus(refreshSummary(len(a.adapters), a.HiddenVirtualCount, a.VirtualFallback))
 		return
 	}
+	// The goroutine must not read the app's lists: the counts come from its
+	// own sample, filtered the way the dropdown is right now.
+	showVirtual := a.ShowVirtualVPN
 	a.async("正在刷新网卡与系统信息…", func() (string, error) {
 		list, err := netcfg.List()
 		if err != nil {
 			return "", err
 		}
 		host, hostErr := hostsys.Current()
+		visible, hidden := netcfg.FilterAdapters(list, showVirtual)
 		a.post(func() {
 			if hostErr != nil {
 				a.hostErr = hostErr.Error()
@@ -896,8 +1014,28 @@ func (a *App) refreshData() {
 			a.applyRefreshedData(list, host, true)
 			a.RefreshTrayMenu()
 		})
-		return fmt.Sprintf("已刷新：%d 个网卡", len(list)), nil
+		// Every adapter hidden hands the whole list back: same test as
+		// applyAdapters, on this goroutine's own sample.
+		fallback := !showVirtual && hidden > 0 && len(visible) == len(list)
+		return strings.TrimPrefix(refreshSummary(len(visible), hidden, fallback), "✓ "), nil
 	})
+}
+
+// refreshSummary says how many adapters the list shows and how many virtual
+// or VPN ones it hides. fallback is true when the machine has no physical
+// adapter and the virtual ones stay listed for lack of anything else; equal
+// counts alone do not mean that, a machine can show two physical and hide
+// two virtual adapters.
+func refreshSummary(visible, hidden int, fallback bool) string {
+	s := fmt.Sprintf("已刷新：%d 个网卡", visible)
+	switch {
+	case hidden == 0:
+	case fallback:
+		s += "（均为虚拟/VPN 网卡，未检测到物理网卡）"
+	default:
+		s += fmt.Sprintf("，已屏蔽 %d 个虚拟/VPN 网卡", hidden)
+	}
+	return "✓ " + s
 }
 
 // renameComputer applies the computer name field.

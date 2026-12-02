@@ -8,10 +8,10 @@
 
 [简体中文](README.md) | English
 
-[![Version](https://img.shields.io/badge/version-v0.1.1-0052a8?style=flat-square)](mygo.json)
+[![Version](https://img.shields.io/badge/version-v0.1.2-0052a8?style=flat-square)](mygo.json)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![UI](https://img.shields.io/badge/UI-mygo%20v0.7.4-1f2937?style=flat-square)](https://github.com/egoist/mygo)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](#build-and-run)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%201607%2B%20%2F%2011%20x64-0078D6?style=flat-square)](#build-and-run)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/netshift)
@@ -24,25 +24,26 @@
 
 **NetShift** is inspired by **kn007's IP Address Modifier 5.0 Remastered**, rebuilt from scratch in Go 1.27 with [mygo](https://github.com/egoist/mygo) native GPU-rendered UI. It integrates multi-subnet engineering workflows (**site-based profile inheritance, intranet split routing, and audit logging**) and extends them with **IP conflict pre-checks, automatic pre-change snapshot rollback, connectivity diagnostics, structured IPv4 route management, Windows system proxy & Hosts editing, and quick system-tray switching**.
 
-- Current Version: `v0.1.1` (see [CHANGELOG.md](CHANGELOG.md))
+- Current Version: `v0.1.2` (see [CHANGELOG.md](CHANGELOG.md))
 
 ---
 
 ## Key Features
 
-- **Native GPU Rendering, Zero Runtime Overhead**: Built with Go and `mygo` (no Electron or WebView). Calls native Win32 APIs (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `WinINet`) and hidden system commands directly, shipping as a standalone executable.
+- **Native GPU Rendering, Zero Runtime Overhead**: Built with Go and `mygo` (no Electron or WebView). Calls native Win32 APIs (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `NetJoinDomain`, `WinINet`) and hidden system commands directly. Supports **Windows 10 1607 (Build 14393) / Windows Server 2016 and later (x64)**, including Win10 LTSC and Windows 11, with zero WebView2/.NET/VC++ runtime dependency and automatic WARP software rendering fallback.
+- **Physical-First Sorting & One-Click Virtual/VPN Filter**: Combines registry driver `Characteristics` (`NCF_PHYSICAL`/`NCF_VIRTUAL`), `IfType`, and driver/name rules to accurately classify physical Wi-Fi, physical Ethernet, VPN/tunnel, and virtual adapters. Hides virtual/VPN adapters by default and prioritizes connected Wi-Fi and physical Ethernet first, with a one-click toggle and confirmation dialog to include or re-hide virtual/VPN adapters on demand.
 - **Pre-Apply Safety & One-Click Rollback**: Automatically performs **ARP + ICMP dual IP conflict pre-check** before writing a static IP (filtering out all local NIC MAC addresses to prevent false positives). Automatically captures a live adapter snapshot before applying changes so you can recover in one click via **Rollback Last**.
 - **Multi-Site Presets & Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS from the most-used profile at the same site. Built-in **Split Routing** resolves dual-NIC conflicts (wired intranet + Wi-Fi internet) with direct-subnet detection, real-time command preview, and structured IPv4 route filtering & deletion.
 - **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (click any free host to fill it directly into the main static IP form), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
 - **System Tray Quick Switching**: Stays in the Windows notification area to display the active NIC, switch between up to 8 saved profiles, restore DHCP, or jump directly to Connectivity Diagnostics and Proxy/Hosts Manager.
 - **High-Contrast Typography & Adaptive Windows**: Features a minimalist obsidian-node icon, high-contrast Fluent grid tuned for Source Han Serif SC (`500 Medium / 700 Bold`), vertically centered single-line text & search inputs, and Per-Monitor-v2 DPI awareness. All windows automatically fit within the display work area across 125%–200% scaling without blur or clipping.
-- **Legacy Migration & Traceable Audit Logs**: Automatically imports legacy `ip_history.txt` records on first launch (backing up the original file as `ip_history.<timestamp>.txt`), and appends every IP and split-route operation to `network_config.log`.
+- **Legacy Migration & Mojibake-Free Encoding**: Built-in unified text decoder (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE BOM`, `GBK/CP936`, and mixed-encoding lines) keeps Chinese text clean across `ip.dat` (saved with UTF-8 BOM for older Win10 Notepad safety), `ip_history.txt`, `network_config.log`, and system `hosts`.
 
 ---
 
 ## Screenshots
 
-> All screenshots below were generated on Windows 11 x64 (Go 1.27.3) with full tests passing (version `v0.1.1`).
+> All screenshots below were generated on Windows 11 x64 (Go 1.27.3) with full tests passing (version `v0.1.2`).
 
 ### Main Window
 
@@ -88,7 +89,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 
 | Section | Capabilities |
 |---|---|
-| **Adapter Selection** | Adapter dropdown (name + current IP), status/DHCP/link-speed badges, Enable/Disable NIC, Refresh, Open Network Connections (`ncpa.cpl`); displays MAC, adapter type, interface index, DHCP flag, and one-click summary copy |
+| **Adapter Selection** | Adapter dropdown (name + current IP, sorted with connected Wi-Fi & physical Ethernet first), one-click Virtual/VPN filter toggle with prompt to include on demand, status/DHCP/link-speed badges, Enable/Disable NIC, Refresh, Open Network Connections (`ncpa.cpl`); displays MAC, adapter type, interface index, DHCP flag, and one-click summary copy |
 | **Computer Info** | View and update Computer Name and Workgroup, generate random hostnames, and reboot computer with confirmation dialog (takes effect after restart) |
 | **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
 | **IPv4 Properties** | Obtain automatically (DHCP) or static IP/Mask/Gateway/Primary & Secondary DNS; quick chips for `/24`, `/16`, AliDNS, 114DNS, and Google DNS; pre-apply & manual IP conflict check; one-click **Rollback Last** snapshot restore |
@@ -137,8 +138,8 @@ Designed as a **high-contrast Windows 11 Fluent utility** with text contrast exc
 
 ### Requirements
 
-- OS: Windows 10 / Windows 11 (`x64`)
-- Toolchain: `Go 1.27.3` or newer
+- Runtime OS: **Windows 10 Version 1607 (Build 14393) / Windows Server 2016 or later (`x64`)**, including Win10 LTSC and Windows 11 (no WebView2 / .NET / VC++ required; automatic WARP software fallback without a GPU)
+- Build Toolchain: `Go 1.27.3` or newer
 - Privileges: Modifying NIC IP/DNS/MAC, routes, hostname, workgroup, and system `hosts` requires Administrator rights (NetShift automatically prompts for UAC elevation at startup)
 
 ### Commands
@@ -162,22 +163,22 @@ go tool mygo vet .
 go tool mygo build
 
 # 5. Rename release artifacts to versioned filenames
-Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.1.exe
-Move-Item -Force build\windows-amd64\netshift-setup-0.1.1-amd64.exe build\windows-amd64\netshift-setup-v0.1.1-amd64.exe
+Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.2.exe
+Move-Item -Force build\windows-amd64\netshift-setup-0.1.2-amd64.exe build\windows-amd64\netshift-setup-v0.1.2-amd64.exe
 ```
 
 Release artifacts in `build/windows-amd64/`:
 
 ```text
-build/windows-amd64/netshift-v0.1.1.exe                  Standalone executable
-build/windows-amd64/netshift-setup-v0.1.1-amd64.exe      NSIS installer
+build/windows-amd64/netshift-v0.1.2.exe                  Standalone executable
+build/windows-amd64/netshift-setup-v0.1.2-amd64.exe      NSIS installer
 ```
 
 ### Debug & Verification Flags
 
 ```powershell
 # Skip automatic UAC elevation during UI development
-$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.1.exe
+$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.2.exe
 
 # Read-only verification of live local NIC enumeration (GetAdaptersAddresses)
 $env:NETSHIFT_LIVE = '1'; go test -count=1 -run TestLiveAdapters -v ./internal/netcfg
@@ -199,7 +200,7 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 ```text
 netshift/
 ├── main.go                   Entry point: DPI awareness, single-instance mutex, UAC elevation, main window & tray
-├── mygo.json                 mygo app metadata and packaging config (v0.1.1)
+├── mygo.json                 mygo app metadata and packaging config (v0.1.2)
 ├── go.mod / go.sum           Go module definition (module netshift)
 ├── README.md                 Simplified Chinese README
 ├── README_en.md              English README
@@ -224,7 +225,7 @@ netshift/
 
 ## Comparison with the Original
 
-| Aspect | Original (IP Address Modifier 5.0 Remastered) | NetShift (`v0.1.1`) |
+| Aspect | Original (IP Address Modifier 5.0 Remastered) | NetShift (`v0.1.2`) |
 |---|---|---|
 | **Architecture** | Compiled AutoIt3 script (UPX-packed, 32-bit) | Native Go 1.27 + mygo GPU rendering (native x64) |
 | **UI & Icon** | Fixed-pixel Win32 forms (`706x369`) & legacy icon | Responsive Fluent grid, high-contrast `500/700` Source Han Serif typography, Per-Monitor-v2 DPI, obsidian node icon |

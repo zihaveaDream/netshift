@@ -109,16 +109,14 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 						if selected {
 							ui.Box(c).Size(3, 24).Background(colAccent).Radius(2)
 						}
-						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							ui.Text(c, p.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
-							sub := p.PrimaryIP()
-							if p.DHCP {
-								sub = "自动获取 (DHCP)"
-							}
-							if p.Location != "" {
-								sub = p.Location + " · " + sub
-							}
-							ui.Text(c, sub).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+						// MinWidth(0) lets the column shrink below its text, and the
+						// two lines end in an ellipsis instead of running past the
+						// row or cutting a character in half on a long Chinese name.
+						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Text(c, p.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
+								SingleLine().Ellipsis("…").MinWidth(0)
+							ui.Text(c, profileSubtitle(p)).FontSize(hintSize).TextColor(colTextMuted).
+								SingleLine().Ellipsis("…").MinWidth(0)
 						})
 						if p.Usage > 0 {
 							ui.Text(c, fmt.Sprintf("%d次", p.Usage)).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
@@ -128,6 +126,22 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 			})
 		})
 	})
+}
+
+// profileSubtitle is the second line of a profile row: the location, then
+// the address or 自动获取, with a placeholder when a static profile has no
+// address so the row keeps its height.
+func profileSubtitle(p model.Profile) string {
+	detail := p.PrimaryIP()
+	if p.DHCP {
+		detail = "自动获取 (DHCP)"
+	} else if detail == "" {
+		detail = "未配置 IP"
+	}
+	if p.Location != "" {
+		detail = p.Location + " · " + detail
+	}
+	return detail
 }
 
 func (a *App) presetsEditorPanel(c *ui.Context) {

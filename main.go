@@ -20,7 +20,7 @@ import (
 )
 
 // version is shown in the status bar and the about window.
-const version = "0.1.1"
+const version = "0.1.2"
 
 const (
 	appTitle  = "NetShift · 网络配置工具箱"
@@ -47,6 +47,16 @@ func main() {
 	if running {
 		// Exit silently when another instance is already running.
 		return
+	}
+
+	// The window needs Windows 10 1607+ and the system's Direct3D/DirectWrite
+	// libraries; say so in Chinese rather than failing inside the UI toolkit.
+	// NETSHIFT_SKIP_COMPAT=1 bypasses the check for special debugging setups.
+	if os.Getenv("NETSHIFT_SKIP_COMPAT") == "" {
+		if err := netcfg.CheckCompatibility(); err != nil {
+			netcfg.MessageBox(appTitle, "NetShift 无法在此系统上启动\n\n"+err.Error())
+			return
+		}
 	}
 
 	// Changing network settings needs an administrator token; the original

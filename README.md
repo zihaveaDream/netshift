@@ -8,10 +8,10 @@
 
 简体中文 | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-v0.1.1-0052a8?style=flat-square)](mygo.json)
+[![Version](https://img.shields.io/badge/version-v0.1.2-0052a8?style=flat-square)](mygo.json)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![UI](https://img.shields.io/badge/UI-mygo%20v0.7.4-1f2937?style=flat-square)](https://github.com/egoist/mygo)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](#构建与运行)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%201607%2B%20%2F%2011%20x64-0078D6?style=flat-square)](#构建与运行)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/netshift)
@@ -24,25 +24,26 @@
 
 **NetShift**（网络配置工具箱）灵感源于 **kn007《IP 地址修改器 5.0 重制版》**，采用 Go 1.27 + [mygo](https://github.com/egoist/mygo) 原生 GPU 渲染 UI 从零构建，融合了面向多网段场景的**项目地点继承、内网分流路由与操作审计日志**，并扩展了 **IP 冲突预检、修改前自动快照回退、网络连通性诊断、可视化路由表管理、Windows 系统代理与 Hosts 快捷管理、以及系统托盘极速切换**等能力。
 
-- 当前版本：`v0.1.1`（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- 当前版本：`v0.1.2`（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 
 ---
 
 ## 核心特点
 
-- **原生 GPU 渲染，轻量免运行时**：基于 Go + `mygo` 原生桌面框架，无 Electron / WebView 内存负担，直接调用 Win32 API（`GetAdaptersAddresses`、`SendARP`、`IcmpSendEcho`、`WinINet`）与隐藏窗口系统命令，无需安装额外运行时。
+- **原生 GPU 渲染，轻量免运行时**：基于 Go + `mygo` 原生桌面框架，无 Electron / WebView 内存负担，直接调用 Win32 API（`GetAdaptersAddresses`、`SendARP`、`IcmpSendEcho`、`NetJoinDomain`、`WinINet`）与隐藏窗口系统命令，兼容 **Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 64 位系统**（含 Win10 LTSC / Win11），免安装 WebView2 / .NET / VC++，无独立显卡自动回退 WARP 软件渲染。
+- **物理网卡优先与虚拟/VPN 一键屏蔽**：结合注册表驱动 `Characteristics` 与多维特征自动区分物理 Wi-Fi、物理有线、VPN/隧道及虚拟网卡；默认屏蔽虚拟/VPN 网卡并按「已连接物理 Wi-Fi → 已连接物理有线 → 其余物理网卡」优先排序，支持点击开关弹窗按需获取显示或一键重新屏蔽。
 - **修改前防错与一键回退**：应用静态 IP 前自动执行 **ARP + ICMP 双重冲突预检**（自动过滤本机全部网卡 MAC，避免误报）；写入配置前自动捕获当前网卡快照，切换失败或误操作时可点击「回退上次」一键恢复。
 - **面向多现场的方案与分流能力**：预设方案按「项目地点」管理并支持一键继承同地点的掩码/网关/DNS；内置「内网分流路由」专治有线内网 + Wi-Fi 上网双网卡冲突，支持直连判定、命令实时预览以及结构化 IPv4 路由表筛选与一键删除。
 - **一站式排障工具箱**：内置 254 主机并发 ICMP 群 Ping（选中空闲主机可一键填入主界面静态 IP）、网关/DNS/外网/自定义 TCP 端口并发诊断、CIDR 子网掩码计算器、WinINet 系统代理一键开关与 Hosts 可视化管理（自动保留原注释并首次备份）。
 - **系统托盘极速切换**：常驻通知区域，右键即可查看当前网卡、一键切换常用预设方案（最多展示前 8 项）、恢复 DHCP 或直达连通性诊断与代理/Hosts 管理。
 - **高对比度排版与全窗口自适应**：采用深曜石极简图标、思源宋体 `500/700` 加粗高对比度 Fluent 网格规范，统一单行输入框与搜索框垂直居中对齐，开启 Per-Monitor-v2 DPI 感知；主窗口与全部子窗口按屏幕工作区与网卡名长度自动适配，125%–200% 缩放下文字清晰不费眼、窗口不溢出。
-- **平滑迁移与审计可追溯**：首次启动自动检测并导入历史 `ip_history.txt` 配置（备份原文件为 `ip_history.<时间>.txt`）；每次 IP 变更与分流路由操作均按标准格式追加记录至 `network_config.log`。
+- **平滑迁移与全编码防乱码**：内置统一多编码文本解码器（UTF-8 / UTF-8 BOM / UTF-16LE/BE / GBK / 混合编码），`ip.dat`（保存自带 UTF-8 BOM 防旧版记事本破坏）、`ip_history.txt`、`network_config.log` 与系统 `hosts` 均彻底告别中文乱码；首次启动自动检测并导入历史 `ip_history.txt` 配置并备份原文件。
 
 ---
 
 ## 实测截图
 
-> 以下截图均在 Windows 11 x64（Go 1.27.3）环境下通过实测编译与全量测试生成（版本 `v0.1.1`）。
+> 以下截图均在 Windows 11 x64（Go 1.27.3）环境下通过实测编译与全量测试生成（版本 `v0.1.2`）。
 
 ### 主窗口
 
@@ -88,7 +89,7 @@
 
 | 模块 | 功能说明 |
 |---|---|
-| **选择硬件** | 网卡下拉（名称 + 当前 IP）、连接状态/DHCP/链路速率徽章、启用/禁用网卡、刷新数据、打开网络连接；显示 MAC/类型/接口索引/DHCP，并支持一键「复制信息」 |
+| **选择硬件** | 网卡下拉（名称 + 当前 IP，按已连接 Wi-Fi / 物理有线优先排序）、默认一键屏蔽虚拟/VPN 网卡并支持弹窗按需获取显示、连接状态/DHCP/链路速率徽章、启用/禁用网卡、刷新数据、打开网络连接；显示 MAC/类型/接口索引/DHCP，并支持一键「复制信息」 |
 | **计算机信息** | 查看与修改计算机名、工作组，随机生成计算机名，提供带二次确认的「重启电脑」操作（修改后需重启生效） |
 | **MAC 地址管理** | 显示当前 MAC、生成合法本地管理单播 MAC、修改与还原 MAC（写入注册表 `NetworkAddress` 后自动禁用并重启用网卡） |
 | **IPv4 属性** | 自动获取 (DHCP) / 使用以下地址（IP、掩码、网关、首选/备用 DNS）；内置 `/24`、`/16`、阿里 DNS、114 DNS、Google DNS 快填；支持「应用前预检 IP 冲突」与手动「检测冲突」；支持「回退上次」快照恢复 |
@@ -137,8 +138,8 @@
 
 ### 环境要求
 
-- 操作系统：Windows 10 / Windows 11（x64）
-- Go 工具链：`Go 1.27.3` 或更高版本
+- 运行系统：**Windows 10 版本 1607 (Build 14393) / Windows Server 2016 及以上 64 位系统**（含 Win10 LTSC / Windows 11），无需安装 WebView2 / .NET / VC++ 运行库，无独立显卡自动回退 WARP 软件渲染
+- 构建工具链：`Go 1.27.3` 或更高版本
 - 权限要求：修改网卡 IP/DNS/MAC、路由表、计算机名、工作组与系统 `hosts` 均需要管理员权限（程序启动时会自动检测并触发 UAC 提权）
 
 ### 常用命令
@@ -162,22 +163,22 @@ go tool mygo vet .
 go tool mygo build
 
 # 5. 按发布命名整理交付产物
-Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.1.exe
-Move-Item -Force build\windows-amd64\netshift-setup-0.1.1-amd64.exe build\windows-amd64\netshift-setup-v0.1.1-amd64.exe
+Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.2.exe
+Move-Item -Force build\windows-amd64\netshift-setup-0.1.2-amd64.exe build\windows-amd64\netshift-setup-v0.1.2-amd64.exe
 ```
 
 交付产物位于 `build/windows-amd64/`：
 
 ```text
-build/windows-amd64/netshift-v0.1.1.exe                  独立可执行文件
-build/windows-amd64/netshift-setup-v0.1.1-amd64.exe      NSIS 安装包
+build/windows-amd64/netshift-v0.1.2.exe                  独立可执行文件
+build/windows-amd64/netshift-setup-v0.1.2-amd64.exe      NSIS 安装包
 ```
 
 ### 调试与验证开关
 
 ```powershell
 # 开发期跳过 UAC 自动提权（以标准权限启动界面预览）
-$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.1.exe
+$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.2.exe
 
 # 只读实测本机真实网卡枚举（GetAdaptersAddresses）
 $env:NETSHIFT_LIVE = '1'; go test -count=1 -run TestLiveAdapters -v ./internal/netcfg
@@ -199,7 +200,7 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 ```text
 netshift/
 ├── main.go                   程序入口：DPI 感知、单实例互斥、UAC 提权、主窗口与托盘初始化
-├── mygo.json                 mygo 应用元数据与打包配置（v0.1.1）
+├── mygo.json                 mygo 应用元数据与打包配置（v0.1.2）
 ├── go.mod / go.sum           Go 模块与依赖声明（module netshift）
 ├── README.md                 简体中文说明文档
 ├── README_en.md              English README
@@ -224,7 +225,7 @@ netshift/
 
 ## 与原版差异
 
-| 对比项 | 原版（IP 地址修改器 5.0 重制版） | NetShift（v0.1.1） |
+| 对比项 | 原版（IP 地址修改器 5.0 重制版） | NetShift（v0.1.2） |
 |---|---|---|
 | **架构与位数** | AutoIt3 编译脚本（UPX 压缩，32 位） | 原生 Go 1.27 + mygo GPU 渲染（原生 x64） |
 | **界面与图标** | 固定像素 Win32 表单（706×369）与旧版图标 | 响应式 Fluent 网格、思源宋体高对比度排版、Per-Monitor-v2 DPI 自适应、全新深曜石极简图标 |

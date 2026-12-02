@@ -1,11 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"netshift/internal/model"
 )
@@ -168,5 +170,128 @@ func TestLoadWithUTF8BOM(t *testing.T) {
 	got, err := s.Load()
 	if err != nil || len(got) != 1 || got[0].Name != "办公室" {
 		t.Fatalf("BOM Load() = %+v, %v", got, err)
+	}
+}
+
+// utf16LE encodes s as UTF-16LE units without a byte order mark.
+func utf16LE(s string) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 2*len(units))
+	for i, u := range units {
+		out[2*i], out[2*i+1] = byte(u), byte(u>>8)
+	}
+	return out
+}
+
+// TestLoadUTF16LEProfileFile reads ip.dat as Notepad's "Unicode" saves it:
+// UTF-16LE with a byte order mark, which holds the Chinese names intact.
+func TestLoadUTF16LEProfileFile(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	body := "[办公室]\r\nLocation=北京-XX\r\nAdapter=以太网\r\nDHCP=0\r\n" +
+		"IPv4=192.168.1.10\r\nMasks=255.255.255.0\r\nGateways=192.168.1.1\r\n" +
+		"DNS=192.168.1.1;8.8.8.8\r\nComputer=办公-PC\r\nUsage=3\r\n"
+	raw := append([]byte{0xFF, 0xFE}, utf16LE(body)...)
+	if err := os.WriteFile(filepath.Join(dir, ProfileFile), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("loaded %d profiles, want 1: %+v", len(got), got)
+	}
+	p := got[0]
+	if p.Name != "办公室" || p.Location != "北京-XX" || p.Adapter != "以太网" || p.Computer != "办公-PC" {
+		t.Errorf("UTF-16LE text = %+v", p)
+	}
+	if p.PrimaryIP() != "192.168.1.10" || p.PrimaryMask() != "255.255.255.0" || p.PrimaryGateway() != "192.168.1.1" {
+		t.Errorf("UTF-16LE addresses = %+v", p)
+	}
+	if strings.Join(p.DNS, ";") != "192.168.1.1;8.8.8.8" || p.Usage != 3 {
+		t.Errorf("UTF-16LE DNS/usage = %+v", p)
+	}
+}
+
+// TestSaveWritesUTF8BOMAndRoundTrips checks the file the app writes: UTF-8
+// with a byte order mark, so Notepad cannot misread the Chinese names as
+// ANSI, and Load returns exactly what Save was given.
+func TestSaveWritesUTF8BOMAndRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	in := []model.Profile{testProfile("办公室"), {Name: "家里", DHCP: true, DNS: []string{"1.1.1.1"}}}
+	if err := s.Save(in); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ProfileFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("ip.dat does not start with a UTF-8 BOM: %x", raw[:min(3, len(raw))])
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(in) {
+		t.Fatalf("loaded %d profiles, want %d", len(got), len(in))
+	}
+	byName := map[string]model.Profile{}
+	for _, p := range got {
+		byName[p.Name] = p
+	}
+	want := in[0]
+	p := byName[want.Name]
+	if p.Location != want.Location || p.Adapter != want.Adapter || p.Computer != want.Computer || p.MAC != want.MAC {
+		t.Errorf("round trip scalars = %+v, want %+v", p, want)
+	}
+	if strings.Join(p.IPv4, "|") != strings.Join(want.IPv4, "|") || strings.Join(p.Masks, "|") != strings.Join(want.Masks, "|") {
+		t.Errorf("round trip addresses = %+v", p)
+	}
+	if !p.UpdatedAt.Equal(want.UpdatedAt) || p.Usage != want.Usage {
+		t.Errorf("round trip usage/updated = %+v", p)
+	}
+	if !byName["家里"].DHCP {
+		t.Errorf("DHCP flag lost: %+v", byName["家里"])
+	}
+}
+
+// TestLoadObfuscatedFileIsBackedUp checks the original tool's ip.dat: its
+// sections hold keys NetShift does not know, so loading it would only make
+// blank profiles. Load backs the file up and reports the problem instead.
+func TestLoadObfuscatedFileIsBackedUp(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	raw := "[旧方案]\n0=1A2B3C\n1=5F6A\n2=7B8C\n"
+	if err := os.WriteFile(filepath.Join(dir, ProfileFile), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err == nil {
+		t.Fatalf("loading the obfuscated file returned profiles %+v, want an error", got)
+	}
+	if !strings.Contains(err.Error(), "疑似原版工具") {
+		t.Errorf("error = %v, want the obfuscated-file explanation", err)
+	}
+	var backup []byte
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "ip.dat.bak-") {
+			backup, err = os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if backup == nil {
+		t.Fatal("the obfuscated file was not backed up")
+	}
+	if string(backup) != raw {
+		t.Errorf("backup = %q, want the original %q", backup, raw)
 	}
 }

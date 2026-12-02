@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-
 	"netshift/internal/hostsys"
 	"netshift/internal/macaddr"
 	"netshift/internal/model"
@@ -36,6 +35,13 @@ func (a *App) MainView(c *ui.Context) {
 			a.restartComputer()
 		}
 	}
+	if a.ConfirmShowVirtual {
+		res := ui.AlertDialog(c, &a.ConfirmShowVirtual, "获取虚拟与 VPN 网卡", a.virtualShowDialogText(),
+			"保持屏蔽", "获取并显示")
+		if res == 1 {
+			a.showVirtualVPN()
+		}
+	}
 	if a.Conflict.DialogOpen {
 		detail := fmt.Sprintf("目标 IP %s 已被局域网内其他主机占用。", a.Conflict.Result.IP)
 		if a.Conflict.Result.MAC != "" {
@@ -49,6 +55,36 @@ func (a *App) MainView(c *ui.Context) {
 			a.executeApplyReq(a.Conflict.PendingReq, a.Conflict.PendingProfile)
 		}
 	}
+}
+
+// virtualShowDialogText explains what showing the virtual and VPN adapters
+// does, naming a few of them when the machine has any.
+func (a *App) virtualShowDialogText() string {
+	text := "是否获取并显示虚拟网卡与 VPN 网卡到适配器列表？\n\n"
+	if a.HiddenVirtualCount == 0 {
+		return text + "当前未检测到虚拟/VPN 网卡。开启后，下次刷新时检测到的虚拟/VPN 网卡也会自动纳入。"
+	}
+	text += fmt.Sprintf("当前检测到 %d 个虚拟/VPN 网卡", a.HiddenVirtualCount)
+	if names := a.hiddenVirtualNames(3); len(names) > 0 {
+		text += "（如 " + strings.Join(names, "、") + "…）"
+	}
+	return text + "。\n开启后这些网卡将加入下拉列表（排在物理网卡之后），可随时一键重新屏蔽。"
+}
+
+// hiddenVirtualNames returns up to n names of the hidden virtual and VPN
+// adapters, for the dialog.
+func (a *App) hiddenVirtualNames(n int) []string {
+	var out []string
+	for _, ad := range a.allAdapters {
+		if !ad.VirtualOrVPN {
+			continue
+		}
+		out = append(out, ad.Name)
+		if len(out) == n {
+			break
+		}
+	}
+	return out
 }
 
 func (a *App) mainStatusBar(c *ui.Context) {
@@ -126,12 +162,19 @@ func (a *App) hardwarePanel(c *ui.Context) {
 			ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, fmt.Sprintf("MAC %s  ·  %s  ·  索引 %d  ·  DHCP %s",
 					emptyDash(macaddr.Format(ad.MAC)), ad.TypeLabel(), ad.Index, yesNo(ad.DHCP))).
-					FontSize(hintSize).TextColor(colTextMuted).SingleLine().Grow(1)
+					FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+				// The virtual/VPN switch sits at the end of the meta line, so it
+				// never narrows the adapter dropdown above.
+				quickChip(c, a.virtualToggleButtonLabel(), false, a.toggleVirtualVPN).
+					Tooltip("虚拟网卡与 VPN 网卡默认不显示；点击可获取显示，再次点击一键屏蔽")
 				quickChip(c, "复制信息", false, func() {
 					c.WriteClipboard(a.currentSummary())
 					a.setStatus("✓ 已复制当前网卡网络配置摘要")
 				})
 			})
+			if a.VirtualFallback {
+				hint(c, fmt.Sprintf("未检测到物理网卡，已临时展示全部 %d 个虚拟/VPN 网卡；接入物理网卡后它们会自动隐藏。", a.HiddenVirtualCount))
+			}
 		}
 	})
 }
@@ -288,6 +331,10 @@ func (a *App) AboutView(c *ui.Context) {
 			panelHeader(c, "NetShift · 网络配置工具箱", 0, headerRight, func() {
 				ui.Text(c, "灵感源于 kn007 的 IP 地址修改器 5.0 重制版，").FontSize(bodySize)
 				ui.Text(c, "融合 mulNetworkTest.bat 的项目地点继承、内网分流路由、连通性诊断与代理/Hosts 管理。").FontSize(bodySize)
+				ui.Divider(c)
+				ui.Text(c, "支持系统：Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 64 位系统").FontSize(hintSize).TextColor(colLabel)
+				ui.Text(c, "含 Win10 LTSC / Win11；免安装 WebView2 / .NET / VC++ 运行库").FontSize(hintSize).TextColor(colTextMuted)
+				ui.Text(c, "无独立显卡时自动回退 WARP 软件渲染").FontSize(hintSize).TextColor(colTextMuted)
 				ui.Divider(c)
 				ui.Text(c, "Crafted By OAyy").FontSize(hintSize).TextColor(colLabel)
 				ui.Text(c, "Original Made By kn007 · Blog: kn007.net").FontSize(hintSize).TextColor(colTextMuted)

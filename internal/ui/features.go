@@ -108,7 +108,16 @@ func (a *App) postAdapterRefreshIf(gen uint64, list []netcfg.Adapter, overwriteF
 // prevStaticIP returns the static address an adapter had before it was switched
 // to DHCP, or "" when it was already automatic: the wait for a lease uses it to
 // tell the freshly assigned address from the one that was just released.
+// It looks at every adapter, hidden virtual ones included.
 func (a *App) prevStaticIP(adapterName string) string {
+	for _, ad := range a.allAdapters {
+		if ad.Name == adapterName {
+			if ad.DHCP {
+				return ""
+			}
+			return ad.CurrentIP()
+		}
+	}
 	for _, ad := range a.adapters {
 		if ad.Name == adapterName {
 			if ad.DHCP {
@@ -459,12 +468,16 @@ func (a *App) rollbackSnapshot() {
 }
 
 // localMACSet returns all normalized MAC addresses belonging to this machine so
-// conflict checks do not falsely flag the machine's own IP.
+// conflict checks do not falsely flag the machine's own IP. It covers the
+// hidden virtual and VPN adapters too: their addresses are this machine's
+// whether or not the dropdown lists them.
 func (a *App) localMACSet() map[string]bool {
-	m := make(map[string]bool, len(a.adapters))
-	for _, ad := range a.adapters {
-		if ad.MAC != "" {
-			m[strings.ToUpper(ad.MAC)] = true
+	m := make(map[string]bool, len(a.allAdapters)+len(a.adapters))
+	for _, list := range [][]netcfg.Adapter{a.allAdapters, a.adapters} {
+		for _, ad := range list {
+			if ad.MAC != "" {
+				m[strings.ToUpper(ad.MAC)] = true
+			}
 		}
 	}
 	return m

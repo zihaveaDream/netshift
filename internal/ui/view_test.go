@@ -397,6 +397,15 @@ func TestRouteViewPreview(t *testing.T) {
 	}
 }
 
+// TestRefreshSummaryDistinguishesEqualCounts checks that two physical and two
+// virtual adapters — where the visible and hidden counts are equal — report the
+// hidden count instead of the all-virtual fallback wording.
+func TestRefreshSummaryDistinguishesEqualCounts(t *testing.T) {
+	if got, want := refreshSummary(2, 2, false), "✓ 已刷新：2 个网卡，已屏蔽 2 个虚拟/VPN 网卡"; got != want {
+		t.Errorf("refreshSummary(2, 2, false) = %q, want %q", got, want)
+	}
+}
+
 func TestAboutView(t *testing.T) {
 	app := newTestApp(t)
 	tt := ui.NewTester(app.AboutView, 420, 260)
@@ -447,6 +456,208 @@ func TestApplyRefreshedDataSyncsDHCPAdapter(t *testing.T) {
 	}
 	if len(app.Adv.IPs) != 1 || app.Adv.IPs[0].Value != "192.168.1.33" || app.Adv.IPs[0].Mask != "255.255.255.0" {
 		t.Errorf("advanced page did not follow the DHCP lease: %+v", app.Adv.IPs)
+	}
+}
+
+// syntheticAdapter builds an adapter for the virtual/VPN switch tests:
+// virtual and VPN ones carry a category, physical ones Ethernet.
+func syntheticAdapter(name, ip, mac string, category netcfg.AdapterCategory) netcfg.Adapter {
+	ad := netcfg.Adapter{
+		Name:     name,
+		MAC:      mac,
+		IPv4:     []string{ip},
+		Masks:    []string{"255.255.255.0"},
+		Gateways: []string{"192.168.1.1"},
+		DNS:      []string{"223.5.5.5"},
+		Up:       true,
+		IfType:   6,
+		Category: category,
+	}
+	ad.VirtualOrVPN = ad.IsVirtualOrVPN()
+	return ad
+}
+
+// useAdapters installs list as the machine's adapters, sorted the way
+// netcfg.List returns them, as a refresh does.
+func useAdapters(app *App, list []netcfg.Adapter) {
+	netcfg.SortAdapters(list)
+	app.adapter = ""
+	app.applyAdapters(list)
+}
+
+// TestVirtualAdaptersHiddenByDefault checks the default list: the virtual
+// adapter is filtered out, sorted behind the physical one, counted for the
+// switch label, and still in localMACSet so conflict checks know it as ours.
+func TestVirtualAdaptersHiddenByDefault(t *testing.T) {
+	app := newTestApp(t)
+	vm := syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual)
+	eth := syntheticAdapter("以太网", "192.168.1.10", "AABBCCDDEEFF", netcfg.CategoryEthernet)
+	useAdapters(app, []netcfg.Adapter{vm, eth})
+
+	if app.ShowVirtualVPN {
+		t.Error("virtual/VPN adapters are shown by default")
+	}
+	if len(app.adapters) != 1 || app.adapters[0].Name != "以太网" {
+		t.Fatalf("visible adapters = %+v, want only 以太网", app.adapters)
+	}
+	if app.HiddenVirtualCount != 1 || app.VirtualFallback {
+		t.Errorf("hidden count = %d, fallback = %v", app.HiddenVirtualCount, app.VirtualFallback)
+	}
+	if got := app.virtualToggleButtonLabel(); got != "显示虚拟/VPN (1)" {
+		t.Errorf("switch label = %q", got)
+	}
+	if !app.localMACSet()["000C29AABBCC"] {
+		t.Error("localMACSet() lost the hidden virtual adapter's MAC")
+	}
+}
+
+// TestVirtualVPNSwitchDialogFlow drives the switch through its frames: the
+// click opens the confirmation, 保持屏蔽 keeps the list, 获取并显示 adds the
+// virtual adapter behind the physical one, and the next click hides it again,
+// moving the selection back to a physical adapter.
+func TestVirtualVPNSwitchDialogFlow(t *testing.T) {
+	app := newTestApp(t)
+	vm := syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual)
+	eth := syntheticAdapter("以太网", "192.168.1.10", "AABBCCDDEEFF", netcfg.CategoryEthernet)
+	useAdapters(app, []netcfg.Adapter{vm, eth})
+	tt := ui.NewTester(app.MainView, 900, 620)
+
+	if err := tt.Click(app.virtualToggleButtonLabel()); err != nil {
+		t.Fatal(err)
+	}
+	if !app.ConfirmShowVirtual {
+		t.Fatal("clicking the switch did not ask before showing the adapters")
+	}
+	tt.Frame()
+	if !tt.HasText("获取并显示") || !tt.HasText("保持屏蔽") {
+		t.Fatalf("the confirmation dialog is not shown: %v", tt.Texts())
+	}
+
+	if err := tt.Click("保持屏蔽"); err != nil {
+		t.Fatal(err)
+	}
+	if app.ConfirmShowVirtual || app.ShowVirtualVPN {
+		t.Error("保持屏蔽 must close the dialog and leave the list alone")
+	}
+	if len(app.adapters) != 1 || app.HiddenVirtualCount != 1 {
+		t.Errorf("keeping the filter changed the list: %+v", app.adapters)
+	}
+
+	if err := tt.Click(app.virtualToggleButtonLabel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("获取并显示"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.ShowVirtualVPN {
+		t.Fatal("获取并显示 did not show the virtual/VPN adapters")
+	}
+	if len(app.adapters) != 2 || app.adapters[0].Name != "以太网" || app.adapters[1].Name != vm.Name {
+		t.Fatalf("shown adapters = %+v, want 以太网 then %s", app.adapters, vm.Name)
+	}
+	if got := app.statusText(); got != "✓ 已将 1 个虚拟/VPN 网卡加入适配器列表" {
+		t.Errorf("status = %q", got)
+	}
+
+	// Select the virtual adapter, then hide it again with one click.
+	app.selectAdapterByLabel(app.adapters[1].Label())
+	tt.Frame()
+	if app.adapter != vm.Name {
+		t.Fatalf("selected adapter = %q, want the virtual one", app.adapter)
+	}
+	if err := tt.Click("屏蔽虚拟/VPN"); err != nil {
+		t.Fatal(err)
+	}
+	if app.ShowVirtualVPN || len(app.adapters) != 1 || app.adapter != "以太网" {
+		t.Errorf("hiding did not fall back to the physical adapter: shown=%v adapter=%q list=%+v",
+			app.ShowVirtualVPN, app.adapter, app.adapters)
+	}
+	if app.Form.IP != "192.168.1.10" {
+		t.Errorf("form still holds the virtual adapter's settings: %+v", app.Form)
+	}
+	if got := app.statusText(); got != "✓ 已一键屏蔽 1 个虚拟/VPN 网卡" {
+		t.Errorf("status = %q", got)
+	}
+}
+
+// TestAllVirtualAdaptersFallback checks the machine whose adapters are all
+// virtual: they stay listed so there is something to configure, and the
+// status bar says why instead of a count of hidden ones.
+func TestAllVirtualAdaptersFallback(t *testing.T) {
+	app := newTestApp(t)
+	vm := syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual)
+	useAdapters(app, []netcfg.Adapter{vm})
+
+	if !app.VirtualFallback || len(app.adapters) != 1 {
+		t.Fatalf("fallback = %v, adapters = %+v", app.VirtualFallback, app.adapters)
+	}
+	if got := app.virtualToggleButtonLabel(); got != "仅虚拟/VPN 网卡 (1)" {
+		t.Errorf("switch label = %q", got)
+	}
+
+	app.showVirtualVPN()
+	if !app.ShowVirtualVPN || app.VirtualFallback {
+		t.Errorf("showing them left fallback = %v", app.VirtualFallback)
+	}
+	if got := app.statusText(); got != "✓ 已将 1 个虚拟/VPN 网卡加入适配器列表" {
+		t.Errorf("status = %q", got)
+	}
+
+	app.hideVirtualVPN()
+	if !app.VirtualFallback || len(app.adapters) != 1 {
+		t.Errorf("hiding left fallback = %v, adapters = %+v", app.VirtualFallback, app.adapters)
+	}
+	if got := app.statusText(); got != "⚠ 当前未检测到物理网卡，暂保留全部虚拟/VPN 网卡以便配置" {
+		t.Errorf("status = %q", got)
+	}
+}
+
+// TestVirtualVPNStatusWithoutVirtualAdapters covers a machine with none: the
+// switch still works and the status bar says there was nothing to add or hide.
+func TestVirtualVPNStatusWithoutVirtualAdapters(t *testing.T) {
+	app := newTestApp(t)
+	eth := syntheticAdapter("以太网", "192.168.1.10", "AABBCCDDEEFF", netcfg.CategoryEthernet)
+	useAdapters(app, []netcfg.Adapter{eth})
+
+	app.showVirtualVPN()
+	if got := app.statusText(); got != "✓ 已开启显示虚拟/VPN 网卡（当前未检测到虚拟/VPN 网卡）" {
+		t.Errorf("status after showing = %q", got)
+	}
+	app.hideVirtualVPN()
+	if got := app.statusText(); got != "✓ 已开启屏蔽虚拟/VPN 网卡（当前无虚拟/VPN 网卡）" {
+		t.Errorf("status after hiding = %q", got)
+	}
+}
+
+// TestPresetsChineseNamesAndSearch checks the preset list renders Chinese
+// names and locations, and that the search box filters by location and IP.
+func TestPresetsChineseNamesAndSearch(t *testing.T) {
+	app := newTestApp(t)
+	app.profiles = []model.Profile{
+		{Name: "北京总部-办公", Location: "北京总部", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Usage: 3},
+		{Name: "上海机房-核心网", Location: "上海机房", IPv4: []string{"10.20.30.40"}, Masks: []string{"255.255.252.0"}, Usage: 7},
+	}
+	tt := ui.NewTester(app.PresetsView, 760, 560)
+	for _, want := range []string{"北京总部-办公", "北京总部 · 192.168.1.10", "上海机房-核心网", "上海机房 · 10.20.30.40"} {
+		if !tt.HasText(want) {
+			t.Errorf("presets list is missing %q: %v", want, tt.Texts())
+		}
+	}
+
+	app.Pre.Query = "上海"
+	tt.Frame()
+	if !tt.HasText("上海机房-核心网") {
+		t.Errorf("searching by location dropped its profile: %v", tt.Texts())
+	}
+	if tt.HasText("北京总部-办公") {
+		t.Errorf("searching by location kept the other profile: %v", tt.Texts())
+	}
+
+	app.Pre.Query = "192.168.1"
+	tt.Frame()
+	if !tt.HasText("北京总部-办公") || tt.HasText("上海机房-核心网") {
+		t.Errorf("searching by IP matched the wrong profiles: %v", tt.Texts())
 	}
 }
 

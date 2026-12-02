@@ -11,15 +11,18 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"netshift/internal/pingfan"
 )
 
 var (
-	iphlpapi    = syscall.NewLazyDLL("iphlpapi.dll")
+	// A system DLL, so iphlpapi.dll is only looked up in the system
+	// directory, never next to the executable.
+	iphlpapi    = windows.NewLazySystemDLL("iphlpapi.dll")
 	procSendARP = iphlpapi.NewProc("SendARP")
 )
 
@@ -49,29 +52,33 @@ func CheckConflict(targetIP string, localMACs map[string]bool, timeout time.Dura
 	}
 
 	// 1. Fast L2 check via SendARP (works even if remote host blocks ICMP).
-	dest := binary.LittleEndian.Uint32(ip4)
-	var macBuf [8]byte
-	macLen := uint32(6)
-	ret, _, _ := procSendARP.Call(
-		uintptr(dest),
-		0,
-		uintptr(unsafe.Pointer(&macBuf[0])),
-		uintptr(unsafe.Pointer(&macLen)),
-	)
-	if ret == 0 && macLen == 6 {
-		norm := fmt.Sprintf("%02X%02X%02X%02X%02X%02X",
-			macBuf[0], macBuf[1], macBuf[2], macBuf[3], macBuf[4], macBuf[5])
-		formatted := fmt.Sprintf("%02X-%02X-%02X-%02X-%02X-%02X",
-			macBuf[0], macBuf[1], macBuf[2], macBuf[3], macBuf[4], macBuf[5])
-		if norm != "000000000000" && !localMACs[norm] {
-			res.Occupied = true
-			res.MAC = formatted
-			res.Method = "ARP"
-			return res
-		}
-		if localMACs[norm] {
-			// Belongs to this machine itself; not a conflict.
-			return res
+	// A system without the call goes straight to the ICMP probe instead of
+	// panicking on a missing procedure.
+	if procSendARP.Find() == nil {
+		dest := binary.LittleEndian.Uint32(ip4)
+		var macBuf [8]byte
+		macLen := uint32(6)
+		ret, _, _ := procSendARP.Call(
+			uintptr(dest),
+			0,
+			uintptr(unsafe.Pointer(&macBuf[0])),
+			uintptr(unsafe.Pointer(&macLen)),
+		)
+		if ret == 0 && macLen == 6 {
+			norm := fmt.Sprintf("%02X%02X%02X%02X%02X%02X",
+				macBuf[0], macBuf[1], macBuf[2], macBuf[3], macBuf[4], macBuf[5])
+			formatted := fmt.Sprintf("%02X-%02X-%02X-%02X-%02X-%02X",
+				macBuf[0], macBuf[1], macBuf[2], macBuf[3], macBuf[4], macBuf[5])
+			if norm != "000000000000" && !localMACs[norm] {
+				res.Occupied = true
+				res.MAC = formatted
+				res.Method = "ARP"
+				return res
+			}
+			if localMACs[norm] {
+				// Belongs to this machine itself; not a conflict.
+				return res
+			}
 		}
 	}
 
