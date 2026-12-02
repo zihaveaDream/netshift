@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netshift/internal/netcfg"
 	"netshift/internal/pingfan"
 	"netshift/internal/routing"
 )
@@ -52,14 +53,14 @@ func (a *App) RouteView(c *ui.Context) {
 			ui.Tabs(c, &a.Route.Tab, "分流路由配置", "IPv4 路由表管理").Height(34).FontSize(bodySize)
 			if a.Route.Tab == 0 {
 				ui.Scroll(c).Grow(1).Children(func() {
-					ui.Column(c).Gap(colGap).Children(func() {
+					ui.Column(c).Gap(rowGap).Children(func() {
 						panelHeader(c, "当前网卡", 0, adapterHeaderRight, func() {
 							ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, emptyDash(ad.Name)).Grow(1).FontSize(bodySize).TextColor(colText).SingleLine()
 								button(c, "刷新网卡信息", 124, func() {
 									a.refreshData()
 									if cur := a.currentAdapter(); cur.Name != "" {
-										a.Route.Gateway = routing.GatewayFor(cur.Gateways, a.savedGatewayForLocation(), a.Route.Net)
+										a.Route.Gateway = routing.GatewayFor(cur.Gateways, a.savedGatewayForLocation(), a.routePrimaryNet())
 									}
 									a.computeRoute()
 								}).Disabled(a.busyNow())
@@ -78,77 +79,7 @@ func (a *App) RouteView(c *ui.Context) {
 								note(c, "当前网卡是 169.254 自动地址，请先应用一个静态 IP。")
 							}
 						})
-						panel(c, "分流设置", 0, func() {
-							cands := routeCandidates(ad.CurrentIP())
-							candLabels := make([]string, 0, len(cands)+1)
-							candLabels = append(candLabels, "（手动填写）")
-							for _, cand := range cands {
-								candLabels = append(candLabels, cand.Label)
-							}
-							if a.Route.NetChoice == "" {
-								a.Route.NetChoice = "（手动填写）"
-							}
-							formRow(c, "候选网段:", func() {
-								sel := ui.Select(c, &a.Route.NetChoice, candLabels).
-									Grow(1).Height(rowH - 2).FontSize(bodySize)
-								if sel.Changed() {
-									for _, cand := range cands {
-										if cand.Label != a.Route.NetChoice {
-											continue
-										}
-										a.Route.Net = cand.Net
-										a.Route.Mask = cand.Mask
-										a.Route.MaskChoice = maskLabel(cand.Mask)
-										if a.Route.Gateway == "" || !a.Route.KeepDefault {
-											a.Route.Gateway = routing.GatewayFor(ad.Gateways, a.savedGatewayForLocation(), cand.Net)
-										}
-										a.computeRoute()
-									}
-								}
-							})
-							formRow(c, "目标网段:", func() {
-								if monoField(c, &a.Route.Net, 220).Placeholder("192.168.0.0").Changed() {
-									a.Route.NetChoice = "（手动填写）"
-									a.computeRoute()
-								}
-								hint(c, "需要走内网网段的地址范围")
-							})
-							masks := routing.Masks()
-							maskLabels := make([]string, 0, len(masks))
-							for _, m := range masks {
-								maskLabels = append(maskLabels, m.Label)
-							}
-							if a.Route.MaskChoice == "" && a.Route.Mask != "" {
-								a.Route.MaskChoice = maskLabel(a.Route.Mask)
-							}
-							formRow(c, "子网掩码:", func() {
-								sel := ui.Select(c, &a.Route.MaskChoice, maskLabels).Width(250).Height(rowH - 2).FontSize(bodySize)
-								if sel.Changed() {
-									for _, m := range masks {
-										if m.Label == a.Route.MaskChoice {
-											a.Route.Mask = m.Mask
-											a.computeRoute()
-										}
-									}
-								}
-								ui.Text(c, a.Route.Mask).FontSize(bodySize).TextColor(colTextMuted).SingleLine()
-							})
-							formRow(c, "下一跳网关:", func() {
-								if monoField(c, &a.Route.Gateway, 220).Placeholder("192.168.1.1").Changed() {
-									a.computeRoute()
-								}
-							})
-							ui.Column(c).Gap(unit).Children(func() {
-								if ui.Checkbox(c, &a.Route.KeepDefault, "保留默认路由（不执行 route delete 0.0.0.0）").FontSize(bodySize).Changed() {
-									a.computeRoute()
-								}
-								if ui.Checkbox(c, &a.Route.Persist, "重启后保留这条静态路由（route add … -p）").FontSize(bodySize).Changed() {
-									a.computeRoute()
-								}
-							})
-							hint(c, "目标网段与网卡同网段时视为直连，只删默认路由，不再添加静态路由。")
-							note(c, a.Route.Err)
-						})
+						a.routeSettingsPanel(c, ad)
 						panelHeader(c, "将执行的路由命令", 0, func() {
 							if len(a.Route.Preview) > 0 {
 								quickChip(c, "复制命令", false, func() {
@@ -159,7 +90,7 @@ func (a *App) RouteView(c *ui.Context) {
 						}, func() {
 							ui.Column(c).Padding(10).Gap(4).Background(colCodeBg).Radius(ctrlRadius).Children(func() {
 								if len(a.Route.Preview) == 0 {
-									ui.Text(c, "# 填好上方字段后将自动预览待执行的 route 命令").Font(monoFont).FontSize(hintSize).TextColor(colCodeMuted)
+									ui.Text(c, "# 勾选或添加目标网段后将自动预览待执行的 route 命令").Font(monoFont).FontSize(hintSize).TextColor(colCodeMuted)
 								} else {
 									for _, line := range a.Route.Preview {
 										ui.Text(c, "> "+line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).SingleLine()
@@ -192,6 +123,191 @@ func (a *App) RouteView(c *ui.Context) {
 		}
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
+}
+
+// routeSettingsPanel draws the split-routing settings: the candidate networks
+// to tick (any number of them), the custom network to add, the selected ones,
+// and the gateway and route options they share.
+func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
+	headerRight := func() {
+		pill(c, fmt.Sprintf("已选 %d 个网段", len(a.Route.Targets)), colInfo, colInfoBg, colInfoBorder)
+		quickChip(c, "清空已选", len(a.Route.Targets) == 0, a.clearRouteTargets)
+	}
+	panelHeader(c, "分流设置", 0, headerRight, func() {
+		// Candidate networks: a tick is a selection, a second click drops it.
+		hint(c, "勾选需要走内网的网段（支持同时多选，如 10 段 + 172.16 段）：")
+		cands := routeCandidates(ad.CurrentIP())
+		ui.Grid(c).Columns(2).Gap(6).Children(func() {
+			for _, cand := range cands {
+				cand := cand
+				checked := a.hasRouteTarget(cand.Net, cand.Mask)
+				box := ui.Checkbox(c, &checked, fmt.Sprintf("%s (%s)", (routing.Target{Net: cand.Net, Mask: cand.Mask}).CIDR(), cand.Mask)).
+					FontSize(bodySize).Tooltip(cand.Label)
+				if box.Changed() {
+					a.toggleRouteCandidate(cand)
+				}
+			}
+		})
+
+		// A custom network: a.b.c.0 with the mask dropdown, or a CIDR.
+		masks := routing.Masks()
+		maskLabels := make([]string, 0, len(masks))
+		for _, m := range masks {
+			maskLabels = append(maskLabels, m.Label)
+		}
+		if a.Route.MaskChoice == "" {
+			if a.Route.Mask == "" {
+				a.Route.Mask = "255.255.255.0"
+			}
+			a.Route.MaskChoice = maskLabel(a.Route.Mask)
+		}
+		formRow(c, "添加网段:", func() {
+			if monoField(c, &a.Route.Net, 190).Placeholder("172.16.0.0 或 10.20.0.0/16").Changed() {
+				// A CIDR carries its own mask: show it in the dropdown.
+				if t, err := routing.ParseTarget(a.Route.Net, a.Route.Mask); err == nil && strings.Contains(a.Route.Net, "/") {
+					a.Route.Mask = t.Mask
+					a.Route.MaskChoice = maskLabel(t.Mask)
+				}
+			}
+			sel := ui.Select(c, &a.Route.MaskChoice, maskLabels).Width(210).Height(rowH - 2).FontSize(bodySize)
+			if sel.Changed() {
+				for _, m := range masks {
+					if m.Label == a.Route.MaskChoice {
+						a.Route.Mask = m.Mask
+					}
+				}
+			}
+			button(c, "+ 添加", 84, a.addCustomRouteTarget)
+		})
+
+		// The selected networks, each with its live direct flag and a 移除.
+		if len(a.Route.Targets) == 0 && strings.TrimSpace(a.Route.Net) == "" {
+			hint(c, "请从上方勾选或手动添加至少一个目标网段。")
+		} else {
+			ui.Column(c).Gap(4).Children(func() {
+				for i, t := range a.Route.Targets {
+					i, t := i, t
+					direct := routing.IsDirect(ad.CurrentIP(), firstMask(ad.Masks), t.Net, t.Mask)
+					ui.Row(c.Key(fmt.Sprintf("route-target-%d-%s", i, t.CIDR()))).Height(28).PaddingX(8).Gap(8).
+						AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+						ui.Text(c, fmt.Sprintf("#%d", i+1)).Width(24).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+						ui.Text(c, t.CIDR()).Width(150).FontSize(bodySize).TextColor(colText).SingleLine()
+						ui.Text(c, t.Mask).Width(120).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+						if direct {
+							pill(c, "直连 · 跳过添加", colSuccess, colSuccessBg, colSuccessBorder).
+								Tooltip("该网段与当前网卡同网段，视为直连，不执行 route add")
+						}
+						ui.Spacer(c).Grow(1)
+						dangerChip(c, "移除", false, func() { a.removeRouteTarget(i) })
+					})
+				}
+				// A hand-typed network not added yet is still part of the plan (the
+				// single-network form); say so, so the preview never surprises.
+				if len(a.Route.Targets) == 0 {
+					hint(c, fmt.Sprintf("按手动填写的单网段 %s 执行；点「+ 添加」可继续追加更多网段。", emptyDash(strings.TrimSpace(a.Route.Net))))
+				}
+			})
+		}
+
+		formRow(c, "下一跳网关:", func() {
+			if monoField(c, &a.Route.Gateway, 220).Placeholder("192.168.1.1").Changed() {
+				a.computeRoute()
+			}
+		})
+		ui.Column(c).Gap(unit).Children(func() {
+			if ui.Checkbox(c, &a.Route.KeepDefault, "保留默认路由（不执行 route delete 0.0.0.0）").FontSize(bodySize).Changed() {
+				a.computeRoute()
+			}
+			if ui.Checkbox(c, &a.Route.Persist, "重启后保留这些静态路由（route add … -p）").FontSize(bodySize).Changed() {
+				a.computeRoute()
+			}
+		})
+		hint(c, "默认路由只删除一次；与网卡同网段的条目视为直连，不添加静态路由。")
+		note(c, a.Route.Err)
+	})
+}
+
+// routePrimaryNet is the first selected network, or the hand-typed one: the
+// network a suggested gateway is derived from.
+func (a *App) routePrimaryNet() string {
+	if len(a.Route.Targets) > 0 {
+		return a.Route.Targets[0].Net
+	}
+	return a.Route.Net
+}
+
+// hasRouteTarget reports whether a network with that mask is selected.
+func (a *App) hasRouteTarget(netStr, maskStr string) bool {
+	key := (routing.Target{Net: netStr, Mask: maskStr}).Key()
+	for _, t := range a.Route.Targets {
+		if t.Key() == key {
+			return true
+		}
+	}
+	return false
+}
+
+// toggleRouteCandidate selects a candidate network, or drops it when it is
+// selected already. Selecting fills the gateway from the network when the
+// field is empty, and refreshes the preview.
+func (a *App) toggleRouteCandidate(cand routing.Candidate) {
+	for i, t := range a.Route.Targets {
+		if t.Net == cand.Net && t.Mask == cand.Mask {
+			a.Route.Targets = append(a.Route.Targets[:i], a.Route.Targets[i+1:]...)
+			a.computeRoute()
+			a.setStatus("已取消网段 " + (routing.Target{Net: cand.Net, Mask: cand.Mask}).CIDR() +
+				fmt.Sprintf("，已选 %d 个", len(a.Route.Targets)))
+			return
+		}
+	}
+	a.Route.Targets = append(a.Route.Targets, routing.Target{Net: cand.Net, Mask: cand.Mask})
+	if strings.TrimSpace(a.Route.Gateway) == "" {
+		a.Route.Gateway = routing.GatewayFor(a.currentAdapter().Gateways, a.savedGatewayForLocation(), cand.Net)
+	}
+	a.computeRoute()
+	a.setStatus("已勾选网段 " + (routing.Target{Net: cand.Net, Mask: cand.Mask}).CIDR() +
+		fmt.Sprintf("，已选 %d 个", len(a.Route.Targets)))
+}
+
+// addCustomRouteTarget reads the custom network field, appends it to the
+// selection and clears the field, keeping the mask dropdown for the next one.
+func (a *App) addCustomRouteTarget() {
+	t, err := routing.ParseTarget(a.Route.Net, a.Route.Mask)
+	if err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	if a.hasRouteTarget(t.Net, t.Mask) {
+		a.Route.Net = ""
+		a.setStatus("⚠ 网段 " + t.CIDR() + " 已在已选列表中")
+		return
+	}
+	a.Route.Targets = append(a.Route.Targets, t)
+	if strings.TrimSpace(a.Route.Gateway) == "" {
+		a.Route.Gateway = routing.GatewayFor(a.currentAdapter().Gateways, a.savedGatewayForLocation(), t.Net)
+	}
+	a.Route.Net = ""
+	a.computeRoute()
+	a.setStatus("✓ 已添加网段 " + t.CIDR() + "（掩码 " + t.Mask + "）" +
+		fmt.Sprintf("，已选 %d 个", len(a.Route.Targets)))
+}
+
+// removeRouteTarget drops the selected network at idx and refreshes the preview.
+func (a *App) removeRouteTarget(idx int) {
+	if idx < 0 || idx >= len(a.Route.Targets) {
+		return
+	}
+	removed := a.Route.Targets[idx]
+	a.Route.Targets = append(a.Route.Targets[:idx], a.Route.Targets[idx+1:]...)
+	a.computeRoute()
+	a.setStatus("已移除网段 " + removed.CIDR() + fmt.Sprintf("，已选 %d 个", len(a.Route.Targets)))
+}
+
+// clearRouteTargets drops every selected network and refreshes the preview.
+func (a *App) clearRouteTargets() {
+	a.Route.Targets = nil
+	a.computeRoute()
+	a.setStatus("已清空已选网段")
 }
 
 func (a *App) routeTablePanel(c *ui.Context) {

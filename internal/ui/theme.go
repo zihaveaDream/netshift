@@ -139,7 +139,10 @@ func panelHeader(c *ui.Context, title string, width float32, right func(), fn fu
 				BorderWidth(0, 0, 1, 0).BorderColor(colBorderSoft).
 				Children(func() {
 					ui.Box(c).Size(3.5, 14).Background(colAccent).Radius(2)
-					ui.Text(c, title).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).SingleLine()
+					// MinWidth(0) with an ellipsis lets the title give way to the
+					// header's chips instead of running past the panel's edge.
+					ui.Text(c, title).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).
+						SingleLine().Ellipsis("…").MinWidth(0)
 					ui.Spacer(c).Grow(1)
 					if right != nil {
 						right()
@@ -160,14 +163,25 @@ func pill(c *ui.Context, text string, fg, bg, border ui.Color) ui.Element {
 
 // quickChip draws a crisp clickable shortcut tag (e.g. /24, 阿里 DNS).
 func quickChip(c *ui.Context, label string, disabled bool, onClick func()) ui.Element {
+	return styledChip(c, label, colLabel, disabled, onClick)
+}
+
+// dangerChip draws a compact destructive-tinted tag (e.g. 删除, 移除) that fits
+// tight table action columns without truncating its text.
+func dangerChip(c *ui.Context, label string, disabled bool, onClick func()) ui.Element {
+	return styledChip(c, label, colDanger, disabled, onClick)
+}
+
+func styledChip(c *ui.Context, label string, fg ui.Color, disabled bool, onClick func()) ui.Element {
 	bg := colSurfaceSubtle
-	fg := colLabel
 	bdr := colBorder
 	b := ui.ButtonBase(c).Height(22).PaddingX(8).AlignItems(ui.Center).Justify(ui.Center).
 		Background(bg).Border(1, bdr).Radius(ctrlRadius).Disabled(disabled)
 	if !disabled && b.Hovered() {
 		b = b.Background(colSurfaceHover).Border(1, colAccent)
-		fg = colAccent
+		if fg != colDanger {
+			fg = colAccent
+		}
 	}
 	b.OnClick(onClick).Children(func() {
 		ui.Text(c, label).FontSize(hintSize).FontWeight(weightRegular).TextColor(fg).SingleLine()

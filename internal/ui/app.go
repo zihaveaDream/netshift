@@ -170,21 +170,31 @@ type PingState struct {
 type RouteState struct {
 	Tab            int // 0: split-route config, 1: IPv4 route table manager
 	Adapter        string
-	Net             string
-	Mask            string
-	Gateway         string
-	NetChoice       string
-	MaskChoice      string
-	KeepDefault     bool
-	Persist         bool
-	Preview         []string
-	Output          string
-	Entries         []routing.RouteEntry
-	Filter          string
-	OnlyPersistent  bool
-	ShowRawOutput   bool
-	Err             string
-	Done            bool
+	Net            string // the custom-add field; also the single-network form when Targets is empty
+	Mask           string
+	Targets        []routing.Target // the selected destination networks, any number
+	Gateway        string
+	NetChoice      string
+	MaskChoice     string
+	KeepDefault    bool
+	Persist        bool
+	Preview        []string
+	Output         string
+	Entries        []routing.RouteEntry
+	Filter         string
+	OnlyPersistent bool
+	ShowRawOutput  bool
+	Err            string
+	Done           bool
+}
+
+// DHCPHistoryState is the DHCP lease history window's state.
+type DHCPHistoryState struct {
+	Query         string
+	AdapterFilter string // "全部网卡" or the name of one adapter
+	LimitText     string // the limit field; the effective one is dhcpHistory's
+	Unlimited     bool   // the 无限制 box
+	ConfirmClear  bool   // the 清空历史 confirmation is open
 }
 
 // App is the whole application state.
@@ -220,6 +230,21 @@ type App struct {
 	Conflict ConflictState
 	Diag     DiagState
 	SysNet   SysNetState
+
+	// dhcpHistory is the DHCP lease history, loaded before the adapters so the
+	// first adapter list can be recorded into it; dhcpHistoryErr says why the
+	// file could not be read, if it could not.
+	dhcpHistory    model.DHCPHistory
+	dhcpHistoryErr string
+	DHCPHist       DHCPHistoryState
+
+	// dhcpWaitAdapter names the adapter whose lease a background DHCP wait is
+	// following (dhcpWaitGen is that wait's generation): the passive recorder
+	// leaves it alone until the wait is over, so the stale static address of
+	// the first sample never passes for a lease and the lease is recorded once,
+	// by the wait, with the reason the user switched.
+	dhcpWaitAdapter string
+	dhcpWaitGen     uint64
 
 	snapshots map[string]AdapterSnapshot
 
@@ -275,6 +300,9 @@ func (a *App) load() {
 			a.status = fmt.Sprintf("✓ 已从 ip_history.txt 导入 %d 条历史配置", len(imported))
 		}
 	}
+	// The history comes before the adapters: listing them records the leases
+	// the machine already holds.
+	a.loadDHCPHistory()
 	a.refreshAdapters()
 	a.refreshHost()
 	if ad, ok := a.currentAdapterOK(); ok {
@@ -294,9 +322,12 @@ func (a *App) load() {
 	}
 	a.recalcSubnet()
 	if a.status == "" {
-		if a.profilesErr != "" {
+		switch {
+		case a.profilesErr != "":
 			a.status = "✗ " + a.profilesErr
-		} else {
+		case a.dhcpHistoryErr != "":
+			a.status = "⚠ " + a.dhcpHistoryErr
+		default:
 			a.status = "就绪"
 		}
 	}
@@ -401,6 +432,9 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 		}
 	}
 	a.adapterLabel = a.adapterChoice()
+	// Every list that reaches the app is a chance to pick up a lease: an
+	// unchanged lease adds nothing, a new one is recorded once.
+	a.recordDHCPFromAdapters(list, "自动检测", "")
 }
 
 func (a *App) refreshHost() {
@@ -904,7 +938,7 @@ func (a *App) applyDHCP() {
 		}
 		_ = a.store.AppendLog(store.LogFormat(time.Now(), site, sysName, adapterName, profile))
 		// Windows switches to DHCP at once but hands out the lease seconds later.
-		a.syncAdapterDHCP(adapterName, prevStatic, false)
+		a.syncAdapterDHCP(adapterName, prevStatic, false, "恢复DHCP")
 		return "", nil
 	})
 }
@@ -1230,7 +1264,7 @@ func (a *App) applyProfile(p model.Profile) {
 			a.RefreshTrayMenu()
 		})
 		if p.DHCP {
-			a.syncAdapterDHCP(adapterName, prevStatic, false)
+			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用方案")
 			return "", nil
 		}
 		a.waitAdapterStatic(adapterName, targetIP, false)
@@ -1425,7 +1459,7 @@ func (a *App) onlineIPs() []string {
 	return out
 }
 
-// computeRoute refreshes the route preview.
+// computeRoute refreshes the route preview from the selected target networks.
 func (a *App) computeRoute() {
 	ad := a.currentAdapter()
 	if ad.Name == "" {
@@ -1435,17 +1469,7 @@ func (a *App) computeRoute() {
 	}
 	a.Route.Adapter = ad.Name
 	a.Route.Err = ""
-	direct := routing.IsDirect(ad.CurrentIP(), firstMask(ad.Masks), a.Route.Net, a.Route.Mask)
-	plan := routing.Plan{
-		Adapter:     ad.Name,
-		IfIndex:     adapterIndex(ad),
-		Net:         a.Route.Net,
-		Mask:        a.Route.Mask,
-		Gateway:     a.Route.Gateway,
-		Direct:      direct,
-		KeepDefault: a.Route.KeepDefault,
-		Persist:     a.Route.Persist,
-	}
+	plan, _ := a.buildRoutePlan(ad)
 	cmds, err := plan.Commands()
 	if err != nil {
 		a.Route.Err = err.Error()
@@ -1453,6 +1477,29 @@ func (a *App) computeRoute() {
 		return
 	}
 	a.Route.Preview = cmds
+}
+
+// buildRoutePlan builds the split-route plan for ad from the selected target
+// networks, falling back to the single custom network field when nothing is
+// selected. Each target's Direct flag is computed again from the adapter's
+// current address, so it never goes stale after the adapter changed.
+func (a *App) buildRoutePlan(ad netcfg.Adapter) (routing.Plan, []routing.Target) {
+	targets := append([]routing.Target(nil), a.Route.Targets...)
+	if len(targets) == 0 && strings.TrimSpace(a.Route.Net) != "" {
+		targets = []routing.Target{{Net: a.Route.Net, Mask: a.Route.Mask}}
+	}
+	ownIP, ownMask := ad.CurrentIP(), firstMask(ad.Masks)
+	for i := range targets {
+		targets[i].Direct = routing.IsDirect(ownIP, ownMask, targets[i].Net, targets[i].Mask)
+	}
+	return routing.Plan{
+		Adapter:     ad.Name,
+		IfIndex:     adapterIndex(ad),
+		Targets:     targets,
+		Gateway:     a.Route.Gateway,
+		KeepDefault: a.Route.KeepDefault,
+		Persist:     a.Route.Persist,
+	}, targets
 }
 
 func firstMask(masks []string) string {
@@ -1495,34 +1542,26 @@ func (a *App) applyRoute() {
 		a.setStatus("✗ 没有可用的网卡")
 		return
 	}
-	plan := routing.Plan{
-		Adapter:     ad.Name,
-		IfIndex:     adapterIndex(ad),
-		Net:         a.Route.Net,
-		Mask:        a.Route.Mask,
-		Gateway:     a.Route.Gateway,
-		Direct:      routing.IsDirect(ad.CurrentIP(), firstMask(ad.Masks), a.Route.Net, a.Route.Mask),
-		KeepDefault: a.Route.KeepDefault,
-		Persist:     a.Route.Persist,
-	}
+	plan, targets := a.buildRoutePlan(ad)
 	if err := plan.Validate(); err != nil {
 		a.setStatus("✗ " + err.Error())
 		return
 	}
 	site := a.profileLocation()
 	sysName := a.Form.Computer
+	note := routeApplyNote(targets)
 	a.async("正在配置内网分流路由…", func() (string, error) {
 		ran, output, err := routing.Apply(plan)
-		note := ""
-		if plan.Direct {
-			note = "目标网段为网卡直连，未添加路由"
-		}
 		if err != nil {
 			return output, err
 		}
 		table, _ := routing.Table()
 		entries := routing.ParseTable(table)
-		_ = a.store.AppendLog(store.LogRoute(time.Now(), site, sysName, plan.Adapter, plan.Net, plan.Mask, plan.Gateway, note))
+		logTargets := make([]store.RouteLogTarget, len(targets))
+		for i, t := range targets {
+			logTargets[i] = store.RouteLogTarget{Net: t.Net, Mask: t.Mask, Direct: t.Direct}
+		}
+		_ = a.store.AppendLog(store.LogRoutes(time.Now(), site, sysName, plan.Adapter, logTargets, plan.Gateway, note))
 		summary := "已执行：" + strings.Join(ran, "；")
 		a.post(func() {
 			a.Route.Output = output + "\n" + table
@@ -1531,6 +1570,32 @@ func (a *App) applyRoute() {
 		})
 		return summary, nil
 	})
+}
+
+// routeApplyNote is the log note of an applied split route: the one line the
+// batch script wrote for a direct network, and a count when several networks
+// were applied and some of them are the adapter's own.
+func routeApplyNote(targets []routing.Target) string {
+	if len(targets) <= 1 {
+		if len(targets) == 1 && targets[0].Direct {
+			return "目标网段为网卡直连，未添加路由"
+		}
+		return ""
+	}
+	direct := 0
+	for _, t := range targets {
+		if t.Direct {
+			direct++
+		}
+	}
+	switch direct {
+	case 0:
+		return fmt.Sprintf("共 %d 个网段", len(targets))
+	case len(targets):
+		return fmt.Sprintf("共 %d 个网段，均为网卡直连，未添加路由", len(targets))
+	default:
+		return fmt.Sprintf("共 %d 个网段，其中 %d 个为网卡直连未添加", len(targets), direct)
+	}
 }
 
 // advancedApply applies the advanced page: only the current tab when pageOnly
@@ -1585,7 +1650,7 @@ func (a *App) advancedApply(pageOnly bool) {
 		}
 		_ = a.store.AppendLog(store.LogFormat(time.Now(), profile.Location, profile.Computer, adapterName, profile))
 		if req.DHCP {
-			a.syncAdapterDHCP(adapterName, prevStatic, false)
+			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用配置")
 			return "", nil
 		}
 		a.waitAdapterStatic(adapterName, targetIP, false)
@@ -1727,6 +1792,9 @@ func (a *App) renewIP() {
 		list, _ := netcfg.List()
 		host, _ := hostsys.Current()
 		a.post(func() {
+			// The renewed lease is recorded before the refresh so the passive
+			// recorder sees it as the adapter's latest and adds no twin.
+			a.recordDHCPFromAdapters(list, "更新IP", ad.Name)
 			a.applyRefreshedData(list, host, false)
 			a.RefreshTrayMenu()
 		})

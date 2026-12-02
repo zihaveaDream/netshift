@@ -129,3 +129,34 @@ func TestReadRecentLogMixedGBKAndUTF8(t *testing.T) {
 		t.Errorf("the decoded log carries mojibake: %q", got)
 	}
 }
+
+// TestLoadDHCPHistoryGBK reads a dhcp_history.json saved by an editor in the
+// ANSI code page of a Chinese Windows: the adapter name and the source must
+// survive intact, none turned into U+FFFD or "?".
+func TestLoadDHCPHistoryGBK(t *testing.T) {
+	s := New(t.TempDir())
+	// {"limit": 50, "entries": [{"adapter": "以太网", "ip": "192.168.1.33", "source": "自动检测"}]}
+	raw := []byte("{\"limit\": 50, \"entries\": [{\"adapter\": \"\xD2\xD4\xCC\xAB\xCD\xF8\", \"ip\": \"192.168.1.33\", \"source\": \"\xD7\xD4\xB6\xAF\xBC\xEC\xB2\xE2\"}]}")
+	if utf8.ValidString(string(raw)) {
+		t.Fatal("the GBK sample must not be valid UTF-8")
+	}
+	if err := os.WriteFile(s.DHCPHistoryPath(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LoadDHCPHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Limit != 50 || len(got.Entries) != 1 {
+		t.Fatalf("GBK history = %+v, want one entry", got)
+	}
+	e := got.Entries[0]
+	if e.Adapter != "以太网" || e.Source != "自动检测" || e.IP != "192.168.1.33" {
+		t.Errorf("GBK entry = %+v", e)
+	}
+	for _, field := range []string{e.Adapter, e.Source} {
+		if !utf8.ValidString(field) || strings.ContainsAny(field, "?") || strings.ContainsRune(field, utf8.RuneError) {
+			t.Errorf("a GBK field came out garbled: %q", field)
+		}
+	}
+}

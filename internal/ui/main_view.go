@@ -268,10 +268,12 @@ func (a *App) ipv4Panel(c *ui.Context) {
 			quickChip(c, "Google", auto, func() { a.Form.DNS1 = "8.8.8.8"; a.Form.DNS2 = "8.8.4.4" })
 		})
 
-		// Conflict pre-check toggle & manual check shortcut.
-		ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		// Conflict pre-check toggle, DHCP history & manual conflict check shortcuts.
+		ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Checkbox(c, &a.Conflict.Enabled, "应用前预检 IP 冲突").FontSize(hintSize).Disabled(auto)
 			ui.Spacer(c).Grow(1)
+			quickChip(c, a.dhcpHistoryChipLabel(), false, a.openDHCPHistory).
+				Tooltip("查看网卡通过 DHCP 自动获取过的 IP / 掩码 / 网关 / DNS 历史，可一键填入静态 IP")
 			quickChip(c, "检测冲突", auto || a.busyNow(), a.checkConflictOnly)
 		})
 

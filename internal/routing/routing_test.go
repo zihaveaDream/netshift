@@ -221,3 +221,257 @@ func TestParseTableAfterConsoleDecode(t *testing.T) {
 		t.Errorf("persistent route = %+v", entries[2])
 	}
 }
+
+func TestTargetKeyAndCIDR(t *testing.T) {
+	tgt := Target{Net: " 172.16.0.0 ", Mask: " 255.240.0.0 "}
+	if got := tgt.Key(); got != "172.16.0.0/255.240.0.0" {
+		t.Errorf("Key() = %q", got)
+	}
+	if got := tgt.CIDR(); got != "172.16.0.0/12" {
+		t.Errorf("CIDR() = %q, want 172.16.0.0/12", got)
+	}
+	if got := (Target{Net: "10.0.0.0"}).CIDR(); got != "10.0.0.0" {
+		t.Errorf("CIDR() without mask = %q", got)
+	}
+	if got := (Target{Net: "10.0.0.0", Mask: "255.0.255.0"}).CIDR(); got != "10.0.0.0 (255.0.255.0)" {
+		t.Errorf("CIDR() with a bad mask = %q", got)
+	}
+	if got := (Target{Net: "10.20.30.0", Mask: "255.255.255.0"}).CIDR(); got != "10.20.30.0/24" {
+		t.Errorf("CIDR() /24 = %q", got)
+	}
+}
+
+func TestParseTarget(t *testing.T) {
+	good := []struct {
+		input, mask string
+		wantNet     string
+		wantMask    string
+	}{
+		// A network with its mask.
+		{"10.0.0.0", "255.0.0.0", "10.0.0.0", "255.0.0.0"},
+		// A host address with its mask: the network is computed.
+		{"10.20.30.5", "255.255.255.0", "10.20.30.0", "255.255.255.0"},
+		{"192.168.1.77", "255.255.255.192", "192.168.1.64", "255.255.255.192"},
+		// CIDR, network or host address.
+		{"172.16.0.0/12", "", "172.16.0.0", "255.240.0.0"},
+		{"10.20.30.40/24", "", "10.20.30.0", "255.255.255.0"},
+		{" 192.168.50.1/24 ", "", "192.168.50.0", "255.255.255.0"},
+		{"10.0.0.0/8", "255.255.255.0", "10.0.0.0", "255.0.0.0"},
+		{"0.0.0.0/0", "", "0.0.0.0", "0.0.0.0"},
+	}
+	for _, g := range good {
+		got, err := ParseTarget(g.input, g.mask)
+		if err != nil {
+			t.Errorf("ParseTarget(%q, %q) failed: %v", g.input, g.mask, err)
+			continue
+		}
+		if got.Net != g.wantNet || got.Mask != g.wantMask || got.Direct {
+			t.Errorf("ParseTarget(%q, %q) = %+v, want %s %s", g.input, g.mask, got, g.wantNet, g.wantMask)
+		}
+	}
+	bad := []struct{ input, mask string }{
+		{"", "255.255.255.0"},
+		{"   ", "255.255.255.0"},
+		{"abc", "255.255.255.0"},
+		{"10.0.0", "255.255.255.0"},
+		{"10.0.0.256", "255.255.255.0"},
+		{"10.0.0.0", ""},
+		{"10.0.0.0", "255.0.255.0"},
+		{"10.0.0.0/33", ""},
+		{"10.0.0.0/", ""},
+		{"::1/128", ""},
+		{"2001:db8::/32", ""},
+		{"10.0.0.0/24/8", ""},
+	}
+	for _, b := range bad {
+		if got, err := ParseTarget(b.input, b.mask); err == nil {
+			t.Errorf("ParseTarget(%q, %q) accepted as %+v", b.input, b.mask, got)
+		}
+	}
+}
+
+func TestEffectiveTargets(t *testing.T) {
+	// Targets win over Net/Mask.
+	p := Plan{Net: "192.168.1.0", Mask: "255.255.255.0", Targets: []Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}}
+	if got := p.EffectiveTargets(); len(got) != 1 || got[0].Net != "10.0.0.0" {
+		t.Errorf("targets should win: %+v", got)
+	}
+	// Without Targets, Net/Mask is one target carrying the plan's Direct flag.
+	p = Plan{Net: "192.168.1.0", Mask: "255.255.255.0", Direct: true}
+	if got := p.EffectiveTargets(); len(got) != 1 || got[0].Net != "192.168.1.0" || !got[0].Direct {
+		t.Errorf("single network fallback = %+v", got)
+	}
+	// Nothing at all.
+	if got := (Plan{}).EffectiveTargets(); got != nil {
+		t.Errorf("an empty plan has targets %+v", got)
+	}
+	// Duplicates collapse, keeping the first occurrence's position and flag.
+	p = Plan{Targets: []Target{
+		{Net: "10.0.0.0", Mask: "255.0.0.0"},
+		{Net: "172.16.0.0", Mask: "255.240.0.0"},
+		{Net: " 10.0.0.0 ", Mask: " 255.0.0.0 ", Direct: true},
+		{Net: "10.0.0.0", Mask: "255.255.0.0"},
+	}}
+	got := p.EffectiveTargets()
+	if len(got) != 3 || got[0].Net != "10.0.0.0" || got[0].Direct || got[1].Net != "172.16.0.0" || got[2].Mask != "255.255.0.0" {
+		t.Errorf("deduplication = %+v", got)
+	}
+}
+
+func multiTargetPlan() Plan {
+	return Plan{
+		Adapter: "以太网",
+		IfIndex: 12,
+		Targets: []Target{
+			{Net: "10.0.0.0", Mask: "255.0.0.0"},
+			{Net: "172.16.0.0", Mask: "255.240.0.0"},
+		},
+		Gateway: "192.168.1.1",
+	}
+}
+
+func TestMultiTargetCommands(t *testing.T) {
+	got, err := multiTargetPlan().Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1`,
+		`route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12`,
+		`route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12`,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d commands, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("command %d = %s, want %s", i, got[i], want[i])
+		}
+	}
+	// Without an interface index the commands have no "if".
+	p := multiTargetPlan()
+	p.IfIndex = 0
+	got, _ = p.Commands()
+	if got[2] != `route add 172.16.0.0 mask 255.240.0.0 192.168.1.1` {
+		t.Errorf("add without index = %s", got[2])
+	}
+}
+
+func TestMultiTargetCommandsKeepDefault(t *testing.T) {
+	p := multiTargetPlan()
+	p.KeepDefault = true
+	got, err := p.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != `route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12` || got[1] != `route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12` {
+		t.Errorf("keeping the default route should only add: %v", got)
+	}
+}
+
+func TestMultiTargetCommandsPersist(t *testing.T) {
+	p := multiTargetPlan()
+	p.Persist = true
+	got, err := p.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %v", got)
+	}
+	if strings.HasSuffix(got[0], " -p") {
+		t.Errorf("route delete must not carry -p: %s", got[0])
+	}
+	for _, add := range got[1:] {
+		if !strings.HasSuffix(add, " -p") {
+			t.Errorf("route add without -p: %s", add)
+		}
+	}
+	if got[1] != `route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12 -p` || got[2] != `route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12 -p` {
+		t.Errorf("persistent adds = %v", got)
+	}
+}
+
+func TestMultiTargetCommandsDedup(t *testing.T) {
+	p := multiTargetPlan()
+	p.Targets = append(p.Targets, Target{Net: "10.0.0.0", Mask: "255.0.0.0"}, Target{Net: "172.16.0.0", Mask: "255.240.0.0"})
+	got, err := p.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Errorf("duplicates were added: %v", got)
+	}
+}
+
+func TestMultiTargetDirectSkipsAdd(t *testing.T) {
+	// One direct and one routed network: only the routed one gets a route.
+	p := multiTargetPlan()
+	p.Targets = []Target{
+		{Net: "192.168.1.0", Mask: "255.255.255.0", Direct: true},
+		{Net: "10.0.0.0", Mask: "255.0.0.0"},
+	}
+	got, err := p.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !strings.HasPrefix(got[0], "route delete") || got[1] != `route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12` {
+		t.Errorf("direct target should be skipped: %v", got)
+	}
+	// Only direct networks and no gateway: valid, and nothing to run.
+	p.Targets = []Target{{Net: "192.168.1.0", Mask: "255.255.255.0", Direct: true}}
+	p.Gateway = ""
+	if err := p.Validate(); err != nil {
+		t.Errorf("a direct-only plan without a gateway should be valid: %v", err)
+	}
+	got, err = p.Commands()
+	if err != nil || len(got) != 0 {
+		t.Errorf("direct-only plan without gateway = %v, %v", got, err)
+	}
+	// With a gateway the default route still goes.
+	p.Gateway = "192.168.1.1"
+	got, _ = p.Commands()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "route delete") {
+		t.Errorf("direct-only plan with gateway = %v", got)
+	}
+}
+
+func TestMultiTargetValidation(t *testing.T) {
+	// A routed network without a gateway.
+	p := multiTargetPlan()
+	p.Gateway = ""
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "下一跳网关不能为空") {
+		t.Errorf("routed networks without a gateway = %v", err)
+	}
+	// No network at all.
+	if err := (Plan{Adapter: "以太网", Gateway: "192.168.1.1"}).Validate(); err == nil || !strings.Contains(err.Error(), "至少选择或添加一个目标网段") {
+		t.Errorf("empty plan = %v, want the 至少选择 error", err)
+	}
+	// A bad network or mask among the targets.
+	for _, bad := range []Target{{Net: "10.0.0", Mask: "255.0.0.0"}, {Net: "10.0.0.0", Mask: "255.0.255.0"}, {Net: "", Mask: "255.0.0.0"}} {
+		p := multiTargetPlan()
+		p.Targets = append(p.Targets, bad)
+		if err := p.Validate(); err == nil {
+			t.Errorf("bad target %+v accepted", bad)
+		}
+		if _, err := p.Commands(); err == nil {
+			t.Errorf("Commands accepted bad target %+v", bad)
+		}
+	}
+	// A bad gateway.
+	p = multiTargetPlan()
+	p.Gateway = "gateway"
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "下一跳网关") {
+		t.Errorf("bad gateway = %v", err)
+	}
+	// A bad adapter name.
+	p = multiTargetPlan()
+	p.Adapter = `a"b`
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "网卡名") {
+		t.Errorf("bad adapter = %v", err)
+	}
+	// The good one.
+	if err := multiTargetPlan().Validate(); err != nil {
+		t.Errorf("valid multi-target plan rejected: %v", err)
+	}
+}

@@ -11,7 +11,9 @@ import (
 )
 
 // Apply runs the plan's commands, one at a time, and returns what ran plus the
-// output of each command. It stops at the first failure.
+// output of each command: the one route delete, then every route add. A
+// default route that is already gone is not a failure; the first route add
+// that fails stops the run and names the command.
 func Apply(p Plan) (ran []string, output string, err error) {
 	lines, cerr := p.Commands()
 	if cerr != nil {

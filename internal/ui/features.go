@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"netshift/internal/hostsys"
+	"netshift/internal/macaddr"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/netdiag"
@@ -149,14 +150,120 @@ func containsAddress(list []string, ip string) bool {
 	return false
 }
 
+// dhcpWaitingFor reports whether a background DHCP wait is following name's
+// lease right now.
+func (a *App) dhcpWaitingFor(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dhcpWaitAdapter == name
+}
+
+// markDHCPWait flags adapterName as followed by the wait of generation gen,
+// for the passive recorder to skip it; the flag is only set while gen is
+// still the current wait, or a newer wait would lose its own flag.
+func (a *App) markDHCPWait(adapterName string, gen uint64) {
+	a.mu.Lock()
+	if a.syncGen == gen {
+		a.dhcpWaitAdapter, a.dhcpWaitGen = adapterName, gen
+	}
+	a.mu.Unlock()
+}
+
+// endDHCPWait clears the flag of the wait gen, unless a newer DHCP wait has
+// taken the flag over meanwhile.
+func (a *App) endDHCPWait(gen uint64) {
+	a.mu.Lock()
+	if a.dhcpWaitGen == gen {
+		a.dhcpWaitAdapter, a.dhcpWaitGen = "", 0
+	}
+	a.mu.Unlock()
+}
+
+// dhcpHistoryEntry turns an adapter's current DHCP lease into a history
+// entry under source.
+func dhcpHistoryEntry(ad netcfg.Adapter, source string, at time.Time) model.DHCPHistoryEntry {
+	ip := ad.UsableIPv4()
+	mask := firstMask(ad.Masks)
+	for i, v := range ad.IPv4 {
+		if strings.TrimSpace(v) == ip && i < len(ad.Masks) {
+			mask = ad.Masks[i]
+			break
+		}
+	}
+	return model.DHCPHistoryEntry{
+		At:          at,
+		Adapter:     ad.Name,
+		AdapterType: ad.TypeLabel(),
+		MAC:         macaddr.Format(ad.MAC),
+		IP:          ip,
+		Mask:        mask,
+		Gateway:     firstOr(ad.Gateways),
+		DNS:         append([]string(nil), ad.DNS...),
+		Source:      source,
+	}
+}
+
+// dhcpRecordable reports whether ad holds a lease worth recording: one it
+// obtained through DHCP while up, with a usable address (169.254.x.x is not
+// one), on a physical adapter unless the machine has nothing else. reason
+// says why not.
+func (a *App) dhcpRecordable(ad netcfg.Adapter) (ok bool, reason string) {
+	switch {
+	case ad.Name == "":
+		return false, "未检测到网卡"
+	case !ad.Up:
+		return false, "当前网卡未连接"
+	case !ad.DHCP:
+		return false, "当前为静态 IP，不是 DHCP 自动获取"
+	case !ad.HasUsableIPv4():
+		return false, "暂无可用 DHCP 地址（169.254 自动地址不计入）"
+	case !a.VirtualFallback && ad.IsVirtualOrVPN():
+		return false, "虚拟/VPN 网卡不记录（未检测到物理网卡时除外）"
+	}
+	return true, ""
+}
+
+// recordDHCPFromAdapters records the DHCP leases of list into the history
+// under source, and saves when anything was added. forceAdapter, when not
+// empty, has its lease recorded even if it is unchanged: the user asked for
+// that one. The other adapters are recorded passively, so an unchanged lease
+// adds nothing; and an adapter whose DHCP wait is still running is left to
+// that wait, which records the lease once with the reason of the switch. It
+// returns how many entries were added.
+func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter string) int {
+	added := 0
+	for _, ad := range list {
+		force := forceAdapter != "" && ad.Name == forceAdapter
+		if !force && a.dhcpWaitingFor(ad.Name) {
+			continue
+		}
+		if ok, _ := a.dhcpRecordable(ad); !ok {
+			continue
+		}
+		if a.dhcpHistory.Record(dhcpHistoryEntry(ad, source, time.Now()), force) {
+			added++
+		}
+	}
+	if added > 0 {
+		if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
+			a.dhcpHistoryErr = err.Error()
+		} else {
+			a.dhcpHistoryErr = ""
+		}
+	}
+	return added
+}
+
 // syncAdapterDHCP refreshes the state of an adapter that was just switched to
 // automatic addressing, and when the lease is still pending follows the
 // assignment in the background so the dropdown, the badge and the form stop
-// showing the address that was released.
+// showing the address that was released. source names the switch for the
+// DHCP history (恢复DHCP, 应用方案, 快照回退…): the lease is recorded once it
+// is in, with that reason.
 //
 // It reports the status itself and must not hold the busy flag while waiting: the
 // user has to be able to press 刷新数据 at any time.
-func (a *App) syncAdapterDHCP(adapterName, prevStaticIP string, overwriteForm bool) {
+func (a *App) syncAdapterDHCP(adapterName, prevStaticIP string, overwriteForm bool, source string) {
 	a.cancelAdapterSync()
 	time.Sleep(dhcpSampleDelay)
 	list, _ := netcfg.List()
@@ -176,9 +283,37 @@ func (a *App) syncAdapterDHCP(adapterName, prevStaticIP string, overwriteForm bo
 		pending = true
 		status = "已切换为自动获取，正在等待 DHCP 分配 IP…"
 	}
+	if !pending {
+		// The lease is in: record it before the refresh shows it, so the
+		// passive recorder sees it as the adapter's latest and adds no twin.
+		show := func() {
+			if source != "" {
+				a.recordDHCPFromAdapters(list, source, adapterName)
+			}
+			a.applyRefreshedData(list, host, overwriteForm)
+		}
+		if a.main == nil {
+			show()
+			a.setStatus(status)
+			return
+		}
+		a.post(func() {
+			show()
+			a.RefreshTrayMenu()
+			a.setStatus(status)
+		})
+		return
+	}
+
+	// The first sample may still list the old static address with DHCP on:
+	// the passive recorder must not take it for a lease while the wait runs.
+	ctx, cancel, gen := a.startAdapterSync(syncPollTimeout)
+	a.markDHCPWait(adapterName, gen)
 	if a.main == nil {
 		a.applyRefreshedData(list, host, overwriteForm)
 		a.setStatus(status)
+		a.endDHCPWait(gen)
+		cancel()
 		return
 	}
 	a.post(func() {
@@ -186,15 +321,12 @@ func (a *App) syncAdapterDHCP(adapterName, prevStaticIP string, overwriteForm bo
 		a.RefreshTrayMenu()
 		a.setStatus(status)
 	})
-	if !pending {
-		return
-	}
 
 	initialCleared := !found || !ad.DHCP || !ad.HasUsableIPv4() ||
 		(prevStaticIP != "" && ad.UsableIPv4() != prevStaticIP)
-	ctx, cancel, gen := a.startAdapterSync(syncPollTimeout)
 	go func() {
 		defer cancel()
+		defer a.endDHCPWait(gen)
 		start := time.Now()
 		sawCleared := initialCleared
 		pred := func(ad netcfg.Adapter) bool {
@@ -221,18 +353,25 @@ func (a *App) syncAdapterDHCP(adapterName, prevStaticIP string, overwriteForm bo
 			return
 		}
 		host, _ := hostsys.Current()
+		finalList, finalAd := list, ad
 		a.post(func() {
 			if !a.syncValid(gen) {
 				return
 			}
-			a.applyRefreshedData(list, host, overwriteForm)
+			// The wait is over: the lease, if any, is recorded with the reason of
+			// the switch before the refresh, so the passive recorder adds no twin.
+			a.endDHCPWait(gen)
+			if ok && finalAd.HasUsableIPv4() && source != "" {
+				a.recordDHCPFromAdapters(finalList, source, adapterName)
+			}
+			a.applyRefreshedData(finalList, host, overwriteForm)
 			a.RefreshTrayMenu()
 			switch {
-			case !ad.Up:
+			case !finalAd.Up:
 				a.setStatus("已切换为自动获取（当前网卡未连接）")
-			case ok && ad.HasUsableIPv4():
-				a.setStatus(fmt.Sprintf("✓ [%s] 已自动获取 IP：%s", adapterName, ad.UsableIPv4()))
-			case netcfg.IsAPIPA(ad.CurrentIP()):
+			case ok && finalAd.HasUsableIPv4():
+				a.setStatus(fmt.Sprintf("✓ [%s] 已自动获取 IP：%s", adapterName, finalAd.UsableIPv4()))
+			case netcfg.IsAPIPA(finalAd.CurrentIP()):
 				a.setStatus("⚠ [" + adapterName + "] 已切换为自动获取，仅获取到自动专用地址（169.254.x.x），请检查 DHCP 服务或稍后点击「刷新数据」")
 			default:
 				a.setStatus("⚠ [" + adapterName + "] 已切换为自动获取，暂未获取到 IP，请检查网络或稍后点击「刷新数据」")
@@ -459,7 +598,7 @@ func (a *App) rollbackSnapshot() {
 		}
 		_ = a.store.AppendLog(store.LogFormat(time.Now(), site, sysName, adapterName, profile))
 		if req.DHCP {
-			a.syncAdapterDHCP(adapterName, prevStatic, true)
+			a.syncAdapterDHCP(adapterName, prevStatic, true, "快照回退")
 			return "", nil
 		}
 		a.waitAdapterStatic(adapterName, targetIP, true)
@@ -527,7 +666,7 @@ func (a *App) executeApplyReq(req netcfg.Request, profile model.Profile) {
 		if req.DHCP {
 			// The lease arrives seconds after netsh returns: report and follow it
 			// instead of reading the adapter once and showing an empty address.
-			a.syncAdapterDHCP(adapterName, prevStatic, false)
+			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用配置")
 			return "", nil
 		}
 		a.waitAdapterStatic(adapterName, targetIP, false)

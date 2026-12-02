@@ -8,7 +8,7 @@
 
 简体中文 | [English](README_en.md)
 
-[![Version](https://img.shields.io/badge/version-v0.1.2-0052a8?style=flat-square)](mygo.json)
+[![Version](https://img.shields.io/badge/version-v0.1.3-0052a8?style=flat-square)](mygo.json)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![UI](https://img.shields.io/badge/UI-mygo%20v0.7.4-1f2937?style=flat-square)](https://github.com/egoist/mygo)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%201607%2B%20%2F%2011%20x64-0078D6?style=flat-square)](#构建与运行)
@@ -24,7 +24,7 @@
 
 **NetShift**（网络配置工具箱）灵感源于 **kn007《IP 地址修改器 5.0 重制版》**，采用 Go 1.27 + [mygo](https://github.com/egoist/mygo) 原生 GPU 渲染 UI 从零构建，融合了面向多网段场景的**项目地点继承、内网分流路由与操作审计日志**，并扩展了 **IP 冲突预检、修改前自动快照回退、网络连通性诊断、可视化路由表管理、Windows 系统代理与 Hosts 快捷管理、以及系统托盘极速切换**等能力。
 
-- 当前版本：`v0.1.2`（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- 当前版本：`v0.1.3`（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 
 ---
 
@@ -33,7 +33,7 @@
 - **原生 GPU 渲染，轻量免运行时**：基于 Go + `mygo` 原生桌面框架，无 Electron / WebView 内存负担，直接调用 Win32 API（`GetAdaptersAddresses`、`SendARP`、`IcmpSendEcho`、`NetJoinDomain`、`WinINet`）与隐藏窗口系统命令，兼容 **Windows 10 1607 (Build 14393) / Windows Server 2016 及以上 64 位系统**（含 Win10 LTSC / Win11），免安装 WebView2 / .NET / VC++，无独立显卡自动回退 WARP 软件渲染。
 - **物理网卡优先与虚拟/VPN 一键屏蔽**：结合注册表驱动 `Characteristics` 与多维特征自动区分物理 Wi-Fi、物理有线、VPN/隧道及虚拟网卡；默认屏蔽虚拟/VPN 网卡并按「已连接物理 Wi-Fi → 已连接物理有线 → 其余物理网卡」优先排序，支持点击开关弹窗按需获取显示或一键重新屏蔽。
 - **修改前防错与一键回退**：应用静态 IP 前自动执行 **ARP + ICMP 双重冲突预检**（自动过滤本机全部网卡 MAC，避免误报）；写入配置前自动捕获当前网卡快照，切换失败或误操作时可点击「回退上次」一键恢复。
-- **面向多现场的方案与分流能力**：预设方案按「项目地点」管理并支持一键继承同地点的掩码/网关/DNS；内置「内网分流路由」专治有线内网 + Wi-Fi 上网双网卡冲突，支持直连判定、命令实时预览以及结构化 IPv4 路由表筛选与一键删除。
+- **面向多现场的方案、DHCP 历史与多网段分流**：预设方案按「项目地点」管理并支持一键继承同地点的掩码/网关/DNS；新增 **DHCP 历史记录**自动留存各网卡获取的 IP/掩码/网关/DNS（默认保留 50 条，支持调大任意数量或无限制，一键填入静态 IP）；内置「内网分流路由」支持**同时多选多个网段**（如 `10.0.0.0/8` + `172.16.0.0/12`）与 CIDR 自定义追加，专治有线内网 + Wi-Fi 上网双网卡冲突，支持直连判定、命令实时预览以及结构化 IPv4 路由表筛选与一键删除。
 - **一站式排障工具箱**：内置 254 主机并发 ICMP 群 Ping（选中空闲主机可一键填入主界面静态 IP）、网关/DNS/外网/自定义 TCP 端口并发诊断、CIDR 子网掩码计算器、WinINet 系统代理一键开关与 Hosts 可视化管理（自动保留原注释并首次备份）。
 - **系统托盘极速切换**：常驻通知区域，右键即可查看当前网卡、一键切换常用预设方案（最多展示前 8 项）、恢复 DHCP 或直达连通性诊断与代理/Hosts 管理。
 - **高对比度排版与全窗口自适应**：采用深曜石极简图标、思源宋体 `500/700` 加粗高对比度 Fluent 网格规范，统一单行输入框与搜索框垂直居中对齐，开启 Per-Monitor-v2 DPI 感知；主窗口与全部子窗口按屏幕工作区与网卡名长度自动适配，125%–200% 缩放下文字清晰不费眼、窗口不溢出。
@@ -43,7 +43,7 @@
 
 ## 实测截图
 
-> 以下截图均在 Windows 11 x64（Go 1.27.3）环境下通过实测编译与全量测试生成（版本 `v0.1.2`）。
+> 以下截图均在 Windows 11 x64（Go 1.27.3）环境下通过实测编译与全量测试生成（版本 `v0.1.3`）。
 
 ### 主窗口
 
@@ -59,11 +59,15 @@
 | :---: | :---: |
 | <img src="docs/images/presets.png" alt="预设配置方案" width="430" /> | <img src="docs/images/advanced-ip.png" alt="高级选项" width="430" /> |
 
-### 内网分流路由与路由表管理
+### 内网分流路由、路由表管理与 DHCP 历史记录
 
-| 分流路由配置与命令实时预览 | 结构化 IPv4 路由表筛选与一键删除 |
+| 多网段内网分流配置与命令实时预览 | 结构化 IPv4 路由表筛选与一键删除 |
 | :---: | :---: |
 | <img src="docs/images/route.png" alt="内网分流路由配置" width="430" /> | <img src="docs/images/route-table.png" alt="IPv4 路由表管理" width="430" /> |
+
+<div align="center">
+  <img src="docs/images/dhcp-history.png" alt="DHCP 历史记录" width="820" />
+</div>
 
 ### 网络诊断、C 网群 Ping 与子网计算
 
@@ -92,7 +96,7 @@
 | **选择硬件** | 网卡下拉（名称 + 当前 IP，按已连接 Wi-Fi / 物理有线优先排序）、默认一键屏蔽虚拟/VPN 网卡并支持弹窗按需获取显示、连接状态/DHCP/链路速率徽章、启用/禁用网卡、刷新数据、打开网络连接；显示 MAC/类型/接口索引/DHCP，并支持一键「复制信息」 |
 | **计算机信息** | 查看与修改计算机名、工作组，随机生成计算机名，提供带二次确认的「重启电脑」操作（修改后需重启生效） |
 | **MAC 地址管理** | 显示当前 MAC、生成合法本地管理单播 MAC、修改与还原 MAC（写入注册表 `NetworkAddress` 后自动禁用并重启用网卡） |
-| **IPv4 属性** | 自动获取 (DHCP) / 使用以下地址（IP、掩码、网关、首选/备用 DNS）；内置 `/24`、`/16`、阿里 DNS、114 DNS、Google DNS 快填；支持「应用前预检 IP 冲突」与手动「检测冲突」；支持「回退上次」快照恢复 |
+| **IPv4 属性** | 自动获取 (DHCP) / 使用以下地址（IP、掩码、网关、首选/备用 DNS）；内置 `/24`、`/16`、阿里 DNS、114 DNS、Google DNS 快填；支持「应用前预检 IP 冲突」、手动「检测冲突」、「DHCP 历史」快捷入口与「回退上次」快照恢复 |
 | **系统托盘** | 显示当前网卡、点击图标唤起主窗口、快捷切换前 8 个预设方案、一键恢复 DHCP、快速打开连通性诊断与代理/Hosts 管理 |
 
 ### 高级选项（4 个标签页）
@@ -108,14 +112,15 @@
 - **项目地点继承**：同一项目地点已有方案时，点击「继承同地点配置」自动复用该地点最高频方案的掩码/网关/DNS，仅需修改主机 IP。
 - **历史兼容**：首次启动若目录下无 `ip.dat` 但存在历史 `ip_history.txt`，自动解析导入并备份原文件。
 
-### 工具箱（6 项独立工具）
+### 工具箱（7 项独立工具）
 
 | 工具 | 核心能力 |
 |---|---|
 | **C 网群 Ping 器** | 使用 Win32 `IcmpSendEcho` 并发探测 `x.x.x.1–254`（无外部进程），可调并发数与超时；绿/灰/白三态网格、悬停显示 RTT、点击主机号单点重测并可一键「设为静态 IP」填入主界面，支持复制全部在线 IP |
 | **网络连通性诊断** | 一键并发检测默认网关（ICMP）、DNS 域名解析、公网可达性（ICMP 优先，失败自动回退 TCP:53）；支持自定义主机与端口 TCP 连通探测，提供 `22/80/443/445/3306/3389` 快捷按钮 |
 | **子网掩码计算器** | 支持直接输入 IP 或 CIDR（如 `10.0.0.1/22`）、前缀滑杆与 `-`/`+` 微调、`/8 /16 /20 /24 /25 /26 /30` 常用快选；实时输出子网掩码、网络/广播/起止地址、可用主机数与地址总数，支持「填入主界面掩码」与「复制主机范围」 |
-| **内网分流路由** | 针对双网卡环境，删除默认路由 `0.0.0.0/0` 并按目标网段添加静态路由（可选 `-p` 持久化）；目标网段与网卡同网段时自动按直连处理；内置「IPv4 路由表管理」标签页，支持关键词筛选、仅看永久路由、一键删除单条路由及查看/复制 `route print -4` 原始输出 |
+| **内网分流路由** | 针对双网卡环境，删除默认路由 `0.0.0.0/0` 并支持**同时多选多个目标网段**（如 `10.0.0.0/8` + `172.16.0.0/12`）及自定义网段/CIDR 追加，批量添加静态路由（可选 `-p` 持久化）；同网段条目自动按直连跳过；内置「IPv4 路由表管理」标签页，支持关键词筛选、仅看永久路由、一键删除单条路由及查看/复制 `route print -4` 原始输出 |
+| **DHCP 历史记录** | 自动记录各网卡通过 DHCP 获取的有效 IP/掩码/网关/DNS（持久化至 `dhcp_history.json`，默认保留 50 条，可配置调大为任意正整数或设为无限制）；支持搜索、按网卡筛选、立即采集、一键「填入静态」回填主界面、复制单条/全部与清空确认 |
 | **代理与 Hosts 管理** | **系统代理**：读写 HKCU `Internet Settings` 并调用 `InternetSetOptionW` 广播刷新，支持本地 `:7890`/`:10809` 与内网忽略列表快填及「一键关闭代理」；**Hosts 管理**：结构化展示与搜索系统 `hosts`、复选框快速启用/注释、增删条目、保留原注释，首次保存自动备份，保存后自动刷新 DNS 缓存 |
 | **操作日志** | 深色等宽日志视图查看 `network_config.log`，支持刷新与一键复制全部日志 |
 
@@ -163,22 +168,22 @@ go tool mygo vet .
 go tool mygo build
 
 # 5. 按发布命名整理交付产物
-Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.2.exe
-Move-Item -Force build\windows-amd64\netshift-setup-0.1.2-amd64.exe build\windows-amd64\netshift-setup-v0.1.2-amd64.exe
+Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.3.exe
+Move-Item -Force build\windows-amd64\netshift-setup-0.1.3-amd64.exe build\windows-amd64\netshift-setup-v0.1.3-amd64.exe
 ```
 
 交付产物位于 `build/windows-amd64/`：
 
 ```text
-build/windows-amd64/netshift-v0.1.2.exe                  独立可执行文件
-build/windows-amd64/netshift-setup-v0.1.2-amd64.exe      NSIS 安装包
+build/windows-amd64/netshift-v0.1.3.exe                  独立可执行文件
+build/windows-amd64/netshift-setup-v0.1.3-amd64.exe      NSIS 安装包
 ```
 
 ### 调试与验证开关
 
 ```powershell
 # 开发期跳过 UAC 自动提权（以标准权限启动界面预览）
-$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.2.exe
+$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.3.exe
 
 # 只读实测本机真实网卡枚举（GetAdaptersAddresses）
 $env:NETSHIFT_LIVE = '1'; go test -count=1 -run TestLiveAdapters -v ./internal/netcfg
@@ -191,7 +196,7 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 
 - 程序使用命名互斥锁 `Local\NetShiftNativeUI` 保证单实例运行。
 - 所有系统命令行工具通过隐藏窗口执行，控制台输出按当前系统 OEM 代码页（中文 Windows 为 CP936/GBK）自动转换为 UTF-8。
-- 配置文件 `ip.dat` 与审计日志 `network_config.log` 默认保存在可执行文件同级目录；首次保存系统 `hosts` 时会自动生成 `.netshift.bak` 备份。
+- 配置文件 `ip.dat`、DHCP 历史 `dhcp_history.json` 与审计日志 `network_config.log` 默认保存在可执行文件同级目录；首次保存系统 `hosts` 时会自动生成 `.netshift.bak` 备份。
 
 ---
 
@@ -200,7 +205,7 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 ```text
 netshift/
 ├── main.go                   程序入口：DPI 感知、单实例互斥、UAC 提权、主窗口与托盘初始化
-├── mygo.json                 mygo 应用元数据与打包配置（v0.1.2）
+├── mygo.json                 mygo 应用元数据与打包配置（v0.1.3）
 ├── go.mod / go.sum           Go 模块与依赖声明（module netshift）
 ├── README.md                 简体中文说明文档
 ├── README_en.md              English README
@@ -225,7 +230,7 @@ netshift/
 
 ## 与原版差异
 
-| 对比项 | 原版（IP 地址修改器 5.0 重制版） | NetShift（v0.1.2） |
+| 对比项 | 原版（IP 地址修改器 5.0 重制版） | NetShift（v0.1.3） |
 |---|---|---|
 | **架构与位数** | AutoIt3 编译脚本（UPX 压缩，32 位） | 原生 Go 1.27 + mygo GPU 渲染（原生 x64） |
 | **界面与图标** | 固定像素 Win32 表单（706×369）与旧版图标 | 响应式 Fluent 网格、思源宋体高对比度排版、Per-Monitor-v2 DPI 自适应、全新深曜石极简图标 |

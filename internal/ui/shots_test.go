@@ -30,7 +30,7 @@ func TestCaptureFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := newTestApp(t)
-	app.version = "0.1.2"
+	app.version = "0.1.3"
 	app.elevated = true
 	// Use deterministic synthetic adapters so generated screenshots never leak
 	// real machine NIC names, IPs or hardware MAC addresses. Two physical and two
@@ -115,6 +115,28 @@ func TestCaptureFrames(t *testing.T) {
 	app.Sub.IP = "192.168.1.10"
 	app.recalcSubnet()
 	app.captureSnapshot(app.adapter)
+	// A synthetic DHCP lease history, so the main window's chip shows a count
+	// and the history window has rows; every name, address and MAC is made up.
+	app.dhcpHistory = model.NewDHCPHistory()
+	app.dhcpHistory.SetLimit(50, false)
+	leaseAt := func(day, hour, min int) time.Time {
+		return time.Date(2026, 11, day, hour, min, 0, 0, time.Local)
+	}
+	app.dhcpHistory.Entries = []model.DHCPHistoryEntry{
+		{At: leaseAt(28, 9, 41), Adapter: "以太网", AdapterType: "以太网", MAC: "02-1A-2B-3C-4D-5E", IP: "192.168.1.33",
+			Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS: []string{"223.5.5.5", "114.114.114.114"}, Source: "恢复DHCP"},
+		{At: leaseAt(27, 14, 05), Adapter: "WLAN", AdapterType: "Wi-Fi", MAC: "02-1A-2B-3C-4D-5F", IP: "192.168.10.25",
+			Mask: "255.255.255.0", Gateway: "192.168.10.1", DNS: []string{"192.168.10.1"}, Source: "自动检测"},
+		{At: leaseAt(25, 8, 30), Adapter: "以太网", AdapterType: "以太网", MAC: "02-1A-2B-3C-4D-5E", IP: "10.20.30.46",
+			Mask: "255.255.252.0", Gateway: "10.20.28.1", DNS: []string{"10.20.0.53", "10.20.0.54"}, Source: "应用方案"},
+		{At: leaseAt(24, 16, 12), Adapter: "WLAN", AdapterType: "Wi-Fi", MAC: "02-1A-2B-3C-4D-5F", IP: "172.16.5.130",
+			Mask: "255.255.255.128", Gateway: "172.16.5.129", DNS: []string{"172.16.0.1"}, Source: "更新IP"},
+		{At: leaseAt(21, 11, 2), Adapter: "以太网", AdapterType: "以太网", MAC: "02-1A-2B-3C-4D-5E", IP: "192.168.1.33",
+			Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS: []string{"223.5.5.5"}, Source: "快照回退"},
+		{At: leaseAt(20, 10, 0), Adapter: "以太网", AdapterType: "以太网", MAC: "02-1A-2B-3C-4D-5E", IP: "192.168.1.32",
+			Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS: []string{"192.168.1.1"}, Source: "自动检测"},
+	}
+	app.syncDHCPHistLimit()
 	app.setStatus("就绪")
 
 	mainW, mainH := app.IdealMainSize()
@@ -132,7 +154,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"advanced-dns", advW, advH, app.AdvancedView},
 		{"advanced-other", advW, advH, app.AdvancedView},
 		{"presets", preW, preH, app.PresetsView},
-		{"toolbox", 480, 560, app.ToolboxView},
+		{"toolbox", 480, 636, app.ToolboxView},
 		{"diag", 680, 600, app.DiagView},
 		{"sysnet-proxy", 760, 580, app.SysNetView},
 		{"sysnet-hosts", 760, 580, app.SysNetView},
@@ -140,6 +162,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"ping", 772, 712, app.PingView},
 		{"route", routeW, routeH, app.RouteView},
 		{"route-table", routeW, routeH, app.RouteView},
+		{"dhcp-history", 920, 640, app.DHCPHistoryView},
 		{"log", 740, 540, app.LogView},
 		{"about", 540, 440, app.AboutView},
 	}
@@ -214,9 +237,15 @@ func TestCaptureFrames(t *testing.T) {
 				if tc.name == "route-table" {
 					app.Route.Tab = 1
 				}
-				app.Route.Net = "10.0.0.0"
-				app.Route.Mask = "255.0.0.0"
-				app.Route.MaskChoice = maskLabel("255.0.0.0")
+				// Two internal networks ticked at once, as the screen is meant to
+				// be used: one route delete, two route adds.
+				app.Route.Targets = []routing.Target{
+					{Net: "10.0.0.0", Mask: "255.0.0.0"},
+					{Net: "172.16.0.0", Mask: "255.240.0.0"},
+				}
+				app.Route.Net = ""
+				app.Route.Mask = "255.255.255.0"
+				app.Route.MaskChoice = maskLabel("255.255.255.0")
 				app.Route.NetChoice = "（手动填写）"
 				app.Route.Gateway = "192.168.1.1"
 				app.Route.Entries = []routing.RouteEntry{

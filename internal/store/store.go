@@ -399,22 +399,67 @@ func LogFormat(now time.Time, site, sys, adapter string, p model.Profile) string
 // LogRoute renders one applied static route the way the batch script does.
 func LogRoute(now time.Time, site, sys, adapter, net, mask, gw, note string) string {
 	var b strings.Builder
-	b.WriteString("===============================\n")
-	fmt.Fprintf(&b, "时间：%s\n", now.Format("2006-01-02 15:04:05"))
-	b.WriteString("操作：内网分流路由\n")
-	fmt.Fprintf(&b, "项目地点：%s\n", site)
-	if sys != "" {
-		fmt.Fprintf(&b, "系统名称：%s\n", sys)
-	}
-	fmt.Fprintf(&b, "网卡：%s\n", adapter)
+	writeRouteLogHeader(&b, now, site, sys, adapter)
 	fmt.Fprintf(&b, "目标网段：%s\n", net)
 	fmt.Fprintf(&b, "子网掩码：%s\n", mask)
 	fmt.Fprintf(&b, "下一跳网关：%s\n", gw)
+	writeRouteLogTail(&b, note)
+	return b.String()
+}
+
+// RouteLogTarget is one destination network of an applied split route, for
+// LogRoutes.
+type RouteLogTarget struct {
+	Net    string
+	Mask   string
+	Direct bool // the network is the adapter's own: reached directly, no route added
+}
+
+// LogRoutes renders an applied split route with any number of destination
+// networks, the way the batch script does. One network reads exactly like
+// LogRoute; several are listed one per line, each marked （直连，未添加） when
+// it was reached directly, under the one gateway they share.
+func LogRoutes(now time.Time, site, sys, adapter string, targets []RouteLogTarget, gw, note string) string {
+	if len(targets) <= 1 {
+		var t RouteLogTarget
+		if len(targets) == 1 {
+			t = targets[0]
+		}
+		return LogRoute(now, site, sys, adapter, t.Net, t.Mask, gw, note)
+	}
+	var b strings.Builder
+	writeRouteLogHeader(&b, now, site, sys, adapter)
+	fmt.Fprintf(&b, "目标网段（共 %d 个）：\n", len(targets))
+	for _, t := range targets {
+		fmt.Fprintf(&b, "  %s %s", t.Net, t.Mask)
+		if t.Direct {
+			b.WriteString("（直连，未添加）")
+		}
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "下一跳网关：%s\n", gw)
+	writeRouteLogTail(&b, note)
+	return b.String()
+}
+
+// writeRouteLogHeader writes the lines every route log entry starts with.
+func writeRouteLogHeader(b *strings.Builder, now time.Time, site, sys, adapter string) {
+	b.WriteString("===============================\n")
+	fmt.Fprintf(b, "时间：%s\n", now.Format("2006-01-02 15:04:05"))
+	b.WriteString("操作：内网分流路由\n")
+	fmt.Fprintf(b, "项目地点：%s\n", site)
+	if sys != "" {
+		fmt.Fprintf(b, "系统名称：%s\n", sys)
+	}
+	fmt.Fprintf(b, "网卡：%s\n", adapter)
+}
+
+// writeRouteLogTail writes the optional note and the closing rule.
+func writeRouteLogTail(b *strings.Builder, note string) {
 	if note != "" {
-		fmt.Fprintf(&b, "备注：%s\n", note)
+		fmt.Fprintf(b, "备注：%s\n", note)
 	}
 	b.WriteString("===============================\n")
-	return b.String()
 }
 
 func orUnset(s string) string {

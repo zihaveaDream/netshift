@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -104,7 +106,8 @@ func (a *App) IdealPresetsSize() (int, int) {
 }
 
 // IdealRouteSize returns the ideal size of the split-routing window, adapting
-// width to the current adapter's name length.
+// width to the current adapter's name length; the height leaves room for the
+// candidate networks, the selected ones and the command preview.
 func (a *App) IdealRouteSize() (int, int) {
 	w := 800
 	if ad := a.currentAdapter(); ad.Name != "" {
@@ -116,9 +119,9 @@ func (a *App) IdealRouteSize() (int, int) {
 			w = 980
 		}
 	}
-	h := 720
+	h := 840
 	if a.Route.Output != "" {
-		h = 740
+		h = 860
 	}
 	return w, h
 }
@@ -138,7 +141,7 @@ func (a *App) openPresets() {
 
 // openToolbox shows the toolbox window.
 func (a *App) openToolbox() {
-	a.openWindow("toolbox", "工具箱 - NetShift", 480, 560, 440, 480, a.ToolboxView)
+	a.openWindow("toolbox", "工具箱 - NetShift", 480, 636, 440, 500, a.ToolboxView)
 }
 
 // openDiag shows the network connectivity diagnostic window.
@@ -174,20 +177,35 @@ func (a *App) openPing() {
 	a.openWindow("ping", "C网群Ping器 - NetShift", 772, 712, 720, 580, a.PingView)
 }
 
-// openRoute shows the split-routing screen.
+// openRoute shows the split-routing screen. The first time, with nothing
+// selected, the first candidate network is selected so the preview has
+// something to show; the custom field stays empty for adding more.
 func (a *App) openRoute() {
+	a.seedRouteTargets()
+	w, h := a.IdealRouteSize()
+	a.openWindow("route", "内网分流路由 - NetShift", w, h, 720, 580, a.RouteView)
+}
+
+// seedRouteTargets prepares the split-routing state for the window: the
+// default selection the first time, the mask dropdown aligned with the mask
+// field, and a preview computed from the current adapter.
+func (a *App) seedRouteTargets() {
 	ad := a.currentAdapter()
-	if a.Route.Net == "" {
+	if len(a.Route.Targets) == 0 && strings.TrimSpace(a.Route.Net) == "" {
 		cands := routeCandidates(ad.CurrentIP())
+		first := ""
 		if len(cands) > 0 {
-			a.Route.Net = cands[0].Net
-			a.Route.Mask = cands[0].Mask
-			a.Route.NetChoice = cands[0].Label
-			a.Route.MaskChoice = maskLabel(cands[0].Mask)
+			a.Route.Targets = []routing.Target{{Net: cands[0].Net, Mask: cands[0].Mask}}
+			first = cands[0].Net
 		}
-		a.Route.Gateway = routing.GatewayFor(ad.Gateways, a.savedGatewayForLocation(), a.Route.Net)
-		a.computeRoute()
+		a.Route.Mask = "255.255.255.0"
+		a.Route.MaskChoice = maskLabel(a.Route.Mask)
+		a.Route.NetChoice = "（手动填写）"
+		a.Route.Gateway = routing.GatewayFor(ad.Gateways, a.savedGatewayForLocation(), first)
 	} else {
+		if a.Route.Mask == "" {
+			a.Route.Mask = "255.255.255.0"
+		}
 		if a.Route.MaskChoice == "" {
 			a.Route.MaskChoice = maskLabel(a.Route.Mask)
 		}
@@ -195,14 +213,18 @@ func (a *App) openRoute() {
 			a.Route.NetChoice = "（手动填写）"
 		}
 	}
-	w, h := a.IdealRouteSize()
-	a.openWindow("route", "内网分流路由 - NetShift", w, h, 720, 580, a.RouteView)
+	a.computeRoute()
 }
 
 // openLog shows the operation log viewer.
 func (a *App) openLog() {
 	a.reloadLog()
 	a.openWindow("log", "操作日志 - NetShift", 740, 540, 600, 420, a.LogView)
+}
+
+// openDHCPHistory shows the DHCP lease history window.
+func (a *App) openDHCPHistory() {
+	a.openWindow("dhcp-history", "DHCP 历史记录 - NetShift", 920, 640, 800, 500, a.DHCPHistoryView)
 }
 
 // openAbout shows the about window.

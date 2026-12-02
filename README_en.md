@@ -8,7 +8,7 @@
 
 [简体中文](README.md) | English
 
-[![Version](https://img.shields.io/badge/version-v0.1.2-0052a8?style=flat-square)](mygo.json)
+[![Version](https://img.shields.io/badge/version-v0.1.3-0052a8?style=flat-square)](mygo.json)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![UI](https://img.shields.io/badge/UI-mygo%20v0.7.4-1f2937?style=flat-square)](https://github.com/egoist/mygo)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%201607%2B%20%2F%2011%20x64-0078D6?style=flat-square)](#build-and-run)
@@ -24,7 +24,7 @@
 
 **NetShift** is inspired by **kn007's IP Address Modifier 5.0 Remastered**, rebuilt from scratch in Go 1.27 with [mygo](https://github.com/egoist/mygo) native GPU-rendered UI. It integrates multi-subnet engineering workflows (**site-based profile inheritance, intranet split routing, and audit logging**) and extends them with **IP conflict pre-checks, automatic pre-change snapshot rollback, connectivity diagnostics, structured IPv4 route management, Windows system proxy & Hosts editing, and quick system-tray switching**.
 
-- Current Version: `v0.1.2` (see [CHANGELOG.md](CHANGELOG.md))
+- Current Version: `v0.1.3` (see [CHANGELOG.md](CHANGELOG.md))
 
 ---
 
@@ -33,7 +33,7 @@
 - **Native GPU Rendering, Zero Runtime Overhead**: Built with Go and `mygo` (no Electron or WebView). Calls native Win32 APIs (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `NetJoinDomain`, `WinINet`) and hidden system commands directly. Supports **Windows 10 1607 (Build 14393) / Windows Server 2016 and later (x64)**, including Win10 LTSC and Windows 11, with zero WebView2/.NET/VC++ runtime dependency and automatic WARP software rendering fallback.
 - **Physical-First Sorting & One-Click Virtual/VPN Filter**: Combines registry driver `Characteristics` (`NCF_PHYSICAL`/`NCF_VIRTUAL`), `IfType`, and driver/name rules to accurately classify physical Wi-Fi, physical Ethernet, VPN/tunnel, and virtual adapters. Hides virtual/VPN adapters by default and prioritizes connected Wi-Fi and physical Ethernet first, with a one-click toggle and confirmation dialog to include or re-hide virtual/VPN adapters on demand.
 - **Pre-Apply Safety & One-Click Rollback**: Automatically performs **ARP + ICMP dual IP conflict pre-check** before writing a static IP (filtering out all local NIC MAC addresses to prevent false positives). Automatically captures a live adapter snapshot before applying changes so you can recover in one click via **Rollback Last**.
-- **Multi-Site Presets & Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS from the most-used profile at the same site. Built-in **Split Routing** resolves dual-NIC conflicts (wired intranet + Wi-Fi internet) with direct-subnet detection, real-time command preview, and structured IPv4 route filtering & deletion.
+- **Multi-Site Presets, DHCP History & Multi-Subnet Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS; automatically tracks **DHCP Lease History** per NIC (defaults to 50 entries, configurable to any higher limit or unlimited, with one-click fill to static IP); built-in **Split Routing** supports selecting **multiple target subnets at once** (e.g. `10.0.0.0/8` + `172.16.0.0/12`) plus custom CIDR additions, direct-subnet detection, live command preview, and structured IPv4 route filtering & deletion.
 - **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (click any free host to fill it directly into the main static IP form), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
 - **System Tray Quick Switching**: Stays in the Windows notification area to display the active NIC, switch between up to 8 saved profiles, restore DHCP, or jump directly to Connectivity Diagnostics and Proxy/Hosts Manager.
 - **High-Contrast Typography & Adaptive Windows**: Features a minimalist obsidian-node icon, high-contrast Fluent grid tuned for Source Han Serif SC (`500 Medium / 700 Bold`), vertically centered single-line text & search inputs, and Per-Monitor-v2 DPI awareness. All windows automatically fit within the display work area across 125%–200% scaling without blur or clipping.
@@ -43,7 +43,7 @@
 
 ## Screenshots
 
-> All screenshots below were generated on Windows 11 x64 (Go 1.27.3) with full tests passing (version `v0.1.2`).
+> All screenshots below were generated on Windows 11 x64 (Go 1.27.3) with full tests passing (version `v0.1.3`).
 
 ### Main Window
 
@@ -59,11 +59,15 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | :---: | :---: |
 | <img src="docs/images/presets.png" alt="Presets Manager" width="430" /> | <img src="docs/images/advanced-ip.png" alt="Advanced Options" width="430" /> |
 
-### Split Routing & IPv4 Route Table Manager
+### Split Routing, IPv4 Route Table & DHCP Lease History
 
-| Split Routing Setup & Command Preview | Structured IPv4 Route Filtering & One-Click Delete |
+| Multi-Subnet Split Routing & Command Preview | Structured IPv4 Route Filtering & One-Click Delete |
 | :---: | :---: |
 | <img src="docs/images/route.png" alt="Split Routing" width="430" /> | <img src="docs/images/route-table.png" alt="IPv4 Route Table" width="430" /> |
+
+<div align="center">
+  <img src="docs/images/dhcp-history.png" alt="DHCP Lease History" width="820" />
+</div>
 
 ### Network Diagnostics, C-Class Ping & Subnet Calculator
 
@@ -92,7 +96,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | **Adapter Selection** | Adapter dropdown (name + current IP, sorted with connected Wi-Fi & physical Ethernet first), one-click Virtual/VPN filter toggle with prompt to include on demand, status/DHCP/link-speed badges, Enable/Disable NIC, Refresh, Open Network Connections (`ncpa.cpl`); displays MAC, adapter type, interface index, DHCP flag, and one-click summary copy |
 | **Computer Info** | View and update Computer Name and Workgroup, generate random hostnames, and reboot computer with confirmation dialog (takes effect after restart) |
 | **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
-| **IPv4 Properties** | Obtain automatically (DHCP) or static IP/Mask/Gateway/Primary & Secondary DNS; quick chips for `/24`, `/16`, AliDNS, 114DNS, and Google DNS; pre-apply & manual IP conflict check; one-click **Rollback Last** snapshot restore |
+| **IPv4 Properties** | Obtain automatically (DHCP) or static IP/Mask/Gateway/Primary & Secondary DNS; quick chips for `/24`, `/16`, AliDNS, 114DNS, and Google DNS; pre-apply & manual IP conflict check; **DHCP History** shortcut; one-click **Rollback Last** snapshot restore |
 | **System Tray** | Shows active adapter, clicks to restore main window, quick-switches up to 8 saved presets, restores DHCP, and launches Diagnostics or Proxy/Hosts Manager |
 
 ### Advanced Options (4 Tabs)
@@ -108,14 +112,15 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 - **Site Inheritance**: Click **Inherit Same-Site Settings** to reuse the mask, gateway, and DNS from the most-used profile at the same site while keeping or editing your host IP.
 - **Legacy Import**: Automatically imports legacy `ip_history.txt` when `ip.dat` does not yet exist, preserving a timestamped backup.
 
-### Toolbox (6 Built-in Utilities)
+### Toolbox (7 Built-in Utilities)
 
 | Utility | Highlights |
 |---|---|
 | **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / offline / pending), hover RTT tooltip, click-to-reprobe single host, one-click **Set as Static IP**, and copy all online IPs |
 | **Connectivity Diagnostics** | Concurrent checks for Default Gateway (ICMP), DNS resolution, and Public Internet (ICMP with automatic TCP:53 fallback); custom host + TCP port tester with quick chips for `22 / 80 / 443 / 445 / 3306 / 3389` |
 | **Subnet Mask Calculator** | Supports IP or direct CIDR input (e.g. `10.0.0.1/22`), prefix slider with `-`/`+` buttons, and `/8 /16 /20 /24 /25 /26 /30` quick chips; computes mask, network, broadcast, usable host range, usable count, and total addresses; one-click fill mask to main form or copy range |
-| **Intranet Split Routing** | Removes default route `0.0.0.0/0` and adds targeted static routes (optional `-p` persistent) for dual-NIC setups; handles direct-connected subnets automatically; includes a structured **IPv4 Route Table Manager** tab with search, persistent-only filter, one-click route deletion, and raw `route print -4` view/copy |
+| **Intranet Split Routing** | Removes default route `0.0.0.0/0` once and adds static routes (optional `-p` persistent) for **multiple selected target subnets at once** (e.g. `10.0.0.0/8` + `172.16.0.0/12`) plus custom CIDR/netmask additions; handles direct-connected subnets automatically; includes a structured **IPv4 Route Table Manager** tab with search, persistent-only filter, one-click route deletion, and raw `route print -4` view/copy |
+| **DHCP Lease History** | Automatically records valid DHCP IP/mask/gateway/DNS leases per NIC into `dhcp_history.json` (defaults to 50 entries; configurable to any positive number or unlimited); supports search, per-adapter filtering, manual capture, one-click fill into the static IP form, single/all copy, and confirmed clear |
 | **Proxy & Hosts Manager** | **System Proxy**: Reads/writes HKCU `Internet Settings` and broadcasts `InternetSetOptionW` so browsers pick up changes immediately, with `:7890`/`:10809`/LAN-bypass chips and one-click disable; **Hosts Manager**: Structured list with search, checkbox enable/disable, add/delete rows, comment preservation, automatic `.netshift.bak` backup, and automatic DNS flush on save |
 | **Operation Log** | Monospace dark console viewer for `network_config.log` with refresh and copy-all actions |
 
@@ -163,22 +168,22 @@ go tool mygo vet .
 go tool mygo build
 
 # 5. Rename release artifacts to versioned filenames
-Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.2.exe
-Move-Item -Force build\windows-amd64\netshift-setup-0.1.2-amd64.exe build\windows-amd64\netshift-setup-v0.1.2-amd64.exe
+Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.1.3.exe
+Move-Item -Force build\windows-amd64\netshift-setup-0.1.3-amd64.exe build\windows-amd64\netshift-setup-v0.1.3-amd64.exe
 ```
 
 Release artifacts in `build/windows-amd64/`:
 
 ```text
-build/windows-amd64/netshift-v0.1.2.exe                  Standalone executable
-build/windows-amd64/netshift-setup-v0.1.2-amd64.exe      NSIS installer
+build/windows-amd64/netshift-v0.1.3.exe                  Standalone executable
+build/windows-amd64/netshift-setup-v0.1.3-amd64.exe      NSIS installer
 ```
 
 ### Debug & Verification Flags
 
 ```powershell
 # Skip automatic UAC elevation during UI development
-$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.2.exe
+$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.1.3.exe
 
 # Read-only verification of live local NIC enumeration (GetAdaptersAddresses)
 $env:NETSHIFT_LIVE = '1'; go test -count=1 -run TestLiveAdapters -v ./internal/netcfg
@@ -191,7 +196,7 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 
 - Enforces single-instance execution via the named mutex `Local\NetShiftNativeUI`.
 - All external system utilities run with hidden console windows and convert output from the system OEM code page (e.g., CP936 on Chinese Windows) to UTF-8.
-- `ip.dat` and `network_config.log` are stored alongside the executable; editing system `hosts` creates a `.netshift.bak` backup on first save.
+- `ip.dat`, `dhcp_history.json`, and `network_config.log` are stored alongside the executable; editing system `hosts` creates a `.netshift.bak` backup on first save.
 
 ---
 
@@ -200,7 +205,7 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 ```text
 netshift/
 ├── main.go                   Entry point: DPI awareness, single-instance mutex, UAC elevation, main window & tray
-├── mygo.json                 mygo app metadata and packaging config (v0.1.2)
+├── mygo.json                 mygo app metadata and packaging config (v0.1.3)
 ├── go.mod / go.sum           Go module definition (module netshift)
 ├── README.md                 Simplified Chinese README
 ├── README_en.md              English README
@@ -225,7 +230,7 @@ netshift/
 
 ## Comparison with the Original
 
-| Aspect | Original (IP Address Modifier 5.0 Remastered) | NetShift (`v0.1.2`) |
+| Aspect | Original (IP Address Modifier 5.0 Remastered) | NetShift (`v0.1.3`) |
 |---|---|---|
 | **Architecture** | Compiled AutoIt3 script (UPX-packed, 32-bit) | Native Go 1.27 + mygo GPU rendering (native x64) |
 | **UI & Icon** | Fixed-pixel Win32 forms (`706x369`) & legacy icon | Responsive Fluent grid, high-contrast `500/700` Source Han Serif typography, Per-Monitor-v2 DPI, obsidian node icon |

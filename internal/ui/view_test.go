@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
+	"netshift/internal/store"
 	"netshift/internal/sysnet"
 )
 
@@ -29,7 +33,7 @@ func TestMainViewBuilds(t *testing.T) {
 		"网卡 MAC 地址管理", "MAC 地址:", "随机生成MAC地址", "还原MAC地址",
 		"Internet 协议版本 4 (TCP/IPv4) 属性", "自动获取地址", "使用以下地址",
 		"IP 地址:", "子网掩码:", "默认网关:", "首选 DNS:", "备用 DNS:",
-		"应用配置", "恢复自动获取", "导入配置", "保存当前配置", "高级选项", "工具箱",
+		"应用配置", "恢复自动获取", "导入配置", "保存当前配置", "高级选项", "工具箱", "DHCP 历史",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("main window is missing %q", want)
@@ -218,7 +222,7 @@ func TestInheritFromLocation(t *testing.T) {
 func TestToolboxView(t *testing.T) {
 	app := newTestApp(t)
 	tt := ui.NewTester(app.ToolboxView, 480, 560)
-	for _, want := range []string{"C网群Ping器", "网络连通性诊断", "子网掩码计算器", "内网分流路由", "代理与 Hosts 管理", "操作日志", "打开网络连接", "关于"} {
+	for _, want := range []string{"C网群Ping器", "网络连通性诊断", "子网掩码计算器", "内网分流路由", "DHCP 历史记录", "代理与 Hosts 管理", "操作日志", "打开网络连接", "关于"} {
 		if !tt.HasText(want) {
 			t.Errorf("toolbox is missing %q", want)
 		}
@@ -384,6 +388,7 @@ func TestPingViewBuilds(t *testing.T) {
 
 func TestRouteViewPreview(t *testing.T) {
 	app := newTestApp(t)
+	// The single-network form (Route.Net without Targets) still works.
 	app.Route.Net = "10.0.0.0"
 	app.Route.Mask = "255.0.0.0"
 	app.Route.Gateway = "192.168.1.1"
@@ -392,8 +397,11 @@ func TestRouteViewPreview(t *testing.T) {
 	if !tt.HasText("分流设置") {
 		t.Errorf("route view is missing the settings group: %v", tt.Texts())
 	}
-	if len(app.Route.Preview) == 0 {
-		t.Errorf("no preview was computed: %v", app.Route.Err)
+	if len(app.Route.Preview) != 2 || !strings.HasPrefix(app.Route.Preview[0], "route delete") || !strings.HasPrefix(app.Route.Preview[1], "route add 10.0.0.0 ") {
+		t.Errorf("single-network preview = %v, err %v", app.Route.Preview, app.Route.Err)
+	}
+	if !tt.HasText("按手动填写的单网段 10.0.0.0 执行") {
+		t.Errorf("the hand-typed single network is not announced: %v", tt.Texts())
 	}
 }
 
@@ -690,4 +698,821 @@ func TestCancelAdapterSyncInvalidatesWait(t *testing.T) {
 
 	// SetMainWindow(nil) must remain safe for headless callers/tests.
 	app.SetMainWindow(nil)
+}
+
+// dhcpLease builds a DHCP adapter holding ip, as a refresh would list it.
+func dhcpLease(name, ip string) netcfg.Adapter {
+	return netcfg.Adapter{
+		Name:     name,
+		MAC:      "021A2B3C4D5E",
+		Up:       true,
+		DHCP:     true,
+		IfType:   6,
+		IPv4:     []string{ip},
+		Masks:    []string{"255.255.255.0"},
+		Gateways: []string{"192.168.1.1"},
+		DNS:      []string{"223.5.5.5", "114.114.114.114"},
+	}
+}
+
+// useDHCPAdapters installs list as both the visible and the complete adapter
+// list, as a refresh does, without touching the machine.
+func useDHCPAdapters(app *App, list []netcfg.Adapter) {
+	app.allAdapters = list
+	app.adapters = list
+	if len(list) > 0 {
+		app.adapter = list[0].Name
+	}
+	app.adapterLabel = app.adapterChoice()
+}
+
+func TestDHCPHistoryViewBuilds(t *testing.T) {
+	app := newTestApp(t)
+	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
+	for _, want := range []string{"记录上限与筛选", "保留上限:", "无限制", "50", "200", "500", "保存上限", "筛选记录:",
+		"DHCP 自动获取记录", "时间", "网卡", "IPv4 / 掩码", "默认网关", "DNS", "立即采集当前", "复制全部", "清空历史", "关闭", "已记录 0 / 50 条", "暂无 DHCP 自动获取记录"} {
+		if !tt.HasText(want) {
+			t.Errorf("history window is missing %q", want)
+		}
+	}
+	if app.DHCPHist.AdapterFilter != "全部网卡" || app.DHCPHist.LimitText != "50" || app.DHCPHist.Unlimited {
+		t.Errorf("limit fields were not seeded from the history: %+v", app.DHCPHist)
+	}
+}
+
+func TestDHCPHistoryViewShowsEntries(t *testing.T) {
+	app := newTestApp(t)
+	at := time.Date(2026, 12, 2, 10, 20, 1, 0, time.Local)
+	app.dhcpHistory.Entries = []model.DHCPHistoryEntry{
+		{At: at, Adapter: "以太网", AdapterType: "以太网", MAC: "02-1A-2B-3C-4D-5E", IP: "192.168.1.33", Mask: "255.255.255.0",
+			Gateway: "192.168.1.1", DNS: []string{"223.5.5.5", "114.114.114.114"}, Source: "恢复DHCP"},
+		{At: at.Add(-time.Hour), Adapter: "WLAN", AdapterType: "Wi-Fi", IP: "192.168.10.25", Mask: "255.255.0.0", Source: "自动检测"},
+	}
+	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
+	for _, want := range []string{"2026-12-02 10:20:01", "恢复DHCP", "以太网", "192.168.1.33", "255.255.255.0 (/24)", "192.168.1.1",
+		"223.5.5.5, 114.114.114.114", "WLAN", "Wi-Fi", "192.168.10.25", "255.255.0.0 (/16)", "自动检测",
+		"填入静态", "复制", "删除", "已记录 2 / 50 条"} {
+		if !tt.HasText(want) {
+			t.Errorf("history window is missing %q: %v", want, tt.Texts())
+		}
+	}
+}
+
+// TestDHCPHistoryAutoRecordAndDedup checks the passive recorder behind every
+// adapter list: a lease is recorded once, an unchanged lease never again, a
+// changed one anew, and the file follows.
+func TestDHCPHistoryAutoRecordAndDedup(t *testing.T) {
+	app := newTestApp(t)
+	list := []netcfg.Adapter{dhcpLease("以太网", "192.168.1.33")}
+	useDHCPAdapters(app, list)
+	app.applyAdapters(list)
+	if len(app.dhcpHistory.Entries) != 1 {
+		t.Fatalf("first list recorded %d entries, want 1", len(app.dhcpHistory.Entries))
+	}
+	e := app.dhcpHistory.Entries[0]
+	if e.Adapter != "以太网" || e.IP != "192.168.1.33" || e.Mask != "255.255.255.0" || e.Gateway != "192.168.1.1" ||
+		e.AdapterType != "以太网" || e.MAC != "02-1A-2B-3C-4D-5E" || e.Source != "自动检测" ||
+		strings.Join(e.DNS, ",") != "223.5.5.5,114.114.114.114" || e.At.IsZero() {
+		t.Errorf("recorded entry = %+v", e)
+	}
+	if app.dhcpHistoryChipLabel() != "DHCP 历史 (1)" {
+		t.Errorf("chip label = %q", app.dhcpHistoryChipLabel())
+	}
+	// The same lease on every later list: nothing more.
+	for i := 0; i < 3; i++ {
+		app.applyAdapters(list)
+	}
+	if len(app.dhcpHistory.Entries) != 1 {
+		t.Fatalf("unchanged lease recorded again: %+v", app.dhcpHistory.Entries)
+	}
+	// A second adapter is compared against its own latest lease.
+	list = []netcfg.Adapter{dhcpLease("以太网", "192.168.1.33"), dhcpLease("WLAN", "192.168.10.25")}
+	useDHCPAdapters(app, list)
+	app.applyAdapters(list)
+	if len(app.dhcpHistory.Entries) != 2 || app.dhcpHistory.Entries[0].Adapter != "WLAN" {
+		t.Fatalf("two adapters: %+v", app.dhcpHistory.Entries)
+	}
+	// A changed lease is a new entry on top.
+	list = []netcfg.Adapter{dhcpLease("以太网", "192.168.1.34"), dhcpLease("WLAN", "192.168.10.25")}
+	app.applyAdapters(list)
+	if len(app.dhcpHistory.Entries) != 3 || app.dhcpHistory.Entries[0].IP != "192.168.1.34" {
+		t.Fatalf("changed lease: %+v", app.dhcpHistory.Entries)
+	}
+	// The file on disk holds the same three entries.
+	loaded, err := app.store.LoadDHCPHistory()
+	if err != nil || len(loaded.Entries) != 3 || loaded.Entries[0].IP != "192.168.1.34" {
+		t.Errorf("file = %+v, %v", loaded, err)
+	}
+}
+
+// TestDHCPHistorySkipsUnusableAdapters covers what the recorder must leave
+// alone: static, down, APIPA and virtual adapters, and adapters whose lease
+// a DHCP wait is still following.
+func TestDHCPHistorySkipsUnusableAdapters(t *testing.T) {
+	app := newTestApp(t)
+	static := dhcpLease("静态网卡", "192.168.1.10")
+	static.DHCP = false
+	down := dhcpLease("断开网卡", "192.168.1.11")
+	down.Up = false
+	apipa := dhcpLease("自动地址", "169.254.10.20")
+	vm := syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual)
+	vm.DHCP = true
+	list := []netcfg.Adapter{static, down, apipa, vm}
+	app.allAdapters = list
+	app.applyAdapters(list)
+	if len(app.dhcpHistory.Entries) != 0 {
+		t.Fatalf("unusable adapters were recorded: %+v", app.dhcpHistory.Entries)
+	}
+	if ok, reason := app.dhcpRecordable(static); ok || !strings.Contains(reason, "静态") {
+		t.Errorf("static: %v %q", ok, reason)
+	}
+	if ok, reason := app.dhcpRecordable(apipa); ok || !strings.Contains(reason, "169.254") {
+		t.Errorf("APIPA: %v %q", ok, reason)
+	}
+	// A machine with nothing but virtual adapters records them.
+	app.VirtualFallback = true
+	app.applyAdapters([]netcfg.Adapter{vm})
+	if len(app.dhcpHistory.Entries) != 1 || app.dhcpHistory.Entries[0].Adapter != vm.Name {
+		t.Errorf("virtual adapter on an all-virtual machine: %+v", app.dhcpHistory.Entries)
+	}
+	// While a DHCP wait follows an adapter, the passive recorder skips it.
+	app.VirtualFallback = false
+	app.dhcpHistory.Clear()
+	app.mu.Lock()
+	app.dhcpWaitAdapter = "以太网"
+	app.dhcpWaitGen = 7
+	app.mu.Unlock()
+	eth := dhcpLease("以太网", "192.168.1.33")
+	app.applyAdapters([]netcfg.Adapter{eth})
+	if len(app.dhcpHistory.Entries) != 0 {
+		t.Fatalf("the waiting adapter was recorded passively: %+v", app.dhcpHistory.Entries)
+	}
+	// A forced record is the wait's own and goes through.
+	if n := app.recordDHCPFromAdapters([]netcfg.Adapter{eth}, "恢复DHCP", "以太网"); n != 1 || len(app.dhcpHistory.Entries) != 1 || app.dhcpHistory.Entries[0].Source != "恢复DHCP" {
+		t.Errorf("forced record: added %d, entries %+v", n, app.dhcpHistory.Entries)
+	}
+	app.endDHCPWait(7)
+	if app.dhcpWaitingFor("以太网") {
+		t.Error("endDHCPWait did not clear the flag")
+	}
+	// Once the wait is over, the passive recorder sees the same lease and
+	// adds nothing on top of the forced record.
+	app.applyAdapters([]netcfg.Adapter{eth})
+	if len(app.dhcpHistory.Entries) != 1 {
+		t.Errorf("twin after the wait: %+v", app.dhcpHistory.Entries)
+	}
+}
+
+// TestDHCPWaitFlagFollowsGeneration checks that only the wait that set the
+// flag clears it: a newer wait's flag survives an older wait ending.
+func TestDHCPWaitFlagFollowsGeneration(t *testing.T) {
+	app := newTestApp(t)
+	app.mu.Lock()
+	gen := app.syncGen
+	app.mu.Unlock()
+	app.markDHCPWait("以太网", gen)
+	if !app.dhcpWaitingFor("以太网") {
+		t.Fatal("markDHCPWait did not flag the current generation")
+	}
+	app.markDHCPWait("WLAN", gen+5) // a generation that is not current
+	if app.dhcpWaitingFor("WLAN") || !app.dhcpWaitingFor("以太网") {
+		t.Fatal("a stale generation changed the flag")
+	}
+	app.mu.Lock()
+	app.syncGen++ // a newer wait started
+	app.syncGen++
+	app.mu.Unlock()
+	app.markDHCPWait("WLAN", app.syncGen)
+	app.endDHCPWait(gen) // the old wait ends
+	if !app.dhcpWaitingFor("WLAN") {
+		t.Error("the old wait's end cleared the new wait's flag")
+	}
+	app.endDHCPWait(app.syncGen)
+	if app.dhcpWaitingFor("WLAN") {
+		t.Error("the flag survived its own wait's end")
+	}
+}
+
+// TestDHCPHistorySearchAndAdapterFilter checks the search box against every
+// field and the adapter dropdown.
+func TestDHCPHistorySearchAndAdapterFilter(t *testing.T) {
+	app := newTestApp(t)
+	at := time.Now()
+	app.dhcpHistory.Entries = []model.DHCPHistoryEntry{
+		{At: at, Adapter: "以太网", AdapterType: "以太网", MAC: "02-1A-2B-3C-4D-5E", IP: "192.168.1.33", Mask: "255.255.255.0",
+			Gateway: "192.168.1.1", DNS: []string{"223.5.5.5"}, Source: "恢复DHCP"},
+		{At: at, Adapter: "WLAN", AdapterType: "Wi-Fi", MAC: "02-1A-2B-3C-4D-5F", IP: "10.20.30.40", Mask: "255.255.252.0",
+			Gateway: "10.20.28.1", DNS: []string{"10.20.0.53"}, Source: "快照回退"},
+	}
+	opts := app.dhcpHistoryAdapterOptions()
+	if len(opts) != 3 || opts[0] != "全部网卡" || opts[1] != "以太网" || opts[2] != "WLAN" {
+		t.Errorf("adapter options = %v", opts)
+	}
+	for q, wantIP := range map[string]string{
+		"wlan":            "10.20.30.40",
+		"10.20.28.1":      "10.20.30.40",  // gateway
+		"10.20.0.53":      "10.20.30.40",  // DNS
+		"3c-4d-5e":        "192.168.1.33", // MAC, case-insensitive
+		"快照":              "10.20.30.40",  // source
+		"wi-fi":           "10.20.30.40",  // type
+		"255.255.252.0":   "10.20.30.40",  // mask
+		"192.168.1.33":    "192.168.1.33",
+		"nothing-matches": "",
+	} {
+		app.DHCPHist.Query = q
+		rows := app.filteredDHCPHistory()
+		if wantIP == "" {
+			if len(rows) != 0 {
+				t.Errorf("query %q matched %+v", q, rows)
+			}
+			continue
+		}
+		if len(rows) != 1 || rows[0].entry.IP != wantIP {
+			t.Errorf("query %q = %+v, want %s", q, rows, wantIP)
+		}
+	}
+	app.DHCPHist.Query = ""
+	app.DHCPHist.AdapterFilter = "WLAN"
+	rows := app.filteredDHCPHistory()
+	if len(rows) != 1 || rows[0].entry.Adapter != "WLAN" || rows[0].index != 1 {
+		t.Errorf("adapter filter = %+v, want the WLAN entry at index 1", rows)
+	}
+	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
+	if !tt.HasText("筛选出 1 条") || !tt.HasText("清除筛选") || tt.HasText("192.168.1.33") {
+		t.Errorf("filtered view = %v", tt.Texts())
+	}
+	// A filter whose adapter vanished falls back to 全部网卡.
+	app.dhcpHistory.Entries = app.dhcpHistory.Entries[:1]
+	tt.Frame()
+	if app.DHCPHist.AdapterFilter != "全部网卡" {
+		t.Errorf("stale filter kept: %q", app.DHCPHist.AdapterFilter)
+	}
+}
+
+// TestDHCPHistoryLimitChanges drives the limit chips, the typed limit and
+// 无限制: a larger limit is accepted without a cap and saved, a smaller one
+// cuts at once, 无限制 never cuts, and an invalid number changes nothing.
+func TestDHCPHistoryLimitChanges(t *testing.T) {
+	app := newTestApp(t)
+	for i := 0; i < 60; i++ {
+		app.dhcpHistory.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "10.0.0." + strconv.Itoa(i)}, true)
+	}
+	if len(app.dhcpHistory.Entries) != 50 {
+		t.Fatalf("precondition: %d entries, want 50", len(app.dhcpHistory.Entries))
+	}
+	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
+	// The 200 chip: no cap, nothing to cut, saved.
+	if err := tt.Click("200"); err != nil {
+		t.Fatal(err)
+	}
+	if app.dhcpHistory.Limit != 200 || app.DHCPHist.LimitText != "200" || app.dhcpHistory.Unlimited {
+		t.Errorf("after the 200 chip: limit %d, text %q, unlimited %v", app.dhcpHistory.Limit, app.DHCPHist.LimitText, app.dhcpHistory.Unlimited)
+	}
+	if !strings.HasPrefix(app.statusText(), "✓ 保留上限已保存：200 条") {
+		t.Errorf("status = %q", app.statusText())
+	}
+	loaded, _ := app.store.LoadDHCPHistory()
+	if loaded.Limit != 200 || len(loaded.Entries) != 50 {
+		t.Errorf("file after the chip: %+v", loaded)
+	}
+	if !tt.HasText("已记录 50 / 200 条") {
+		t.Errorf("badge = %v", tt.Texts())
+	}
+	// A typed limit of 1000: accepted.
+	app.DHCPHist.LimitText = "1000"
+	app.saveDHCPHistoryLimit()
+	if app.dhcpHistory.Limit != 1000 {
+		t.Errorf("typed 1000 = %d", app.dhcpHistory.Limit)
+	}
+	// A typed limit of 10: cut at once, here and in the file.
+	app.DHCPHist.LimitText = "10"
+	app.saveDHCPHistoryLimit()
+	if app.dhcpHistory.Limit != 10 || len(app.dhcpHistory.Entries) != 10 {
+		t.Errorf("typed 10: limit %d, %d entries", app.dhcpHistory.Limit, len(app.dhcpHistory.Entries))
+	}
+	loaded, _ = app.store.LoadDHCPHistory()
+	if loaded.Limit != 10 || len(loaded.Entries) != 10 {
+		t.Errorf("file after lowering: %+v", loaded)
+	}
+	// Invalid numbers are refused and the field goes back to the saved limit.
+	for _, bad := range []string{"0", "-5", "abc", ""} {
+		app.DHCPHist.LimitText = bad
+		app.saveDHCPHistoryLimit()
+		if app.dhcpHistory.Limit != 10 || app.DHCPHist.LimitText != "10" || !strings.HasPrefix(app.statusText(), "✗ 保留条数必须为大于 0 的整数") {
+			t.Errorf("invalid %q: limit %d, text %q, status %q", bad, app.dhcpHistory.Limit, app.DHCPHist.LimitText, app.statusText())
+		}
+	}
+	// The 无限制 chip: never cut, the limit kept for later.
+	tt.Frame()
+	if err := tt.Click("无限制"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.dhcpHistory.Unlimited || app.dhcpHistory.Limit != 10 || app.dhcpHistory.EffectiveLimit() != 0 || !app.DHCPHist.Unlimited {
+		t.Errorf("after 无限制: %+v", app.dhcpHistory)
+	}
+	for i := 0; i < 80; i++ {
+		app.dhcpHistory.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "172.16." + strconv.Itoa(i) + ".5"}, true)
+	}
+	if len(app.dhcpHistory.Entries) != 90 {
+		t.Errorf("unlimited history was cut: %d entries", len(app.dhcpHistory.Entries))
+	}
+	if err := app.store.SaveDHCPHistory(app.dhcpHistory); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("已记录 90 条 · 无限制") {
+		t.Errorf("badge = %v", tt.Texts())
+	}
+	loaded, _ = app.store.LoadDHCPHistory()
+	if !loaded.Unlimited || len(loaded.Entries) != 90 {
+		t.Errorf("file after 无限制: %+v", loaded)
+	}
+	// Unticking the box goes back to the stored limit and cuts again.
+	app.DHCPHist.Unlimited = false
+	app.saveDHCPHistoryLimit()
+	if app.dhcpHistory.Unlimited || len(app.dhcpHistory.Entries) != 10 {
+		t.Errorf("back to limited: unlimited %v, %d entries", app.dhcpHistory.Unlimited, len(app.dhcpHistory.Entries))
+	}
+}
+
+// TestDHCPHistoryFillStaticFromRecord checks 填入静态: the record's lease
+// lands in the main form as a static configuration and in the advanced page.
+func TestDHCPHistoryFillStaticFromRecord(t *testing.T) {
+	app := newTestApp(t)
+	app.dhcpHistory.Entries = []model.DHCPHistoryEntry{
+		{At: time.Now(), Adapter: "以太网", IP: "192.168.1.33", Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS: []string{"223.5.5.5", "114.114.114.114"}, Source: "自动检测"},
+	}
+	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
+	if err := tt.Click("填入静态"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Form.Mode != 1 || app.Form.IP != "192.168.1.33" || app.Form.Mask != "255.255.255.0" ||
+		app.Form.Gateway != "192.168.1.1" || app.Form.DNS1 != "223.5.5.5" || app.Form.DNS2 != "114.114.114.114" {
+		t.Errorf("form = %+v", app.Form)
+	}
+	if len(app.Adv.IPs) != 1 || app.Adv.IPs[0].Value != "192.168.1.33" || len(app.Adv.DNS) != 2 || len(app.Adv.GWs) != 1 {
+		t.Errorf("advanced page not synced: %+v", app.Adv)
+	}
+	if !strings.HasPrefix(app.statusText(), "✓ 已将 192.168.1.33 填入主界面静态 IP") {
+		t.Errorf("status = %q", app.statusText())
+	}
+	// A record of another adapter names both in the status.
+	app.fillStaticFromDHCP(model.DHCPHistoryEntry{Adapter: "测试网卡-不存在", IP: "10.0.0.5", Mask: "255.0.0.0"})
+	if !strings.Contains(app.statusText(), "记录来自网卡 测试网卡-不存在") || app.Form.DNS1 != "" {
+		t.Errorf("status = %q, form = %+v", app.statusText(), app.Form)
+	}
+}
+
+// TestDHCPHistoryDeleteCopyAndClear drives the row buttons and the footer:
+// 删除 removes one entry, 复制 puts its text on the clipboard, and 清空历史
+// asks first, keeps everything on 取消 and empties the file on confirmation.
+func TestDHCPHistoryDeleteCopyAndClear(t *testing.T) {
+	app := newTestApp(t)
+	app.dhcpHistory.SetLimit(7, false)
+	app.dhcpHistory.Entries = []model.DHCPHistoryEntry{
+		{At: time.Now(), Adapter: "以太网", IP: "192.168.1.33", Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS: []string{"223.5.5.5"}, Source: "恢复DHCP"},
+		{At: time.Now(), Adapter: "WLAN", IP: "192.168.10.25", Mask: "255.255.255.0"},
+	}
+	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
+	// 复制 on the first row.
+	if err := tt.Click("复制"); err != nil {
+		t.Fatal(err)
+	}
+	clip := tt.Clipboard()
+	for _, want := range []string{"IPv4：192.168.1.33", "子网掩码：255.255.255.0", "默认网关：192.168.1.1", "DNS：223.5.5.5", "来源：恢复DHCP"} {
+		if !strings.Contains(clip, want) {
+			t.Errorf("clipboard is missing %q:\n%s", want, clip)
+		}
+	}
+	if strings.Contains(clip, "192.168.10.25") {
+		t.Errorf("copying one entry copied the other one too:\n%s", clip)
+	}
+	// 复制全部.
+	if err := tt.Click("复制全部"); err != nil {
+		t.Fatal(err)
+	}
+	clip = tt.Clipboard()
+	if !strings.Contains(clip, "共 2 条") || !strings.Contains(clip, "192.168.1.33") || !strings.Contains(clip, "192.168.10.25") {
+		t.Errorf("copy all = %q", clip)
+	}
+	// 删除 on the first row removes that entry only, here and in the file.
+	if err := tt.Click("删除"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.dhcpHistory.Entries) != 1 || app.dhcpHistory.Entries[0].IP != "192.168.10.25" {
+		t.Fatalf("after 删除: %+v", app.dhcpHistory.Entries)
+	}
+	loaded, _ := app.store.LoadDHCPHistory()
+	if len(loaded.Entries) != 1 || loaded.Entries[0].IP != "192.168.10.25" {
+		t.Errorf("file after 删除: %+v", loaded.Entries)
+	}
+	// 清空历史 asks first; 取消 keeps the entry.
+	if err := tt.Click("清空历史"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.DHCPHist.ConfirmClear {
+		t.Fatal("清空历史 did not open the confirmation")
+	}
+	tt.Frame()
+	if !tt.HasText("确认清空 DHCP 历史") {
+		t.Fatalf("the confirmation is not shown: %v", tt.Texts())
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if app.DHCPHist.ConfirmClear || len(app.dhcpHistory.Entries) != 1 {
+		t.Errorf("取消 cleared or left the dialog open: %+v", app.dhcpHistory.Entries)
+	}
+	// 清空历史 again, confirmed (确认清空 is the dialog's button): empty,
+	// the limit kept, the file empty.
+	if err := tt.Click("清空历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认清空"); err != nil {
+		t.Fatal(err)
+	}
+	if app.DHCPHist.ConfirmClear || len(app.dhcpHistory.Entries) != 0 || app.dhcpHistory.Limit != 7 {
+		t.Errorf("after confirming: entries %+v, limit %d", app.dhcpHistory.Entries, app.dhcpHistory.Limit)
+	}
+	loaded, _ = app.store.LoadDHCPHistory()
+	if len(loaded.Entries) != 0 || loaded.Limit != 7 {
+		t.Errorf("file after clearing: %+v", loaded)
+	}
+	if !strings.HasPrefix(app.statusText(), "✓ 已清空 1 条 DHCP 历史记录") {
+		t.Errorf("status = %q", app.statusText())
+	}
+	// With nothing left, the buttons are disabled and the chip has no count.
+	tt.Frame()
+	if app.dhcpHistoryChipLabel() != "DHCP 历史" || !tt.HasText("暂无 DHCP 自动获取记录") {
+		t.Errorf("empty state: chip %q, texts %v", app.dhcpHistoryChipLabel(), tt.Texts())
+	}
+}
+
+// TestDHCPHistoryCollectNowHeadless checks 立即采集当前 without a window: the
+// cached adapter list is used, the lease is recorded even if unchanged, and a
+// non-DHCP adapter is refused with the reason.
+func TestDHCPHistoryCollectNowHeadless(t *testing.T) {
+	app := newTestApp(t)
+	eth := dhcpLease("以太网", "192.168.1.33")
+	useDHCPAdapters(app, []netcfg.Adapter{eth})
+	app.applyAdapters([]netcfg.Adapter{eth})
+	if len(app.dhcpHistory.Entries) != 1 {
+		t.Fatalf("precondition: %+v", app.dhcpHistory.Entries)
+	}
+	app.collectDHCPNow()
+	if len(app.dhcpHistory.Entries) != 2 || app.dhcpHistory.Entries[0].Source != "手动采集" || app.dhcpHistory.Entries[1].Source != "自动检测" {
+		t.Fatalf("collect now: %+v", app.dhcpHistory.Entries)
+	}
+	if !strings.HasPrefix(app.statusText(), "✓ 已采集 [以太网] 当前 DHCP 租约：192.168.1.33") {
+		t.Errorf("status = %q", app.statusText())
+	}
+	// A static adapter is refused with the reason.
+	static := dhcpLease("静态网卡", "192.168.1.10")
+	static.DHCP = false
+	useDHCPAdapters(app, []netcfg.Adapter{eth, static})
+	app.adapter = "静态网卡"
+	app.collectDHCPNow()
+	if !strings.HasPrefix(app.statusText(), "⚠ [静态网卡] 当前为静态 IP") {
+		t.Errorf("status = %q", app.statusText())
+	}
+	// No adapter at all.
+	app.adapter = ""
+	app.collectDHCPNow()
+	if !strings.HasPrefix(app.statusText(), "✗ 没有可用的网卡") {
+		t.Errorf("status = %q", app.statusText())
+	}
+}
+
+// TestDHCPHistoryLoadedOnStartup checks the history file is read before the
+// adapters at startup, a damaged file is reported but never in the way, and
+// the main window's chip counts the entries.
+func TestDHCPHistoryLoadedOnStartup(t *testing.T) {
+	dir := t.TempDir()
+	s := store.New(dir)
+	h := model.NewDHCPHistory()
+	h.SetLimit(120, false)
+	h.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "192.168.1.33", Source: "自动检测"}, true)
+	if err := s.SaveDHCPHistory(h); err != nil {
+		t.Fatal(err)
+	}
+	app := New(dir, "test")
+	if app.dhcpHistory.Limit != 120 || len(app.dhcpHistory.Entries) != 1 || app.DHCPHist.LimitText != "120" || app.dhcpHistoryErr != "" {
+		t.Errorf("startup load: %+v, fields %+v, err %q", app.dhcpHistory, app.DHCPHist, app.dhcpHistoryErr)
+	}
+	tt := ui.NewTester(app.MainView, 900, 560)
+	if !tt.HasText("DHCP 历史 (1)") {
+		t.Errorf("main window chip = %v", tt.Texts())
+	}
+
+	// A damaged file: reported in the status bar and the window, app usable.
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, store.DHCPHistoryFile), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app2 := New(dir2, "test")
+	if app2.dhcpHistoryErr == "" || !strings.Contains(app2.dhcpHistoryErr, "已备份") {
+		t.Fatalf("damaged file not reported: %q", app2.dhcpHistoryErr)
+	}
+	if app2.dhcpHistory.Limit != 50 || len(app2.dhcpHistory.Entries) != 0 {
+		t.Errorf("damaged file yielded %+v", app2.dhcpHistory)
+	}
+	if !strings.HasPrefix(app2.statusText(), "⚠ ") {
+		t.Errorf("status = %q, want the history warning when nothing else is wrong", app2.statusText())
+	}
+	if _, err := os.Stat(filepath.Join(dir2, store.DHCPHistoryFile)); err != nil {
+		t.Errorf("the damaged file disappeared: %v", err)
+	}
+}
+
+// TestMainViewHistoryChipFits checks the IPv4 panel keeps its full title next
+// to 回退上次 while DHCP 历史 sits cleanly left of 检测冲突 on the conflict row
+// with no overlap or overflow.
+func TestMainViewHistoryChipFits(t *testing.T) {
+	app := newTestApp(t)
+	for i := 0; i < 3; i++ {
+		app.dhcpHistory.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "10.0.0." + strconv.Itoa(i)}, true)
+	}
+	tt := ui.NewTester(app.MainView, 1020, 620)
+	title := bounds(t, tt, "Internet 协议版本 4 (TCP/IPv4) 属性")
+	rollback := bounds(t, tt, "回退上次")
+	precheck := bounds(t, tt, "应用前预检 IP 冲突")
+	hist := bounds(t, tt, "DHCP 历史 (3)")
+	detect := bounds(t, tt, "检测冲突")
+	if rollback.X <= title.X || !nearly(title.Y+title.H/2, rollback.Y+rollback.H/2) {
+		t.Errorf("title strip off-line: title %v rollback %v", title, rollback)
+	}
+	if title.X+title.W > rollback.X {
+		t.Errorf("title overlaps 回退上次: %v vs %v", title, rollback)
+	}
+	if hist.X <= precheck.X || detect.X <= hist.X {
+		t.Errorf("conflict row out of order: precheck %v hist %v detect %v", precheck, hist, detect)
+	}
+	if !nearly(hist.Y+hist.H/2, precheck.Y+precheck.H/2) || !nearly(hist.Y+hist.H/2, detect.Y+detect.H/2) {
+		t.Errorf("DHCP 历史 is not on the conflict row: precheck %v hist %v detect %v", precheck, hist, detect)
+	}
+	panelRight := title.X - 13 + 382
+	if detect.X+detect.W > panelRight || rollback.X+rollback.W > panelRight {
+		t.Errorf("chips exceed panel right edge %v: rollback %v detect %v", panelRight, rollback, detect)
+	}
+	if hist.X+hist.W > detect.X {
+		t.Errorf("the history chip overlaps 检测冲突: %v vs %v", hist, detect)
+	}
+}
+
+// TestRouteViewMultiTargetSelection checks the multi-network selection: two
+// candidates ticked give one delete and two adds, a custom CIDR is added with
+// its host bits cleared, and 移除 / 清空已选 drop networks.
+func TestRouteViewMultiTargetSelection(t *testing.T) {
+	app := newTestApp(t)
+	eth := netcfg.Adapter{Name: "以太网", Index: 12, Up: true, IfType: 6, Category: netcfg.CategoryEthernet,
+		IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Gateways: []string{"192.168.1.1"}}
+	eth.VirtualOrVPN = eth.IsVirtualOrVPN()
+	useAdapters(app, []netcfg.Adapter{eth})
+	app.Route.Gateway = "192.168.1.1"
+	cands := routeCandidates("192.168.1.10")
+	var ten, twelve routing.Candidate
+	for _, c := range cands {
+		switch c.Net {
+		case "10.0.0.0":
+			ten = c
+		case "172.16.0.0":
+			twelve = c
+		}
+	}
+	if ten.Net == "" || twelve.Net == "" {
+		t.Fatalf("candidates lack 10.0.0.0/8 or 172.16.0.0/12: %+v", cands)
+	}
+	app.toggleRouteCandidate(ten)
+	app.toggleRouteCandidate(twelve)
+	if len(app.Route.Targets) != 2 || !app.hasRouteTarget("10.0.0.0", "255.0.0.0") || !app.hasRouteTarget("172.16.0.0", "255.240.0.0") {
+		t.Fatalf("targets = %+v", app.Route.Targets)
+	}
+	want := []string{
+		"route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1",
+		"route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12",
+		"route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12",
+	}
+	if strings.Join(app.Route.Preview, "\n") != strings.Join(want, "\n") || app.Route.Err != "" {
+		t.Errorf("preview = %v, err %v", app.Route.Preview, app.Route.Err)
+	}
+	// Ticking the first again drops it; the preview follows.
+	app.toggleRouteCandidate(ten)
+	if len(app.Route.Targets) != 1 || app.Route.Preview[1] != want[2] {
+		t.Errorf("after unticking: targets %+v, preview %v", app.Route.Targets, app.Route.Preview)
+	}
+	app.toggleRouteCandidate(ten)
+	// A custom CIDR with host bits: 192.168.50.1/24 is added as 192.168.50.0/24
+	// and the field is cleared for the next one.
+	app.Route.Net = "192.168.50.1/24"
+	app.Route.Mask = "255.255.255.0"
+	app.addCustomRouteTarget()
+	if len(app.Route.Targets) != 3 || app.Route.Targets[2].Net != "192.168.50.0" || app.Route.Targets[2].Mask != "255.255.255.0" || app.Route.Net != "" {
+		t.Errorf("custom CIDR: targets %+v, field %q", app.Route.Targets, app.Route.Net)
+	}
+	if !strings.HasPrefix(app.statusText(), "✓ 已添加网段 192.168.50.0/24") {
+		t.Errorf("status = %q", app.statusText())
+	}
+	if len(app.Route.Preview) != 4 {
+		t.Errorf("preview = %v", app.Route.Preview)
+	}
+	// The same network again is not added twice.
+	app.Route.Net = "192.168.50.77"
+	app.addCustomRouteTarget()
+	if len(app.Route.Targets) != 3 || app.Route.Net != "" || !strings.HasPrefix(app.statusText(), "⚠ 网段 192.168.50.0/24 已在已选列表中") {
+		t.Errorf("duplicate: targets %+v, field %q, status %q", app.Route.Targets, app.Route.Net, app.statusText())
+	}
+	// An invalid network is refused and keeps the field.
+	app.Route.Net = "300.1.1.1"
+	app.addCustomRouteTarget()
+	if app.Route.Net != "300.1.1.1" || !strings.HasPrefix(app.statusText(), "✗ ") {
+		t.Errorf("invalid network: field %q, status %q", app.Route.Net, app.statusText())
+	}
+	app.Route.Net = ""
+	// 移除 the middle one; 清空已选 empties the plan.
+	app.removeRouteTarget(1)
+	if len(app.Route.Targets) != 2 || app.Route.Targets[1].Net != "192.168.50.0" {
+		t.Errorf("after 移除: %+v", app.Route.Targets)
+	}
+	app.removeRouteTarget(9)
+	if len(app.Route.Targets) != 2 {
+		t.Error("an index out of range removed something")
+	}
+	app.clearRouteTargets()
+	if len(app.Route.Targets) != 0 || len(app.Route.Preview) != 0 || app.Route.Err != "请至少选择或添加一个目标网段" {
+		t.Errorf("after 清空已选: targets %+v, preview %v, err %q", app.Route.Targets, app.Route.Preview, app.Route.Err)
+	}
+	// Selecting a candidate fills an empty gateway from the network.
+	app.Route.Gateway = ""
+	app.toggleRouteCandidate(ten)
+	if app.Route.Gateway != "192.168.1.1" && app.Route.Gateway != "10.0.0.1" {
+		t.Errorf("gateway = %q", app.Route.Gateway)
+	}
+}
+
+// TestRouteViewMultiTargetRenders checks the screen shows the two selected
+// networks, the direct badge for the adapter's own one, and every command.
+func TestRouteViewMultiTargetRenders(t *testing.T) {
+	app := newTestApp(t)
+	eth := netcfg.Adapter{Name: "以太网", Index: 12, Up: true, IfType: 6, Category: netcfg.CategoryEthernet,
+		IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Gateways: []string{"192.168.1.1"}}
+	eth.VirtualOrVPN = eth.IsVirtualOrVPN()
+	useAdapters(app, []netcfg.Adapter{eth})
+	app.Route.Gateway = "192.168.1.1"
+	app.Route.Targets = []routing.Target{
+		{Net: "10.0.0.0", Mask: "255.0.0.0"},
+		{Net: "172.16.0.0", Mask: "255.240.0.0"},
+		{Net: "192.168.1.0", Mask: "255.255.255.0"},
+	}
+	app.computeRoute()
+	tt := ui.NewTester(app.RouteView, 900, 760)
+	for _, want := range []string{"勾选需要走内网的网段（支持同时多选，如 10 段 + 172.16 段）：", "已选 3 个网段", "清空已选",
+		"10.0.0.0/8 (255.0.0.0)", "172.16.0.0/12 (255.240.0.0)", "192.168.0.0/16 (255.255.0.0)", "192.168.1.0/24 (255.255.255.0)",
+		"添加网段:", "+ 添加", "下一跳网关:", "#1", "#2", "#3", "10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24",
+		"直连 · 跳过添加", "移除", "重启后保留这些静态路由（route add … -p）",
+		"> route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1",
+		"> route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12",
+		"> route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12",
+		"复制命令"} {
+		if !tt.HasText(want) {
+			t.Errorf("route view is missing %q", want)
+		}
+	}
+	// Only one 直连 badge, for the adapter's own network.
+	count := 0
+	for _, s := range tt.Texts() {
+		if s == "直连 · 跳过添加" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("直连 badges = %d, want 1", count)
+	}
+	// Ticking 10.0.0.0/8 on screen drops it; the preview loses its add.
+	if err := tt.Click("10.0.0.0/8 (255.0.0.0)"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.Route.Targets) != 2 || app.hasRouteTarget("10.0.0.0", "255.0.0.0") || len(app.Route.Preview) != 2 {
+		t.Errorf("after unticking on screen: targets %+v, preview %v", app.Route.Targets, app.Route.Preview)
+	}
+	// 清空已选 on screen empties the plan and the screen says so.
+	if err := tt.Click("清空已选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(app.Route.Targets) != 0 || !tt.HasText("请从上方勾选或手动添加至少一个目标网段。") || !tt.HasText("已选 0 个网段") {
+		t.Errorf("after 清空已选: targets %+v, texts %v", app.Route.Targets, tt.Texts())
+	}
+}
+
+// TestSeedRouteTargetsDefaults checks the first open of the screen: the first
+// candidate is selected, the custom field stays empty, the mask and gateway
+// are set, and the preview is ready. Later opens keep the selection.
+func TestSeedRouteTargetsDefaults(t *testing.T) {
+	app := newTestApp(t)
+	eth := netcfg.Adapter{Name: "以太网", Index: 12, Up: true, IfType: 6, Category: netcfg.CategoryEthernet,
+		IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Gateways: []string{"192.168.1.1"}}
+	eth.VirtualOrVPN = eth.IsVirtualOrVPN()
+	useAdapters(app, []netcfg.Adapter{eth})
+	app.seedRouteTargets()
+	// Candidates(ip) offers the adapter's own /16 first.
+	if len(app.Route.Targets) != 1 || app.Route.Targets[0].Net != "192.168.0.0" || app.Route.Targets[0].Mask != "255.255.0.0" {
+		t.Errorf("first open selected %+v", app.Route.Targets)
+	}
+	if app.Route.Net != "" || app.Route.Mask != "255.255.255.0" || app.Route.MaskChoice != maskLabel("255.255.255.0") {
+		t.Errorf("custom field = %q, mask = %q, choice = %q", app.Route.Net, app.Route.Mask, app.Route.MaskChoice)
+	}
+	// 192.168.0.0/16 is not the adapter's own /24: delete and add.
+	if app.Route.Gateway != "192.168.1.1" || app.Route.Err != "" || len(app.Route.Preview) != 2 ||
+		!strings.HasPrefix(app.Route.Preview[0], "route delete") || !strings.Contains(app.Route.Preview[1], "192.168.0.0 mask 255.255.0.0") {
+		t.Errorf("gateway %q, err %q, preview %v", app.Route.Gateway, app.Route.Err, app.Route.Preview)
+	}
+	// A second open keeps what was selected and only refreshes the preview.
+	app.Route.Targets = append(app.Route.Targets, routing.Target{Net: "10.0.0.0", Mask: "255.0.0.0"})
+	app.seedRouteTargets()
+	if len(app.Route.Targets) != 2 || len(app.Route.Preview) != 3 {
+		t.Errorf("second open: targets %+v, preview %v", app.Route.Targets, app.Route.Preview)
+	}
+	// Without an adapter there is nothing to plan.
+	app2 := newTestApp(t)
+	app2.allAdapters, app2.adapters, app2.adapter = nil, nil, ""
+	app2.Route.Gateway = ""
+	app2.seedRouteTargets()
+	if app2.Route.Err != "没有可用的网卡" || app2.Route.Preview != nil {
+		t.Errorf("no adapter: err %q, preview %v", app2.Route.Err, app2.Route.Preview)
+	}
+}
+
+// TestBuildRoutePlanRecomputesDirect checks that the plan's Direct flags
+// follow the adapter's current address, and that the log note counts them.
+func TestBuildRoutePlanRecomputesDirect(t *testing.T) {
+	app := newTestApp(t)
+	eth := netcfg.Adapter{Name: "以太网", Index: 12, Up: true, IfType: 6, Category: netcfg.CategoryEthernet,
+		IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Gateways: []string{"192.168.1.1"}}
+	eth.VirtualOrVPN = eth.IsVirtualOrVPN()
+	useAdapters(app, []netcfg.Adapter{eth})
+	app.Route.Gateway = "192.168.1.1"
+	app.Route.Targets = []routing.Target{{Net: "192.168.1.0", Mask: "255.255.255.0"}, {Net: "10.0.0.0", Mask: "255.0.0.0"}}
+	plan, targets := app.buildRoutePlan(eth)
+	if plan.Adapter != "以太网" || plan.IfIndex != 12 || !targets[0].Direct || targets[1].Direct || !plan.Targets[0].Direct {
+		t.Errorf("plan = %+v, targets %+v", plan, targets)
+	}
+	// The adapter moved to another network: 192.168.1.0/24 is no longer direct.
+	eth.IPv4 = []string{"10.20.30.40"}
+	eth.Masks = []string{"255.255.255.0"}
+	plan, targets = app.buildRoutePlan(eth)
+	if targets[0].Direct || targets[1].Direct {
+		t.Errorf("stale direct flags: %+v", targets)
+	}
+	// The stored targets are not modified by the plan.
+	if app.Route.Targets[0].Direct {
+		t.Error("buildRoutePlan wrote the Direct flag back into the selection")
+	}
+	// The log note.
+	if got := routeApplyNote(nil); got != "" {
+		t.Errorf("note for no targets = %q", got)
+	}
+	if got := routeApplyNote([]routing.Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}); got != "" {
+		t.Errorf("note for one routed target = %q", got)
+	}
+	if got := routeApplyNote([]routing.Target{{Net: "10.0.0.0", Mask: "255.0.0.0", Direct: true}}); got != "目标网段为网卡直连，未添加路由" {
+		t.Errorf("note for one direct target = %q", got)
+	}
+	if got := routeApplyNote(targets); got != "共 2 个网段" {
+		t.Errorf("note for two routed targets = %q", got)
+	}
+	if got := routeApplyNote([]routing.Target{{Direct: true}, {Net: "10.0.0.0", Mask: "255.0.0.0"}, {Direct: true}}); got != "共 3 个网段，其中 2 个为网卡直连未添加" {
+		t.Errorf("note for mixed targets = %q", got)
+	}
+	if got := routeApplyNote([]routing.Target{{Direct: true}, {Direct: true}}); got != "共 2 个网段，均为网卡直连，未添加路由" {
+		t.Errorf("note for all direct = %q", got)
+	}
+}
+
+// TestRouteViewLegacySingleNetworkWithTargets checks the plan prefers the
+// selected targets over the single network field, and falls back to the
+// field only when nothing is selected.
+func TestRouteViewLegacySingleNetworkWithTargets(t *testing.T) {
+	app := newTestApp(t)
+	eth := netcfg.Adapter{Name: "以太网", Index: 12, Up: true, IfType: 6, Category: netcfg.CategoryEthernet,
+		IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Gateways: []string{"192.168.1.1"}}
+	eth.VirtualOrVPN = eth.IsVirtualOrVPN()
+	useAdapters(app, []netcfg.Adapter{eth})
+	app.Route.Gateway = "192.168.1.1"
+	app.Route.Net = "10.9.9.0" // typed but not added
+	app.Route.Mask = "255.255.255.0"
+	app.Route.Targets = []routing.Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}
+	app.computeRoute()
+	if len(app.Route.Preview) != 2 || !strings.Contains(app.Route.Preview[1], "10.0.0.0 mask 255.0.0.0") {
+		t.Errorf("targets should win over the typed field: %v", app.Route.Preview)
+	}
+	tt := ui.NewTester(app.RouteView, 900, 760)
+	if tt.HasText("按手动填写的单网段") {
+		t.Error("the single-network hint shows although targets are selected")
+	}
+	app.Route.Targets = nil
+	app.computeRoute()
+	if len(app.Route.Preview) != 2 || !strings.Contains(app.Route.Preview[1], "10.9.9.0 mask 255.255.255.0") {
+		t.Errorf("fallback to the typed field: %v", app.Route.Preview)
+	}
 }
