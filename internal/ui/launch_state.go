@@ -170,6 +170,25 @@ func (a *App) launchElevationDisabled() bool {
 	return os.Getenv("NETSHIFT_NO_ELEVATE") != ""
 }
 
+// LaunchRequireElevated reports a user-facing error when a system-changing
+// write needs an administrator token. Coordinator write entries can call
+// LaunchWriteBlocked() first (handoff/lock state for every write) and then
+// LaunchRequireElevated() for writes that change Windows settings.
+func (a *App) LaunchRequireElevated() error {
+	a.launchEnsureLoaded()
+	if a.launchIsElevated() {
+		return nil
+	}
+	return errors.New("当前以普通用户运行，修改系统配置需要先在外观与窗口的「启动、权限与关闭行为」中主动请求管理员模式并重启")
+}
+
+// LaunchIsElevated reports the effective administrator state for the
+// coordinator's write interception helpers.
+func (a *App) LaunchIsElevated() bool {
+	a.launchEnsureLoaded()
+	return a.launchIsElevated()
+}
+
 // LaunchWriteBlocked reports why configuration writes are blocked during a
 // startup/elevation handoff. Other write entries can call this before writing
 // (it returns nil when writes may proceed).

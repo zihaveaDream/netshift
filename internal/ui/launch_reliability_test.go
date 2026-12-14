@@ -404,6 +404,14 @@ func TestLaunchWriteGateDelegatesController(t *testing.T) {
 		t.Errorf("elevating write gate = %v", err)
 	}
 	app.Launch.Elevating = false
+	ctrl.elevated = false
+	if err := app.LaunchRequireElevated(); err == nil || app.LaunchIsElevated() {
+		t.Errorf("normal user elevation guard = %v, elevated=%v", err, app.LaunchIsElevated())
+	}
+	ctrl.elevated = true
+	if err := app.LaunchRequireElevated(); err != nil || !app.LaunchIsElevated() {
+		t.Errorf("elevated guard = %v, elevated=%v", err, app.LaunchIsElevated())
+	}
 	app.Shutdown()
 	if err := app.LaunchWriteBlocked(); err == nil {
 		t.Error("closed app allowed writes")
