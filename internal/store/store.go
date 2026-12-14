@@ -52,6 +52,57 @@ func (s *Store) backupPath(t time.Time) string {
 	return filepath.Join(s.Dir, fmt.Sprintf("ip.dat.bak-%s", t.Format("20060102-150405")))
 }
 
+// migrationNow is the clock the pre-migration backup is stamped with; a
+// variable so tests can fix it.
+var migrationNow = time.Now
+
+// backupBeforeMigration copies the bytes of the ip.dat about to be replaced
+// to ip.dat.bak-migration-<time>, under the first free name and never over a
+// file that exists, and checks the copy by reading it back; one that cannot
+// be written or does not read back is removed and reported. The name keeps
+// it apart from the ip.dat.bak-<time> copies Load makes of unreadable files,
+// so a rollback to the pre-migration file finds it.
+func (s *Store) backupBeforeMigration(raw []byte, now time.Time) (string, error) {
+	path, err := s.freePath("ip.dat.bak-migration-%s", "", now)
+	if err != nil {
+		return "", err
+	}
+	if err := writeExclusiveVerified(path, raw); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// writeExclusiveVerified creates path with raw's bytes and no file already
+// under it, closes it, and reads it back; a file that cannot be written,
+// closed or read back whole is removed and reported.
+func writeExclusiveVerified(path string, raw []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(raw)
+	cerr := f.Close()
+	if werr != nil {
+		_ = os.Remove(path)
+		return werr
+	}
+	if cerr != nil {
+		_ = os.Remove(path)
+		return cerr
+	}
+	back, err := os.ReadFile(path)
+	if err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	if !bytes.Equal(back, raw) {
+		_ = os.Remove(path)
+		return fmt.Errorf("副本回读与原文件不一致")
+	}
+	return nil
+}
+
 // Load reads the profiles from ip.dat, whatever encoding an editor left it
 // in (see netcfg.DecodeText). A missing file is not an error and yields no
 // profiles. A file that does not parse is backed up and ignored, so a stale
@@ -110,6 +161,21 @@ func (s *Store) Save(profiles []model.Profile) error {
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return err
 	}
+	// Replacing a file in the pre-v0.2.0 shape with one in the new shape is
+	// the first migration: the old bytes are copied to an independent backup
+	// and the copy read back first, and a backup that cannot be made or does
+	// not read back keeps the old file as it is. A file already in the new
+	// shape, or one the new content does not change the shape of, needs none.
+	newText := b.String()
+	existing, err := os.ReadFile(s.profilePath())
+	switch {
+	case err == nil && !hasModeKeys(string(existing)) && hasModeKeys(newText):
+		if _, err := s.backupBeforeMigration(existing, migrationNow()); err != nil {
+			return fmt.Errorf("备份迁移前的 %s 失败，未保存：%w", ProfileFile, err)
+		}
+	case err != nil && !os.IsNotExist(err):
+		return err
+	}
 	// The temporary file is created exclusively: a file or directory already
 	// under that name is someone else's (another NetShift saving, a stale
 	// leftover) and is neither written through nor removed. Everything after
@@ -122,7 +188,7 @@ func (s *Store) Save(profiles []model.Profile) error {
 		}
 		return err
 	}
-	_, werr := f.Write([]byte(b.String()))
+	_, werr := f.Write([]byte(newText))
 	cerr := f.Close()
 	if werr != nil || cerr != nil {
 		_ = os.Remove(tmp)
@@ -199,6 +265,14 @@ func persistedFieldDiff(want, got model.Profile) string {
 		return "使用次数"
 	case !want.UpdatedAt.Truncate(time.Second).Equal(got.UpdatedAt):
 		return "更新时间"
+	case want.AddressMode.String() != got.AddressMode.String():
+		return "地址模式"
+	case want.DNSMode.String() != got.DNSMode.String():
+		return "DNS 模式"
+	case want.InterfaceMetric.Mode.String() != got.InterfaceMetric.Mode.String():
+		return "接口跃点模式"
+	case want.InterfaceMetric.Mode == model.ModeManual && want.InterfaceMetric.Value != got.InterfaceMetric.Value:
+		return "接口跃点数"
 	}
 	return ""
 }
@@ -280,6 +354,47 @@ func writeSection(b *strings.Builder, p model.Profile) {
 	kv("MAC", p.MAC)
 	kv("Usage", fmt.Sprint(p.Usage))
 	kv("UpdatedAt", p.UpdatedAt.Format(time.RFC3339))
+	// The modes are optional keys: written only when recorded, so a file from
+	// before they existed reads back as legacy and a profile that never used
+	// them keeps the file in the old shape.
+	if p.AddressMode.IsKnown() {
+		kv("AddressMode", p.AddressMode.String())
+	}
+	if p.DNSMode.IsKnown() {
+		kv("DNSMode", p.DNSMode.String())
+	}
+	if p.InterfaceMetric.Mode.IsKnown() {
+		kv("InterfaceMetric", p.InterfaceMetric.Mode.String())
+		if p.InterfaceMetric.Mode == model.ModeManual {
+			kv("InterfaceMetricValue", fmt.Sprint(p.InterfaceMetric.Value))
+		}
+	}
+}
+
+// modeKeys are the keys the v0.2.0 optional fields are written under; a
+// file holding none of them is in the pre-v0.2.0 shape.
+var modeKeys = []string{"addressmode=", "dnsmode=", "interfacemetric=", "interfacemetricvalue="}
+
+// hasModeKeys reports whether the text of an ip.dat carries any of the
+// optional mode keys.
+func hasModeKeys(text string) bool {
+	lower := strings.ToLower(text)
+	for _, k := range modeKeys {
+		if strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseMode reads a mode key's value: auto, manual or keep; anything else,
+// including a value a newer version writes, reads as legacy.
+func parseMode(val string) model.Mode {
+	m := model.Mode(strings.TrimSpace(val))
+	if m.IsKnown() {
+		return m
+	}
+	return model.ModeLegacy
 }
 
 // parseINI reads the section-per-profile INI the app writes. Unknown keys are
@@ -369,6 +484,14 @@ func parseINI(raw string) ([]model.Profile, error) {
 			if t, err := time.Parse(time.RFC3339, val); err == nil {
 				cur.UpdatedAt = t
 			}
+		case "addressmode":
+			cur.AddressMode = parseMode(val)
+		case "dnsmode":
+			cur.DNSMode = parseMode(val)
+		case "interfacemetric":
+			cur.InterfaceMetric.Mode = parseMode(val)
+		case "interfacemetricvalue":
+			fmt.Sscanf(val, "%d", &cur.InterfaceMetric.Value)
 		// Hand-written or older aliases, honoured only where NetShift's own
 		// key did not already fill the field.
 		case "ip":
@@ -659,17 +782,23 @@ const freeNameTries = 9
 // over.
 func (s *Store) freePath(shape, ext string, now time.Time) (string, error) {
 	base := fmt.Sprintf(shape, now.Format("20060102-150405"))
+	withExt := func(name string) string {
+		if ext == "" {
+			return name
+		}
+		return name + "." + ext
+	}
 	for n := 1; n <= freeNameTries; n++ {
 		name := base
 		if n > 1 {
 			name = fmt.Sprintf("%s-%d", base, n)
 		}
-		path := filepath.Join(s.Dir, name+"."+ext)
+		path := filepath.Join(s.Dir, withExt(name))
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
 			return path, nil
 		}
 	}
-	return "", fmt.Errorf("%s*.%s 的文件名均已占用", base, ext)
+	return "", fmt.Errorf("%s* 的文件名均已占用", withExt(base))
 }
 
 // parseLegacy turns the text of ip_history.txt into profiles, one per line

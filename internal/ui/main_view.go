@@ -242,11 +242,12 @@ func (a *App) ipv4Panel(c *ui.Context) {
 	}
 	panelHeader(c, "Internet 协议版本 4 (TCP/IPv4) 属性", 0, headerRight, func() {
 		ui.RadioGroup(c, func() {
-			ui.Radio(c, &a.Form.Mode, 0, "自动获取地址").FontSize(bodySize)
-			ui.Radio(c, &a.Form.Mode, 1, "使用以下地址").FontSize(bodySize)
+			ui.Radio(c, &a.Form.Mode, formAddressAuto, "自动获取地址").FontSize(bodySize)
+			ui.Radio(c, &a.Form.Mode, formAddressManual, "使用以下地址").FontSize(bodySize)
+			ui.Radio(c, &a.Form.Mode, formAddressKeep, "地址保持不变").FontSize(bodySize)
 		}).Row().Gap(colGap)
 		ui.Divider(c)
-		auto := a.Form.Mode == 0
+		auto := a.Form.Mode != formAddressManual
 		field := func(label string, value *string, placeholder string) {
 			formRowW(c, label, labelWNarrow, func() {
 				monoField(c, value, 0).Grow(1).Disabled(auto).Placeholder(placeholder)
@@ -255,17 +256,30 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		field("IP 地址:", &a.Form.IP, "192.168.1.10")
 		field("子网掩码:", &a.Form.Mask, "255.255.255.0")
 		field("默认网关:", &a.Form.Gateway, "192.168.1.1")
-		field("首选 DNS:", &a.Form.DNS1, "192.168.1.1")
-		field("备用 DNS:", &a.Form.DNS2, "8.8.8.8")
+		// The DNS servers are chosen apart from the address: DNS can be set
+		// by hand on a DHCP address, or left alone when only the address changes.
+		ui.RadioGroup(c, func() {
+			ui.Radio(c, &a.Form.DNSMode, model.ModeAuto, "自动获取 DNS").FontSize(bodySize)
+			ui.Radio(c, &a.Form.DNSMode, model.ModeManual, "使用以下 DNS").FontSize(bodySize)
+			ui.Radio(c, &a.Form.DNSMode, model.ModeKeep, "DNS 保持不变").FontSize(bodySize)
+		}).Row().Gap(colGap)
+		dnsOff := a.Form.DNSChoice() != model.ModeManual
+		dnsField := func(label string, value *string, placeholder string) {
+			formRowW(c, label, labelWNarrow, func() {
+				monoField(c, value, 0).Grow(1).Disabled(dnsOff).Placeholder(placeholder)
+			})
+		}
+		dnsField("首选 DNS:", &a.Form.DNS1, "192.168.1.1")
+		dnsField("备用 DNS:", &a.Form.DNS2, "8.8.8.8")
 
 		// Quick preset chips for mask & popular DNS servers.
 		ui.Row(c).Height(24).Gap(5).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "快填:").FontSize(hintSize).TextColor(colLabel).SingleLine()
 			quickChip(c, "/24", auto, func() { a.Form.Mask = "255.255.255.0" })
 			quickChip(c, "/16", auto, func() { a.Form.Mask = "255.255.0.0" })
-			quickChip(c, "阿里DNS", auto, func() { a.Form.DNS1 = "223.5.5.5"; a.Form.DNS2 = "223.6.6.6" })
-			quickChip(c, "114DNS", auto, func() { a.Form.DNS1 = "114.114.114.114"; a.Form.DNS2 = "114.114.115.115" })
-			quickChip(c, "Google", auto, func() { a.Form.DNS1 = "8.8.8.8"; a.Form.DNS2 = "8.8.4.4" })
+			quickChip(c, "阿里DNS", dnsOff, func() { a.Form.DNS1 = "223.5.5.5"; a.Form.DNS2 = "223.6.6.6" })
+			quickChip(c, "114DNS", dnsOff, func() { a.Form.DNS1 = "114.114.114.114"; a.Form.DNS2 = "114.114.115.115" })
+			quickChip(c, "Google", dnsOff, func() { a.Form.DNS1 = "8.8.8.8"; a.Form.DNS2 = "8.8.4.4" })
 		})
 
 		// Conflict pre-check toggle, DHCP history & manual conflict check shortcuts.
@@ -277,7 +291,7 @@ func (a *App) ipv4Panel(c *ui.Context) {
 			quickChip(c, "检测冲突", auto || a.busyNow(), a.checkConflictOnly)
 		})
 
-		if err := a.formError(); err != nil && !auto {
+		if err := a.formError(); err != nil {
 			note(c, err.Error())
 		}
 		ui.Divider(c)
@@ -298,11 +312,30 @@ func (a *App) ipv4Panel(c *ui.Context) {
 }
 
 // formError reports the first validation error across IP, mask, gateway and DNS.
+// formError reports the first validation error across the fields the form
+// would apply: the address fields when the address is manual, the DNS
+// fields when the DNS choice is manual. With nothing typed yet only the
+// gateway and DNS entries are checked, so an empty address does not read as
+// an error while the user is still filling the form in.
 func (a *App) formError() error {
-	if a.Form.Mode == 0 {
+	addressManual := a.Form.Mode == formAddressManual
+	dnsManual := a.Form.DNSChoice() == model.ModeManual
+	if !addressManual && !dnsManual {
 		return nil
 	}
+	if dnsManual && strings.TrimSpace(a.Form.DNS1) == "" && strings.TrimSpace(a.Form.DNS2) == "" && len(a.Adv.DNS) <= 2 {
+		// 手动 with no server would clear the adapter's DNS; the user is
+		// still filling the form in. The two form fields are the first two
+		// advanced rows once synced, so a third row is a server of its own.
+		return fmt.Errorf("请填写 DNS 服务器，或选择自动获取 DNS / DNS 保持不变")
+	}
 	p := a.Form.Profile("check", "", a.adapter)
+	if !addressManual {
+		p.IPv4, p.Masks, p.Gateways = nil, nil, nil
+	}
+	if !dnsManual {
+		p.DNS = nil
+	}
 	if len(p.IPv4) == 0 && len(p.Masks) == 0 && len(p.Gateways) == 0 && len(p.DNS) == 0 {
 		return nil
 	}

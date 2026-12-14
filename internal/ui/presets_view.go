@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -38,6 +39,15 @@ func (a *App) loadIntoEditor(p model.Profile) {
 	a.Pre.EditingOld = p.Name
 	a.Pre.Location = p.Location
 	a.Pre.Draft = p.Clone()
+	// A profile that carries no metric setting shows as 不改, the choice that
+	// applies nothing, so the radios always have a selection.
+	if !a.Pre.Draft.InterfaceMetric.Mode.IsKnown() {
+		a.Pre.Draft.InterfaceMetric.Mode = model.ModeKeep
+	}
+	a.Pre.MetricValue = ""
+	if a.Pre.Draft.InterfaceMetric.Mode == model.ModeManual {
+		a.Pre.MetricValue = strconv.Itoa(a.Pre.Draft.InterfaceMetric.Value)
+	}
 	a.Pre.IPs, a.Pre.GWs, a.Pre.DNS = profileRows(p)
 	a.Pre.Edit = Form{}
 	a.Pre.Edit.LoadFrom(p)
@@ -221,10 +231,11 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 				})
 				ui.Divider(c)
 				ui.RadioGroup(c, func() {
-					ui.Radio(c, &a.Pre.Edit.Mode, 0, "自动获取地址").FontSize(bodySize)
-					ui.Radio(c, &a.Pre.Edit.Mode, 1, "使用以下地址").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, formAddressAuto, "自动获取地址").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, formAddressManual, "使用以下地址").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, formAddressKeep, "地址保持不变").FontSize(bodySize)
 				}).Row().Gap(colGap)
-				auto := a.Pre.Edit.Mode == 0
+				auto := a.Pre.Edit.Mode != formAddressManual
 				// editMono and editText bind a field of the form; onInput runs
 				// in the frame the user typed in it, so the row the form shows
 				// follows the form as it changes (see pushAddress and the rest).
@@ -244,8 +255,17 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 				editMono("IP 地址:", &a.Pre.Edit.IP, auto, "192.168.1.10", a.pushAddress)
 				editMono("子网掩码:", &a.Pre.Edit.Mask, auto, "255.255.255.0", a.pushAddress)
 				editMono("默认网关:", &a.Pre.Edit.Gateway, auto, "192.168.1.1", a.pushGateway)
-				editMono("首选 DNS:", &a.Pre.Edit.DNS1, false, "192.168.1.1", a.pushDNS)
-				editMono("备用 DNS:", &a.Pre.Edit.DNS2, false, "8.8.8.8", a.pushDNS)
+				// The DNS servers are chosen apart from the address, as on the main
+				// window: a form that carries no choice shows automatic, which is
+				// what the old records meant.
+				ui.RadioGroup(c, func() {
+					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeAuto, "自动获取 DNS").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeManual, "使用以下 DNS").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeKeep, "DNS 保持不变").FontSize(bodySize)
+				}).Row().Gap(colGap)
+				dnsOff := a.Pre.Edit.DNSChoice() != model.ModeManual
+				editMono("首选 DNS:", &a.Pre.Edit.DNS1, dnsOff, "192.168.1.1", a.pushDNS)
+				editMono("备用 DNS:", &a.Pre.Edit.DNS2, dnsOff, "8.8.8.8", a.pushDNS)
 				ui.Divider(c)
 				editText("计算机名:", &a.Pre.Edit.Computer, "可选，留空不修改")
 				editText("工作组:", &a.Pre.Edit.Workgroup, "可选，留空不修改")
@@ -283,8 +303,16 @@ func (a *App) loadCurrentIntoEditor() {
 	a.Pre.EditingOld = ""
 	a.Pre.Selected = -1
 	a.Pre.Draft = a.buildFullProfile(a.Pre.Name, a.Pre.Location)
+	if !a.Pre.Draft.InterfaceMetric.Mode.IsKnown() {
+		a.Pre.Draft.InterfaceMetric.Mode = model.ModeKeep
+	}
+	a.Pre.MetricValue = ""
+	if a.Pre.Draft.InterfaceMetric.Mode == model.ModeManual {
+		a.Pre.MetricValue = strconv.Itoa(a.Pre.Draft.InterfaceMetric.Value)
+	}
 	a.Pre.IPs, a.Pre.GWs, a.Pre.DNS = profileRows(a.Pre.Draft)
 	a.Pre.Edit = a.Form
+	a.Pre.Edit.DNSMode = a.Form.DNSChoice()
 }
 
 // loadEditorIntoMain copies the editor's whole configuration into the main
@@ -364,7 +392,8 @@ func (a *App) inheritFromLocation() {
 	a.Pre.Edit.DNS1 = pick.PrimaryDNS()
 	a.Pre.Edit.DNS2 = pick.SecondaryDNS()
 	a.Pre.Edit.Mode = pickMode(pick)
-	if a.Pre.Edit.Mode != 0 {
+	a.Pre.Edit.DNSMode = pick.EffectiveDNSMode()
+	if a.Pre.Edit.Mode == formAddressManual {
 		a.pushAddress()
 		a.pushGateway()
 	}

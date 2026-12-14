@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netshift/internal/model"
+	"netshift/internal/netcfg"
 )
 
 // AdvancedView draws the advanced options with the same Fluent card header,
@@ -223,6 +224,45 @@ func (a *App) moveRow(rows []AddressRow, i, delta int) {
 	rows[i], rows[j] = rows[j], rows[i]
 }
 
+// readInterfaceMetric reads an interface's metric from Windows; a variable so
+// tests can feed a reading instead of running the query.
+var readInterfaceMetric = netcfg.ReadInterfaceMetric
+
+// loadInterfaceMetric reads the selected adapter's interface metric for the
+// 其他功能 page — the effective value and whether Windows computes it — off
+// the UI thread when a window is up, synchronously in headless tests. A
+// reading that cannot be taken is reported as such, never guessed.
+func (a *App) loadInterfaceMetric() {
+	ad := a.currentAdapter()
+	if ad.Name == "" {
+		a.setStatus("✗ 没有可用的网卡")
+		return
+	}
+	index := ad.Index
+	report := func(m netcfg.InterfaceMetric) (string, error) {
+		a.Adv.MetricRead = m
+		if !m.Read {
+			return "", fmt.Errorf("无法读取 [%s] 的接口跃点（接口索引 %d）", ad.Name, index)
+		}
+		return fmt.Sprintf("[%s] 当前接口跃点：%s", ad.Name, m.String()), nil
+	}
+	if a.main == nil {
+		if msg, err := report(readInterfaceMetric(index)); err != nil {
+			a.setStatus("✗ " + err.Error())
+		} else {
+			a.setStatus("✓ " + msg)
+		}
+		return
+	}
+	a.async("正在读取接口跃点…", func() (string, error) {
+		m := readInterfaceMetric(index)
+		var msg string
+		var err error
+		a.post(func() { msg, err = report(m) })
+		return msg, err
+	})
+}
+
 func (a *App) advancedOther(c *ui.Context) {
 	ui.Text(c, "修改适配器跃点数").FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
@@ -234,6 +274,19 @@ func (a *App) advancedOther(c *ui.Context) {
 			Disabled(a.Adv.MetricAuto).Placeholder("1..9999")
 		hint(c, "跃点数越小，多网卡同时在线时优先级越高")
 	})
+	// What Windows holds now, read on demand: the effective value and
+	// whether Windows computes it, 未知 until read.
+	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "当前实际值:").Width(84).FontSize(bodySize).TextColor(colLabel).SingleLine()
+		reading := a.Adv.MetricRead.String()
+		fg := colText
+		if !a.Adv.MetricRead.Read {
+			fg = colTextMuted
+		}
+		ui.Text(c, reading).FontSize(bodySize).TextColor(fg).SingleLine().Grow(1)
+		button(c, "读取当前跃点", 112, a.loadInterfaceMetric).Disabled(a.busyNow())
+	})
+	hint(c, "接口跃点数是网卡自身的优先级；每个网关的跃点数在「网关地址」页单独设置，两者不同。")
 	ui.Divider(c)
 	ui.Text(c, "IP 与 DNS 维护").FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
 	ui.Column(c).Gap(rowGap).Children(func() {
