@@ -34,6 +34,17 @@ func listRow(c *ui.Context, key string, index, total int, cells func(), onUp, on
 	})
 }
 
+// longNameText shows a single-line name with an ellipsis and keeps the full
+// text in a tooltip, for long adapter names and other labels that may not fit
+// at the current window width. width is usually Grow(1).
+func longNameText(c *ui.Context, text, font string, size float32, color ui.Color) ui.Element {
+	el := ui.Text(c, text).FontSize(size).TextColor(color).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(text)
+	if font != "" {
+		el = el.Font(font)
+	}
+	return el
+}
+
 // columnWidths are the widths of the editable lists, so the header and the
 // rows share one grid.
 const (

@@ -73,21 +73,29 @@ func main() {
 	// computer name and the adapters in the background (app.Start), with the
 	// status bar saying so until the first load is applied.
 	app := appui.NewShell(dir, version)
+	if err := app.LoadAppearance(); err != nil {
+		log.Printf("外观设置读取失败，使用默认外观：%v", err)
+	}
 	wantW, wantH := app.IdealMainSize()
-	width, height := windowSize(wantW, wantH)
 	mygo.App.WhenReady(func() {
+		geom := app.MainWindowGeometry(wantW, wantH, 920, 580)
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     appTitle,
-			Width:     width,
-			Height:    height,
-			MinWidth:  minInt(width, 920),
-			MinHeight: minInt(height, 580),
+			X:         geom.X,
+			Y:         geom.Y,
+			Width:     geom.Width,
+			Height:    geom.Height,
+			Maximized: geom.Maximized,
+			MinWidth:  geom.MinWidth,
+			MinHeight: geom.MinHeight,
 			Content:   ui.View(app.MainView),
 		})
 		_ = win.SetIcon(assets.IconPNG)
+		app.HookMainWindow(win)
 		app.SetMainWindow(win)
+		app.StartAppearanceWatch()
 		app.SetupTray()
-		app.Start(func() { fitWindowToAdapters(win, width, height, app) })
+		app.Start(func() { fitWindowToAdapters(win, geom.Width, geom.Height, app) })
 	})
 	if err := mygo.App.Run(); err != nil {
 		netcfg.MessageBox(appTitle, fmt.Sprintf("启动失败：%v", err))
@@ -100,9 +108,12 @@ func main() {
 // with (the shell knows no adapter yet). It only grows, within the work area,
 // and leaves a window the user already resized alone.
 func fitWindowToAdapters(win *mygo.Window, openedW, openedH int, app *appui.App) {
+	if win == nil || win.IsDestroyed() {
+		return
+	}
 	wantW, wantH := app.IdealMainSize()
-	w, h := windowSize(wantW, wantH)
-	if w <= openedW || win.IsDestroyed() {
+	w, h := app.FitMainWindowSize(wantW, wantH)
+	if w <= openedW {
 		return
 	}
 	curW, _ := win.Size()

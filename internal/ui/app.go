@@ -435,6 +435,9 @@ type App struct {
 	// multi-adapter environments, exit records, editor draft, combined
 	// preview and last report (environment_state.go).
 	Env EnvironmentState
+	// Appearance is the appearance settings window's state and the active
+	// palette/system-probe boundary (appearance_state.go).
+	Appearance AppearanceState
 
 	LogText        string
 	ConfirmRestart bool
