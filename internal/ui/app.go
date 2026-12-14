@@ -358,25 +358,39 @@ func (a *App) load() {
 }
 
 // importLegacy runs the one-time import of the batch script's ip_history.txt
-// into a new ip.dat and reports how it went. A step that fails leaves the
-// files as they were and is an error; a rename of the old file that fails
-// leaves the import in place and is a warning, since the next start finds
-// ip.dat and does not import again. A file with nothing importable is left
-// alone, as before.
+// into a new ip.dat and reports how it went, line by line where it went
+// wrong: a step that fails leaves the files as they were and is an error
+// naming the backup kept; a rename of the old file that fails leaves the
+// import in place and is a warning, since the next start finds ip.dat and
+// does not import again; lines skipped or imported incomplete are counted
+// and named, and such an import is a warning too, not a clean success. An
+// old file with nothing in it is left alone, as before; one with lines but
+// no importable record is left alone and said so.
 func (a *App) importLegacy() {
 	m, err := a.store.MigrateLegacy(time.Now())
 	switch {
 	case err != nil:
 		a.status = "✗ " + err.Error()
-	case len(m.Imported) == 0:
 		return
+	case len(m.Imported) == 0 && !m.Report.HasIssues():
+		return
+	case len(m.Imported) == 0:
+		a.status = "⚠ ip_history.txt 没有可导入的记录（" + m.Report.Summary() + "），原文件未改动"
+		return
+	}
+	a.profiles = m.Imported
+	imported := fmt.Sprintf("已从 ip_history.txt 导入 %d 条历史配置", len(m.Imported))
+	mark := "✓ "
+	if m.Report.HasIssues() {
+		mark = "⚠ "
+		imported += "（" + m.Report.Summary() + "）"
+	}
+	switch {
 	case m.ArchiveErr != nil:
-		a.profiles = m.Imported
-		a.status = fmt.Sprintf("⚠ 已从 ip_history.txt 导入 %d 条历史配置，但归档原文件失败：%v（原文件保留，不会重复导入）",
-			len(m.Imported), m.ArchiveErr)
+		// The import is in place but needs attention: always a warning.
+		a.status = "⚠ " + imported + "，但归档原文件失败：" + m.ArchiveErr.Error() + "（原文件保留，不会重复导入）"
 	default:
-		a.profiles = m.Imported
-		a.status = fmt.Sprintf("✓ 已从 ip_history.txt 导入 %d 条历史配置，原文件已归档为 %s", len(m.Imported), filepath.Base(m.Archived))
+		a.status = mark + imported + "，原文件已归档为 " + filepath.Base(m.Archived)
 	}
 }
 

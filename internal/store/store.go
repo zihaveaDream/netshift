@@ -99,10 +99,26 @@ func (s *Store) Save(profiles []model.Profile) error {
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return err
 	}
+	// The temporary file is created exclusively: a file or directory already
+	// under that name is someone else's (another NetShift saving, a stale
+	// leftover) and is neither written through nor removed. Everything after
+	// the open only removes what this call created.
 	tmp := s.profilePath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
-		_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("%s 已存在，未保存：请确认没有其他 NetShift 正在保存，或删除该文件后重试", filepath.Base(tmp))
+		}
 		return err
+	}
+	_, werr := f.Write([]byte(b.String()))
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		if werr != nil {
+			return werr
+		}
+		return cerr
 	}
 	if err := s.verifyWritten(tmp, stamped); err != nil {
 		_ = os.Remove(tmp)
@@ -432,13 +448,65 @@ func (s *Store) ImportLegacy() ([]model.Profile, error) {
 		}
 		return nil, err
 	}
-	return parseLegacy(netcfg.DecodeText(raw)), nil
+	profiles, _ := parseLegacy(netcfg.DecodeText(raw))
+	return profiles, nil
+}
+
+// LegacyIssue is one line of ip_history.txt that did not become a complete
+// profile: which line and why, in the words the status bar shows. The reason
+// names the field, never the line's content.
+type LegacyIssue struct {
+	Line   int
+	Reason string
+}
+
+// LegacyReport is what parseLegacy found in ip_history.txt: the non-blank
+// lines, the ones skipped (nothing to make a profile of) and the ones
+// imported incomplete (a profile was made, with a part left out or kept as
+// text to be fixed). Nothing is dropped without being listed here.
+type LegacyReport struct {
+	Lines   int           // non-blank lines
+	Skipped []LegacyIssue // lines that yielded no profile
+	Partial []LegacyIssue // lines that yielded a profile with something wrong in it
+}
+
+// HasIssues reports whether any line was skipped or imported incomplete.
+func (r LegacyReport) HasIssues() bool { return len(r.Skipped)+len(r.Partial) > 0 }
+
+// Summary is the report as one phrase for the status bar: how many lines
+// were skipped and why, how many profiles are incomplete and why, each list
+// naming its first lines.
+func (r LegacyReport) Summary() string {
+	var parts []string
+	if n := len(r.Skipped); n > 0 {
+		parts = append(parts, fmt.Sprintf("跳过 %d 行（%s）", n, listIssues(r.Skipped)))
+	}
+	if n := len(r.Partial); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d 条不完整（%s）", n, listIssues(r.Partial)))
+	}
+	return strings.Join(parts, "；")
+}
+
+// listIssues names the first few issues, "第 N 行：reason", and how many
+// lines there are in all when it names fewer.
+func listIssues(issues []LegacyIssue) string {
+	const shown = 3
+	var out []string
+	for _, it := range issues[:min(shown, len(issues))] {
+		out = append(out, fmt.Sprintf("第 %d 行：%s", it.Line, it.Reason))
+	}
+	s := strings.Join(out, "、")
+	if len(issues) > shown {
+		s += fmt.Sprintf(" 等 %d 行", len(issues))
+	}
+	return s
 }
 
 // LegacyMigration is what MigrateLegacy did.
 type LegacyMigration struct {
 	Imported   []model.Profile // the profiles now in ip.dat
-	Backup     string          // the verified copy of ip_history.txt taken before anything was written
+	Report     LegacyReport    // the lines that did not become complete profiles
+	Backup     string          // the verified copy of ip_history.txt taken before anything was written; kept even when the write fails
 	Archived   string          // where ip_history.txt was moved once ip.dat held the import; "" if that failed
 	ArchiveErr error           // why the move failed, when it did
 }
@@ -449,15 +517,18 @@ type LegacyMigration struct {
 //  1. the old file is copied to ip_history.bak-<time>.txt and the copy read
 //     back; when that fails nothing else happens;
 //  2. ip.dat is written from the import, which Save verifies by reading it
-//     back; when that fails the copy is removed and ip.dat is left as it
-//     was, absent;
+//     back; when that fails the copy stays where it is — it is the user's
+//     backup, and the error names it — and ip.dat is left as it was, absent;
 //  3. only then is the old file renamed to ip_history.<time>.txt, under a
-//     name no existing file has. A rename that fails does not undo the
-//     import — ip.dat is in place, so the next start does not import again —
-//     and ArchiveErr says what to tell the user.
+//     name no existing file has and by a move that refuses to replace one.
+//     A rename that fails does not undo the import — ip.dat is in place, so
+//     the next start does not import again — and ArchiveErr says what to
+//     tell the user.
 //
-// It refuses when ip.dat already exists or ip_history.txt is missing, and
-// does nothing when the old file holds no importable line.
+// It refuses when ip.dat already exists or ip_history.txt is missing. An old
+// file with no importable line is left as it is, with nothing written: an
+// empty one silently, one whose lines were all skipped with the report of
+// why. Lines that were imported incomplete are in Imported and in Report.
 func (s *Store) MigrateLegacy(now time.Time) (LegacyMigration, error) {
 	var m LegacyMigration
 	if !s.ProfileFileMissing() {
@@ -467,7 +538,7 @@ func (s *Store) MigrateLegacy(now time.Time) (LegacyMigration, error) {
 	if err != nil {
 		return m, err
 	}
-	m.Imported = parseLegacy(netcfg.DecodeText(raw))
+	m.Imported, m.Report = parseLegacy(netcfg.DecodeText(raw))
 	if len(m.Imported) == 0 {
 		return m, nil
 	}
@@ -476,19 +547,32 @@ func (s *Store) MigrateLegacy(now time.Time) (LegacyMigration, error) {
 		return LegacyMigration{}, fmt.Errorf("备份 %s 失败，未迁移：%w", LegacyFile, err)
 	}
 	if err := s.Save(m.Imported); err != nil {
-		_ = os.Remove(m.Backup)
-		return LegacyMigration{}, fmt.Errorf("写入 %s 失败，未迁移：%w", ProfileFile, err)
+		return m, fmt.Errorf("写入 %s 失败，未迁移；原文件未改动，备份已保留为 %s：%w", ProfileFile, m.Backup, err)
 	}
 	m.Archived, m.ArchiveErr = s.archiveLegacy(now)
 	return m, nil
 }
 
-// backupLegacy copies the old file's bytes to ip_history.bak-<time>.txt under
-// the first free name of that shape, never over a file that exists, and
-// checks the copy by reading it back. A copy that cannot be written or does
-// not read back is removed and reported.
+// legacyBackupPrefix and legacyArchivePrefix are the name shapes of the
+// copies MigrateLegacy makes: ip_history.bak-<time>.txt for the backup taken
+// before the write, ip_history.<time>.txt for the old file once archived.
+const (
+	legacyBackupPrefix  = "ip_history.bak-"
+	legacyArchivePrefix = "ip_history."
+)
+
+// backupLegacy returns the path of a verified copy of the old file's bytes.
+// A copy is made only when no earlier backup holds exactly those bytes: a
+// retry after a failed write, or any later attempt on an unchanged file,
+// reuses the backup already there instead of piling up copies or running
+// out of names. A new copy takes the first free name of its shape, never
+// over a file that exists, and is checked by reading it back; a copy that
+// cannot be written or does not read back is removed and reported.
 func (s *Store) backupLegacy(raw []byte, now time.Time) (string, error) {
-	path, err := s.freePath("ip_history.bak-%s", "txt", now)
+	if path, ok := s.matchingBackup(raw); ok {
+		return path, nil
+	}
+	path, err := s.freePath(legacyBackupPrefix+"%s", "txt", now)
 	if err != nil {
 		return "", err
 	}
@@ -517,14 +601,35 @@ func (s *Store) backupLegacy(raw []byte, now time.Time) (string, error) {
 	return path, nil
 }
 
+// matchingBackup returns the first backup in the directory whose bytes are
+// exactly raw, read back to be sure.
+func (s *Store) matchingBackup(raw []byte) (string, bool) {
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, legacyBackupPrefix) || !strings.HasSuffix(name, ".txt") {
+			continue
+		}
+		path := filepath.Join(s.Dir, name)
+		if back, err := os.ReadFile(path); err == nil && bytes.Equal(back, raw) {
+			return path, true
+		}
+	}
+	return "", false
+}
+
 // archiveLegacy moves the old file to ip_history.<time>.txt under the first
-// free name of that shape, so no earlier archive or backup is overwritten.
+// free name of that shape, by a move that fails rather than replace a file,
+// so no earlier archive or backup is ever overwritten.
 func (s *Store) archiveLegacy(now time.Time) (string, error) {
-	path, err := s.freePath("ip_history.%s", "txt", now)
+	path, err := s.freePath(legacyArchivePrefix+"%s", "txt", now)
 	if err != nil {
 		return "", err
 	}
-	if err := os.Rename(s.legacyPath(), path); err != nil {
+	if err := renameNoReplace(s.legacyPath(), path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -538,9 +643,9 @@ const freeNameTries = 9
 // freePath returns a path in the store's directory shaped fmt with the time
 // stamped into it — "<stem>-2.<ext>" when that exists, then -3, and so on up
 // to freeNameTries — that no file or directory has. The backup then takes
-// its name with O_EXCL, so a file appearing in between makes the open fail
-// instead of being overwritten; the archive renames onto a name checked
-// free in the same call, and nothing else writes names of that shape.
+// its name with O_EXCL and the archive by a move that refuses to replace, so
+// a file appearing in between makes the step fail instead of being written
+// over.
 func (s *Store) freePath(shape, ext string, now time.Time) (string, error) {
 	base := fmt.Sprintf(shape, now.Format("20060102-150405"))
 	for n := 1; n <= freeNameTries; n++ {
@@ -557,18 +662,28 @@ func (s *Store) freePath(shape, ext string, now time.Time) (string, error) {
 }
 
 // parseLegacy turns the text of ip_history.txt into profiles, one per line
-// that holds an address: the fields are trimmed, 未填写 is empty, a name
-// that is taken gets " (2)" and so on, and a gateway that is not an address
-// is left out — the file cannot keep one, and Save would refuse the whole
-// import for it.
-func parseLegacy(text string) []model.Profile {
-	var out []model.Profile
-	used := map[string]bool{}
-	for _, line := range strings.Split(text, "\n") {
+// that holds an address, and reports every line that did not become a
+// complete one: skipped when nothing could be made of it (no address, or a
+// field count that is neither the 7-field nor the 8-field layout), incomplete
+// when a profile was made but a part is wrong — an address, mask, gateway or
+// DNS server that is not one, a mask not filled in, fields beyond the layout.
+// The fields are trimmed and 未填写 is empty, as the batch script wrote them;
+// a name that is taken gets " (2)" and so on. A gateway that is not an
+// address is left out of the profile (the file cannot keep one), everything
+// else wrong is kept as text for the user to fix. Reasons name the field,
+// never the line.
+func parseLegacy(text string) ([]model.Profile, LegacyReport) {
+	var (
+		out    []model.Profile
+		report LegacyReport
+		used   = map[string]bool{}
+	)
+	for no, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if line == "" {
 			continue
 		}
+		report.Lines++
 		f := strings.Split(line, ",")
 		for i := range f {
 			v := strings.TrimSpace(f[i])
@@ -577,18 +692,38 @@ func parseLegacy(text string) []model.Profile {
 			}
 			f[i] = v
 		}
+		// Empty fields beyond the 8-field layout are a trailing comma, not part
+		// of the record; within it an empty field is a value left blank — the
+		// 8-field layout ends in 备用DNS, often 未填写.
+		for len(f) > 8 && f[len(f)-1] == "" {
+			f = f[:len(f)-1]
+		}
 		var site, sys, adapter, ip, mask, gw, dns1, dns2 string
-		switch len(f) {
-		case 7: // 7-field: 地点,网卡,IP,掩码,网关,首选DNS,备用DNS
+		switch {
+		case len(f) == 7: // 7-field: 地点,网卡,IP,掩码,网关,首选DNS,备用DNS
 			site, adapter, ip, mask, gw, dns1, dns2 = f[0], f[1], f[2], f[3], f[4], f[5], f[6]
-		default:
-			if len(f) < 8 {
-				continue
-			}
+		case len(f) >= 8: // 8-field: 地点,系统名,网卡,IP,掩码,网关,首选DNS,备用DNS
 			site, sys, adapter, ip, mask, gw, dns1, dns2 = f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]
+		default:
+			report.Skipped = append(report.Skipped, LegacyIssue{Line: no + 1, Reason: fmt.Sprintf("字段数 %d 不是 7 或 8", len(f))})
+			continue
 		}
 		if ip == "" {
+			report.Skipped = append(report.Skipped, LegacyIssue{Line: no + 1, Reason: "IP 为空"})
 			continue
+		}
+		var wrong []string
+		if len(f) > 8 {
+			wrong = append(wrong, fmt.Sprintf("多出 %d 个字段，已忽略", len(f)-8))
+		}
+		if model.ValidateIPv4(ip) != nil {
+			wrong = append(wrong, "IP 不是地址")
+		}
+		switch {
+		case mask == "":
+			wrong = append(wrong, "子网掩码未填写")
+		case model.ValidateMask(mask) != nil:
+			wrong = append(wrong, "子网掩码不是合法掩码")
 		}
 		name := site
 		if sys != "" {
@@ -612,18 +747,32 @@ func parseLegacy(text string) []model.Profile {
 			Computer: sys,
 			Usage:    1,
 		}
-		if gw != "" && model.ValidateIPv4(gw) == nil {
-			p.Gateways = []model.Gateway{{Addr: gw}}
+		if gw != "" {
+			if model.ValidateIPv4(gw) != nil {
+				wrong = append(wrong, "网关不是地址，未导入该网关")
+			} else {
+				p.Gateways = []model.Gateway{{Addr: gw}}
+			}
 		}
-		if dns1 != "" {
-			p.DNS = append(p.DNS, dns1)
+		for i, d := range []string{dns1, dns2} {
+			if d == "" {
+				continue
+			}
+			p.DNS = append(p.DNS, d)
+			if model.ValidateIPv4(d) != nil {
+				label := "首选 DNS 不是地址"
+				if i == 1 {
+					label = "备用 DNS 不是地址"
+				}
+				wrong = append(wrong, label)
+			}
 		}
-		if dns2 != "" {
-			p.DNS = append(p.DNS, dns2)
+		if len(wrong) > 0 {
+			report.Partial = append(report.Partial, LegacyIssue{Line: no + 1, Reason: strings.Join(wrong, "，")})
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, report
 }
 
 // LogFormat renders one applied configuration the way the batch script writes
