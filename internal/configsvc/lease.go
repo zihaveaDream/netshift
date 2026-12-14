@@ -70,6 +70,7 @@ type LeaseResult struct {
 	ReadErr     error            // the latest read's error
 	Samples     int
 	Elapsed     time.Duration
+	Replaced    bool // a read listed an adapter with the target's name but not its identity: never a verdict
 	Superseded  bool // set by the caller: a newer operation owns the status bar and the log
 }
 
@@ -102,6 +103,9 @@ func (r LeaseResult) Summary() string {
 		}
 		return "已取消"
 	case LeaseUnknown:
+		if r.Replaced {
+			return "回读未知：网卡 [" + r.AdapterName + "] 身份已变化（名称相同但 GUID 不同），未采用其结果"
+		}
 		return "回读未知：" + r.unknownWhy()
 	case LeaseNotSwitched:
 		return "未切换为自动获取：网卡仍报告为静态配置" + r.currentIP()

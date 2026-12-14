@@ -1375,12 +1375,13 @@ func (a *App) applyProfile(p model.Profile) {
 		Computer:     p.Computer,
 		CountProfile: p.Name,
 	}
-	job := applyJob{plan: configsvc.NewPlan(in, ad), history: dhcpHistoryReason(req, "应用方案")}
-	// The form shows the profile once the plan is on its way, as before.
-	if !job.plan.NothingToDo {
-		a.Form.LoadFrom(p)
-		a.loadAdvancedFromProfile(p)
-	}
+	job := applyJob{plan: configsvc.NewPlan(in, ad), history: dhcpHistoryReason(req, "应用方案"),
+		// The form shows the profile only once the plan is confirmed and on
+		// its way: the user's draft stays as it is until then.
+		onConfirmed: func() {
+			a.Form.LoadFrom(p)
+			a.loadAdvancedFromProfile(p)
+		}}
 	a.submitPlan(job)
 }
 

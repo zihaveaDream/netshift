@@ -52,6 +52,17 @@ func (f *fakeSystem) install(t *testing.T, a *App, samples ...netcfg.Adapter) {
 	})
 }
 
+// installWrite scripts a read-back around a write the way the apply path
+// reads: the adapter's state before the write for the plan's live read and
+// for the execution's own pre-write read (which must agree with the plan's
+// sample, or the plan is drifted), then the after samples in order, the
+// last one repeating. write records every request it is given.
+func (f *fakeSystem) installWrite(t *testing.T, a *App, before netcfg.Adapter, after ...netcfg.Adapter) {
+	t.Helper()
+	samples := append([]netcfg.Adapter{before, before}, after...)
+	f.install(t, a, samples...)
+}
+
 // waitIdle waits for every async job of a to finish.
 func waitIdle(t *testing.T, a *App) {
 	t.Helper()
@@ -64,11 +75,16 @@ func waitIdle(t *testing.T, a *App) {
 	}
 }
 
-// staticEth is a static 以太网 holding ips/masks, gateways and dns.
+// staticEth is a static 以太网 holding ips/masks, gateways and dns, under
+// the test GUID every 以太网 sample of these tests carries (the plan's
+// identity check compares GUIDs).
 func staticEth(ips, masks, gateways, dns []string) netcfg.Adapter {
-	return netcfg.Adapter{Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: false, IfType: 6,
+	return netcfg.Adapter{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: false, IfType: 6,
 		IPv4: ips, Masks: masks, Gateways: gateways, DNS: dns}
 }
+
+// testGUID is the GUID of the 以太网 the UI tests script.
+const testGUID = "NIC-1"
 
 func targetReq() netcfg.Request {
 	return netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
@@ -393,7 +409,9 @@ func TestExecuteApplyReqReportsWhatTheReadbackSaw(t *testing.T) {
 	}
 
 	// The write itself fails: the outcome names the failing write and that
-	// nothing was logged.
+	// nothing was logged. The cache goes back to the pre-write state first,
+	// as the plan's sample must agree with the execution's live read.
+	useAdapters(app, []netcfg.Adapter{staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)})
 	f = &fakeSystem{err: errors.New("netsh 失败")}
 	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil), appliedEth())
 	app.executeApplyReq(req, profile)
@@ -418,7 +436,7 @@ func TestExecuteApplyReqStaticWithoutDNSIsOnlyPartiallyVerified(t *testing.T) {
 	// be compared with the empty target, and the source stays unverified.
 	dhcpDNS := staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1", "114.114.114.114"})
 	f := &fakeSystem{}
-	f.install(t, app, dhcpDNS)
+	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil), dhcpDNS)
 	app.executeApplyReq(req, profile)
 	waitIdle(t, app)
 	want := "⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）；未记录日志"
@@ -435,7 +453,7 @@ func TestExecuteApplyReqStaticWithoutDNSIsOnlyPartiallyVerified(t *testing.T) {
 // log failure named on its own.
 func TestExecuteApplyReqReportsLogFailureSeparately(t *testing.T) {
 	app := newTestApp(t)
-	useAdapters(app, []netcfg.Adapter{appliedEth()})
+	useAdapters(app, []netcfg.Adapter{staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)})
 	// A directory where the log file should be makes the append fail.
 	if err := os.MkdirAll(app.store.LogPath(), 0o755); err != nil {
 		t.Fatal(err)
@@ -485,10 +503,11 @@ func TestApplyProfileCountsUseOnlyWhenVerified(t *testing.T) {
 	}
 
 	// A fully readable profile: verified, counted and logged. The read-back
-	// scripts the state before the write first, then the applied one.
+	// scripts the state before the write (twice: the plan's live read and the
+	// execution's), then the applied one.
 	app.profiles[0].DNS = []string{"223.5.5.5", "114.114.114.114"}
 	f = &fakeSystem{}
-	f.install(t, app, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1"}), appliedEth())
+	f.installWrite(t, app, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1"}), appliedEth())
 	app.applyProfile(app.profiles[0])
 	waitIdle(t, app)
 	if got := app.statusText(); !strings.HasPrefix(got, "✓ 已应用方案 办公室，已验证：") {
@@ -625,7 +644,7 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 	app.Adv.GWs = []AddressRow{{Value: "192.168.1.1"}}
 	oldGw := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"114.114.114.114", "223.5.5.5"})
 	useAdapters(app, []netcfg.Adapter{oldGw})
-	f.install(t, app, oldGw, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"114.114.114.114", "223.5.5.5"}))
+	f.installWrite(t, app, oldGw, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"114.114.114.114", "223.5.5.5"}))
 	app.applyCurrentPage(app.currentAdapter())
 	waitIdle(t, app)
 	if got := app.statusText(); got != "✓ 已应用 1 个网关，已验证：网关 192.168.1.1" {
@@ -672,7 +691,7 @@ func TestRollbackSnapshotVerifiesTheRestore(t *testing.T) {
 	now := staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, nil, nil)
 	app.adapters = []netcfg.Adapter{now}
 	f := &fakeSystem{}
-	f.install(t, app, now, before)
+	f.installWrite(t, app, now, before)
 	app.rollbackSnapshot()
 	waitIdle(t, app)
 	if len(f.writes) != 1 || f.writes[0].IPv4[0] != "192.168.1.20" || f.writes[0].Gateways[0].Addr != "192.168.1.254" {
@@ -763,8 +782,7 @@ func TestStaticStatusLine(t *testing.T) {
 			t.Errorf("%v.Success() = %v, want %v", s, s.Success(), want)
 		}
 	}
-	// The DHCP lease path still hands the status to syncAdapterDHCP; the
-	// file name in the line is the one the app writes.
+	// The file name in the line is the one the app writes.
 	if store.LogFile != "network_config.log" {
 		t.Errorf("LogFile = %q", store.LogFile)
 	}

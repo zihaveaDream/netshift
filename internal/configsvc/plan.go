@@ -115,22 +115,72 @@ type Intent struct {
 }
 
 // Plan is an intent frozen against the live adapter: what would change,
-// what would not, and what to watch for.
+// what would not, and what to watch for. Everything in it is a copy: the
+// caller may change its request, target or adapter afterwards without
+// moving what the plan writes or verifies.
 type Plan struct {
 	Intent
 	Identity    Identity
-	Live        netcfg.Adapter // the sample the diff was computed against
+	Live        netcfg.Adapter // the sample the diff was computed against (a copy)
 	Changes     Diff           // Compare(Target, Live)
 	NothingToDo bool           // every compared field matches and nothing unreadable is set: no write needed
 	Notes       []string
 }
 
 // NewPlan freezes in against live: the identity, the diff and the notes.
+// The intent and the sample are deep-copied first, so the plan stands on
+// its own.
 func NewPlan(in Intent, live netcfg.Adapter) Plan {
-	p := Plan{Intent: in, Identity: IdentityOf(in.Adapter), Live: live, Changes: Compare(in.Target, live)}
+	p := Plan{Intent: in.Frozen(), Identity: IdentityOf(in.Adapter), Live: cloneAdapter(live)}
+	p.Changes = Compare(p.Target, p.Live)
 	p.NothingToDo = !p.Changes.HasChanges() && !p.setsUnreadable()
 	p.Notes = p.notes()
 	return p
+}
+
+// Frozen returns a deep copy of the intent: every slice and pointer is
+// the plan's own.
+func (in Intent) Frozen() Intent {
+	c := in
+	c.Adapter = cloneAdapter(in.Adapter)
+	c.Target = in.Target.Frozen()
+	c.Request = cloneRequest(in.Request)
+	if in.Metric != nil {
+		m := *in.Metric
+		c.Metric = &m
+	}
+	c.Profile = in.Profile.Clone()
+	return c
+}
+
+// Frozen returns a deep copy of the target.
+func (t Target) Frozen() Target {
+	c := t
+	c.IPv4 = append([]string(nil), t.IPv4...)
+	c.Masks = append([]string(nil), t.Masks...)
+	c.Gateways = append([]model.Gateway(nil), t.Gateways...)
+	c.DNS = append([]string(nil), t.DNS...)
+	return c
+}
+
+// cloneAdapter copies ad's slices.
+func cloneAdapter(ad netcfg.Adapter) netcfg.Adapter {
+	c := ad
+	c.IPv4 = append([]string(nil), ad.IPv4...)
+	c.Masks = append([]string(nil), ad.Masks...)
+	c.Gateways = append([]string(nil), ad.Gateways...)
+	c.DNS = append([]string(nil), ad.DNS...)
+	return c
+}
+
+// cloneRequest copies r's slices.
+func cloneRequest(r netcfg.Request) netcfg.Request {
+	c := r
+	c.IPv4 = append([]string(nil), r.IPv4...)
+	c.Masks = append([]string(nil), r.Masks...)
+	c.Gateways = append([]model.Gateway(nil), r.Gateways...)
+	c.DNS = append([]string(nil), r.DNS...)
+	return c
 }
 
 // setsUnreadable reports whether the write sets something the adapter list
@@ -268,13 +318,43 @@ func kindScope(k WriteKind) Scope {
 }
 
 // Validate reports a plan whose parts do not agree: the verification scope
-// names a field the write kind does not set, or the adapters differ.
+// names a field the write kind does not set, the adapters differ, or the
+// modes and the request say different things (a manual address scope with
+// no address, an automatic target carrying addresses, a DNS list under an
+// automatic DNS mode).
 func (p Plan) Validate() error {
 	if extra := p.Target.Scope &^ kindScope(p.Write); extra != 0 {
 		return fmt.Errorf("验证范围（%d）超出了写入（%s）所改的字段：%d", p.Target.Scope, p.Write, extra)
 	}
 	if p.Request.Adapter == "" || (p.Target.Adapter != "" && p.Target.Adapter != p.Request.Adapter) {
 		return fmt.Errorf("计划缺少网卡或网卡不一致：%q / %q", p.Request.Adapter, p.Target.Adapter)
+	}
+	if p.Identity.Name != "" && p.Identity.Name != p.Request.Adapter {
+		return fmt.Errorf("计划针对网卡 %q，写入却指向 %q", p.Identity.Name, p.Request.Adapter)
+	}
+	if (p.Target.AddressMode == ModeAuto) != p.Target.DHCP || (p.Target.DNSMode == ModeAuto) != p.Target.DNSAuto {
+		return fmt.Errorf("目标的模式与其标志不一致：地址 %v/%v，DNS %v/%v", p.Target.AddressMode, p.Target.DHCP, p.Target.DNSMode, p.Target.DNSAuto)
+	}
+	if p.Target.Scope&ScopeAddresses != 0 && p.Target.AddressMode == ModeManual && len(p.Target.IPv4) != len(p.Target.Masks) {
+		return fmt.Errorf("目标有 %d 个地址但 %d 个掩码", len(p.Target.IPv4), len(p.Target.Masks))
+	}
+	if p.Target.AddressMode == ModeAuto && len(p.Target.IPv4) > 0 {
+		return fmt.Errorf("自动获取的目标不应携带地址")
+	}
+	if p.Target.DNSMode == ModeAuto && len(p.Target.DNS) > 0 {
+		return fmt.Errorf("DNS 自动获取的目标不应携带 DNS 列表")
+	}
+	if p.Write == WriteFull {
+		if p.Target.DHCP != p.Request.DHCP {
+			return fmt.Errorf("目标模式（DHCP=%v）与请求（DHCP=%v）不一致", p.Target.DHCP, p.Request.DHCP)
+		}
+		if !p.Target.DHCP && (strings.Join(p.Target.IPv4, ",") != strings.Join(cleanAll(p.Request.IPv4), ",") ||
+			strings.Join(p.Target.DNS, ",") != strings.Join(cleanAll(p.Request.DNS), ",")) {
+			return fmt.Errorf("目标的地址或 DNS 与请求不一致")
+		}
+	}
+	if p.Metric != nil && (*p.Metric < 1 || *p.Metric > 9999) {
+		return fmt.Errorf("接口跃点数 %d 超出 1..9999", *p.Metric)
 	}
 	return nil
 }
@@ -317,8 +397,11 @@ type Step struct {
 type Outcome struct {
 	NothingToDo bool
 	Blocked     bool
+	Drifted     bool // the in-scope fields changed between the preview sample and the live read: re-preview
 	Written     bool
-	Scope       []string // the fields the plan could change, for the report
+	Changed     bool           // at least one command ran or a step completed: the system may differ from before
+	PreWrite    netcfg.Adapter // the live adapter right before the write, for the caller's rollback snapshot
+	Scope       []string       // the fields the plan could change, for the report
 	Steps       []Step
 	Result      Result
 	Lease       LeaseResult
@@ -327,12 +410,13 @@ type Outcome struct {
 }
 
 // Success reports whether the configuration counts as applied: a static
-// write verified in every asked-for field, or a switch to DHCP read back on
-// a fresh sample (the lease is reported beside it, see LeaseResult). A
-// write that failed or was cut short is not a success, whatever a zero
-// Result says.
+// write verified in every asked-for field on the adapter the plan was made
+// for, or a switch to DHCP read back on a fresh sample of it (the lease is
+// reported beside it, see LeaseResult). A write that failed, was cut short,
+// or whose read-back lost the adapter's identity is not a success, whatever
+// a zero Result says.
 func (o Outcome) Success() bool {
-	if !o.Written || o.Err != nil {
+	if !o.Written || o.Err != nil || o.Result.Replaced || o.Lease.Replaced {
 		return false
 	}
 	if o.Lease.Status != LeaseNone {
@@ -358,12 +442,17 @@ func (o Outcome) Summary() string {
 }
 
 // Execute runs plan against ex, serially: it reads the adapters and checks
-// the identity, skips what the live state already satisfies, saves the
-// snapshot through the hook when there is one, writes, and reads the result
-// back. ctx is checked before every step and during the read-backs; the
-// netsh commands themselves run under netcfg's own timeout, as before.
+// the identity, skips what the live state already satisfies, refuses when
+// the in-scope fields changed since the plan's sample (the user must see
+// the new state first), saves the snapshot through the hook when there is
+// one, writes, and reads the result back. Every read-back sample must still
+// show the adapter the plan was made for, by GUID: a replacement under the
+// same name is never taken for it. ctx is checked before every step and
+// after every read; the netsh commands themselves run under netcfg's own
+// timeout, as before.
 func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) Outcome {
 	var o Outcome
+	plan.Intent = plan.Intent.Frozen()
 	if err := plan.Validate(); err != nil {
 		o.Blocked, o.Err = true, fmt.Errorf("计划无效，未执行任何写入：%w", err)
 		return o
@@ -377,8 +466,16 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 		o.Blocked, o.Err = true, fmt.Errorf("读取网卡信息失败，未执行任何写入：%w", err)
 		return o
 	}
+	if err := ctx.Err(); err != nil {
+		o.aborted(err)
+		return o
+	}
 	live, found := plan.Identity.Find(list)
 	if !found {
+		if other, sameName := byName(list, plan.Identity.Name); sameName {
+			o.Blocked, o.Err = true, fmt.Errorf("网卡 [%s] 身份已变化（%s），未执行任何写入", plan.Identity.Name, identityWhy(plan.Identity, other))
+			return o
+		}
 		o.Blocked, o.Err = true, fmt.Errorf("网卡 [%s] 未出现在列表中，未执行任何写入", plan.Identity.Name)
 		return o
 	}
@@ -390,8 +487,12 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	o.Scope = fresh.ScopeFields()
 	if fresh.NothingToDo {
 		o.NothingToDo = true
-		o.Result = Result{Status: StatusVerified, AdapterName: live.Name, Adapter: live, List: list,
+		o.Result = Result{Status: StatusVerified, AdapterName: live.Name, Adapter: cloneAdapter(live), List: list,
 			Seen: true, Found: true, LatestOK: true, Sampled: true, Samples: 1, Diff: fresh.Changes}
+		return o
+	}
+	if drift := plan.Drift(live); drift != "" {
+		o.Blocked, o.Drifted, o.Err = true, true, fmt.Errorf("网卡 [%s] 的配置在预览后已变化（%s），未执行任何写入，请重新预览", plan.Identity.Name, drift)
 		return o
 	}
 	if ex.SaveSnapshot != nil {
@@ -406,6 +507,7 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 		}
 		o.SnapshotID = id
 	}
+	o.PreWrite = cloneAdapter(live)
 	if plan.Metric != nil {
 		if err := ctx.Err(); err != nil {
 			o.aborted(err)
@@ -419,14 +521,14 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 			return o
 		}
 		o.Steps = append(o.Steps, st)
-		o.Written = true
+		o.Written, o.Changed = true, true
 	}
 	if err := ctx.Err(); err != nil {
 		o.aborted(err)
 		return o
 	}
 	st := Step{Name: plan.Write.String()}
-	req := plan.Request
+	req := cloneRequest(plan.Request)
 	req.Adapter = live.Name
 	var ran []string
 	switch plan.Write {
@@ -442,6 +544,9 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	st.Commands = ran
 	o.Steps = append(o.Steps, st)
 	o.Written = true
+	if st.Err == nil || len(ran) > 0 {
+		o.Changed = true
+	}
 	if st.Err != nil {
 		o.Err = fmt.Errorf("%s 失败：%w", plan.Write, st.Err)
 		return o
@@ -450,13 +555,18 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 		o.aborted(err)
 		return o
 	}
+	// The read-back only ever sees the adapter the plan was made for: the
+	// reads are filtered by identity, and the full samples still reach
+	// the callbacks. A same-name replacement marks the outcome.
+	rb := &identityRead{identity: plan.Identity, source: ex.Read, onUpdate: opts.OnUpdate}
 	if plan.Target.DHCP {
 		lctx, cancel := context.WithTimeout(ctx, opts.LeaseTimeout)
 		defer cancel()
-		o.Lease = WaitLease(lctx, live.Name, plan.PrevStatic, ex.Read, LeaseOptions{
+		o.Lease = WaitLease(lctx, live.Name, plan.PrevStatic, rb.read, LeaseOptions{
 			Interval: opts.LeaseInterval, FirstDelay: opts.LeaseFirstDelay, SameAfter: opts.LeaseSameAfter,
-			Now: opts.Now, OnUpdate: opts.OnUpdate,
+			Now: opts.Now, OnUpdate: rb.update,
 		})
+		o.Lease.Replaced = rb.replaced
 		if o.Lease.Status == LeaseCanceled {
 			o.Err = context.Canceled
 		}
@@ -464,12 +574,99 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	}
 	sctx, cancel := context.WithTimeout(ctx, opts.StaticTimeout)
 	defer cancel()
-	o.Result = Wait(sctx, plan.Target, ex.Read, Options{Interval: opts.Interval, Now: opts.Now, OnUpdate: opts.OnUpdate})
+	o.Result = Wait(sctx, plan.Target, rb.read, Options{Interval: opts.Interval, Now: opts.Now, OnUpdate: rb.update})
+	o.Result.Replaced = rb.replaced
 	if o.Result.Status == StatusCanceled {
 		o.Err = context.Canceled
 	}
 	return o
 }
+
+// identityRead filters the read-back to the adapter with the plan's
+// identity, so the wait never judges a replacement under the same name,
+// while the callbacks still get the full sample.
+type identityRead struct {
+	identity Identity
+	source   func() ([]netcfg.Adapter, error)
+	onUpdate func([]netcfg.Adapter)
+	full     []netcfg.Adapter
+	replaced bool
+	haveFull bool
+}
+
+func (r *identityRead) read() ([]netcfg.Adapter, error) {
+	list, err := r.source()
+	if err != nil {
+		return nil, err
+	}
+	r.full, r.haveFull = list, true
+	if ad, ok := r.identity.Find(list); ok {
+		return []netcfg.Adapter{ad}, nil
+	}
+	if _, sameName := byName(list, r.identity.Name); sameName {
+		r.replaced = true
+	}
+	return nil, nil
+}
+
+func (r *identityRead) update([]netcfg.Adapter) {
+	if r.onUpdate != nil && r.haveFull {
+		r.onUpdate(r.full)
+	}
+}
+
+// byName returns the adapter called name in list.
+func byName(list []netcfg.Adapter, name string) (netcfg.Adapter, bool) {
+	for _, ad := range list {
+		if ad.Name == name {
+			return ad, true
+		}
+	}
+	return netcfg.Adapter{}, false
+}
+
+// identityWhy names why other, which carries the identity's name, is not
+// the adapter the identity describes.
+func identityWhy(id Identity, other netcfg.Adapter) string {
+	otherGUID := strings.ToLower(strings.TrimSpace(other.GUID))
+	switch {
+	case id.GUID != "" && otherGUID == "":
+		return "名称相同但 GUID 已丢失"
+	case id.GUID != "" && otherGUID != id.GUID:
+		return "名称相同但 GUID 不同"
+	case id.IfIndex > 0 && other.Index > 0 && id.IfIndex != other.Index:
+		return fmt.Sprintf("名称与索引不同（%d → %d）", id.IfIndex, other.Index)
+	default:
+		return "名称相同但身份不同"
+	}
+}
+
+// Drift reports how live differs from the plan's own sample in the fields
+// the plan changes, or "": a change there means the user confirmed a
+// preview of a state that no longer exists. Fields outside the scope are
+// not looked at, and neither is the DNS server list when the write makes
+// DNS automatic (its source is unreadable, and a lease's servers are not
+// a change the user made).
+func (p Plan) Drift(live netcfg.Adapter) string {
+	base := p.Target.Frozen()
+	base.DHCP = p.Live.DHCP
+	base.AddressMode = ModeManual
+	if p.Live.DHCP {
+		base.AddressMode = ModeAuto
+	}
+	base.IPv4, base.Masks = cloneStrings(p.Live.IPv4), cloneStrings(p.Live.Masks)
+	base.Gateways = nil
+	for _, g := range p.Live.Gateways {
+		base.Gateways = append(base.Gateways, model.Gateway{Addr: g})
+	}
+	base.DNS, base.DNSAuto, base.DNSMode = cloneStrings(p.Live.DNS), false, ModeManual
+	if p.Target.DNSAuto {
+		base.Scope &^= ScopeDNS
+	}
+	return Compare(base, live).Differences()
+}
+
+func cloneStrings(vs []string) []string { return append([]string(nil), vs...) }
 
 // aborted records that ctx ended before the step that follows: what ran
 // so far stays listed, nothing further is claimed, and the outcome counts

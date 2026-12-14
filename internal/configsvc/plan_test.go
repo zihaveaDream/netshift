@@ -237,7 +237,7 @@ func TestPlanValidate(t *testing.T) {
 	kept := intentOf(WriteFull, req, live)
 	kept.Target = FullTarget(req)
 	kept.Target.Scope &^= ScopeDNS
-	kept.Target.DNSMode = ModeKeep
+	kept.Target.DNSMode, kept.Target.DNSAuto = ModeKeep, false
 	if p := NewPlan(kept, live); p.Validate() != nil {
 		t.Errorf("a plan keeping the DNS must validate: %v", p.Validate())
 	} else if k := p.KeptFields(); strings.Join(k, ",") != "跃点数,DNS" {
@@ -294,11 +294,11 @@ func TestExecuteBlocksBeforeWriting(t *testing.T) {
 	if !o.Blocked || o.Written || !strings.Contains(o.Err.Error(), "未出现在列表中") {
 		t.Errorf("missing = %+v", o)
 	}
-	// Another adapter now carries the name: the GUID decides, so the plan's
-	// adapter is simply not there.
+	// Another adapter now carries the name: the GUID decides, and the
+	// refusal says so.
 	f = &fakeExecutor{samples: func(int) ([]netcfg.Adapter, error) { return []netcfg.Adapter{{Name: "以太网", GUID: "other"}}, nil }}
 	o = Execute(context.Background(), plan, f.exec(), fastOpts())
-	if !o.Blocked || !strings.Contains(o.Err.Error(), "未出现在列表中") {
+	if !o.Blocked || !strings.Contains(o.Err.Error(), "身份已变化（名称相同但 GUID 不同）") {
 		t.Errorf("same name, other GUID = %+v", o)
 	}
 	// The same adapter, renamed: found by GUID, refused by name.
@@ -391,10 +391,16 @@ func TestExecuteWritesAndReadsBack(t *testing.T) {
 		t.Errorf("request = %+v", f.requests[0])
 	}
 
-	// Never confirmed: partial, not a success.
+	// Never confirmed: partial, not a success. The live read shows the
+	// pre-write state first (the plan's own sample), then the partial one.
 	partial := staticSample("192.168.1.10", "255.255.255.0", []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"})
 	partial.GUID = "abc"
-	f = &fakeExecutor{samples: func(int) ([]netcfg.Adapter, error) { return []netcfg.Adapter{partial}, nil }}
+	f = &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
+		if n == 1 {
+			return []netcfg.Adapter{live}, nil
+		}
+		return []netcfg.Adapter{partial}, nil
+	}}
 	o = Execute(context.Background(), plan, f.exec(), fastOpts())
 	if o.Written != true || o.Success() || o.Result.Status != StatusPartial || !strings.HasPrefix(o.Summary(), "部分生效") {
 		t.Errorf("partial = %+v", o)
@@ -549,7 +555,9 @@ func TestExecuteWaitsForTheLease(t *testing.T) {
 		if n == 1 {
 			return []netcfg.Adapter{old}, nil
 		}
-		return []netcfg.Adapter{leaseSample("以太网", true, true)}, nil
+		noLease := leaseSample("以太网", true, true)
+		noLease.GUID = "abc"
+		return []netcfg.Adapter{noLease}, nil
 	}}
 	lease.GUID = "abc"
 	o = Execute(context.Background(), plan, f.exec(), fastOpts())

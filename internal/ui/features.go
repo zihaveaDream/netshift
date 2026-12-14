@@ -573,6 +573,15 @@ func (a *App) captureSnapshot(adapterName string) {
 	if !found {
 		return
 	}
+	a.snapshotAdapter(ad)
+}
+
+// snapshotAdapter records ad as the configuration to roll back to, from
+// the live sample taken right before a write (not the UI's cache).
+func (a *App) snapshotAdapter(ad netcfg.Adapter) {
+	if ad.Name == "" {
+		return
+	}
 	req := netcfg.Request{
 		Adapter: ad.Name,
 		DHCP:    ad.DHCP,
@@ -594,7 +603,7 @@ func (a *App) captureSnapshot(adapterName string) {
 	if a.snapshots == nil {
 		a.snapshots = map[string]AdapterSnapshot{}
 	}
-	a.snapshots[adapterName] = AdapterSnapshot{
+	a.snapshots[ad.Name] = AdapterSnapshot{
 		At:      time.Now(),
 		Request: req,
 		Summary: summary,

@@ -657,6 +657,7 @@ type Result struct {
 	Failed      int // reads that failed
 	Elapsed     time.Duration
 	Diff        Diff
+	Replaced    bool // a read listed an adapter with the target's name but not its identity: never a verdict
 	Superseded  bool // set by the caller: a newer operation owns the status bar and the log
 }
 
@@ -684,6 +685,9 @@ func (r Result) Summary() string {
 		}
 		return "已取消"
 	case StatusUnknown:
+		if r.Replaced {
+			return "回读未知：网卡 [" + r.AdapterName + "] 身份已变化（名称相同但 GUID 不同），未采用其结果"
+		}
 		switch {
 		case r.Samples == 0:
 			return "回读未知：等待已结束，未读取网卡列表"

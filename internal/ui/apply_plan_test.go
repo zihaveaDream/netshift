@@ -60,12 +60,18 @@ func (b *blockingWrite) unblock() { b.once.Do(func() { close(b.release) }) }
 // adapter is still being written must not start a second write.
 func TestTrayApplyWhileWritingIsRefused(t *testing.T) {
 	app := newTestApp(t)
-	useAdapters(app, []netcfg.Adapter{staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)})
+	old := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)
+	useAdapters(app, []netcfg.Adapter{old})
 	app.profiles = []model.Profile{{Name: "办公室", Adapter: "以太网", IPv4: []string{"192.168.1.10"},
 		Masks: []string{"255.255.255.0"}, DNS: []string{"223.5.5.5"}}}
 	oldLimit, oldEvery := staticPollLimit, staticPollEvery
 	staticPollLimit, staticPollEvery = 150*time.Millisecond, 5*time.Millisecond
 	t.Cleanup(func() { staticPollLimit, staticPollEvery = oldLimit, oldEvery })
+	// The read-back is scripted (the plan reads live before writing); the
+	// write blocks until released.
+	oldList := readbackList
+	readbackList = func() ([]netcfg.Adapter, error) { return []netcfg.Adapter{old}, nil }
+	t.Cleanup(func() { readbackList = oldList })
 	bw := &blockingWrite{}
 	bw.install(t)
 
@@ -143,6 +149,9 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 		app := newTestApp(t)
 		useAdapters(app, []netcfg.Adapter{old})
 		app.host = hostsys.Info{Name: "PC", Workgroup: "WG"}
+		// The live read every submit does sees the same old state.
+		f := &fakeSystem{}
+		f.install(t, app, old)
 		return app
 	}
 	var got []applyJob
@@ -157,6 +166,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	app.Form = Form{Mode: 1, IP: "192.168.1.10", Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS1: "223.5.5.5", DNS2: "114.114.114.114", Computer: "PC"}
 	app.Pre.Location = "北京"
 	app.applyNow()
+	waitIdle(t, app)
 	if len(got) != 1 {
 		t.Fatalf("applyNow submitted %d plans", len(got))
 	}
@@ -176,6 +186,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	got = nil
 	app.Form.DNS1, app.Form.DNS2 = "", ""
 	app.applyNow()
+	waitIdle(t, app)
 	if len(got) != 1 || got[0].plan.NothingToDo || !got[0].plan.Target.DNSAuto || !strings.Contains(strings.Join(got[0].plan.Notes, "|"), "DNS 设为自动获取") {
 		t.Errorf("form plan without DNS = %+v", got)
 	}
@@ -185,6 +196,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	got = nil
 	app.applyProfile(model.Profile{Name: "办公室", Location: "上海", Adapter: "以太网", IPv4: []string{"192.168.1.10"},
 		Masks: []string{"255.255.255.0"}, DNS: []string{"223.5.5.5"}, Computer: "OFFICE-PC"})
+	waitIdle(t, app)
 	if len(got) != 1 {
 		t.Fatalf("applyProfile submitted %d plans", len(got))
 	}
@@ -195,19 +207,29 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	}
 	got = nil
 	app.applyProfile(model.Profile{Name: "自动", Adapter: "以太网", DHCP: true})
+	waitIdle(t, app)
 	p = got[0].plan
 	if !p.Target.DHCP || p.PrevStatic != "192.168.1.20" || got[0].history != "应用方案" || !strings.Contains(strings.Join(p.Notes, "|"), "切换为自动获取会释放当前静态地址 192.168.1.20") {
 		t.Errorf("dhcp profile plan = %+v job=%+v", p, got[0])
 	}
-	// The form shows the profile that is on its way (as before).
+	// The form keeps the user's draft until the plan is confirmed: the
+	// profile is loaded by onConfirmed, which the seam here stands in for.
+	app.Form = Form{Mode: 1, IP: "10.9.9.9"}
+	app.applyProfile(model.Profile{Name: "自动", Adapter: "以太网", DHCP: true})
+	waitIdle(t, app)
+	if app.Form.Mode != 1 || app.Form.IP != "10.9.9.9" || got[0].onConfirmed == nil {
+		t.Errorf("the draft changed before confirmation: %+v", app.Form)
+	}
+	got[0].onConfirmed()
 	if app.Form.Mode != 0 || app.Form.IP != "" {
-		t.Errorf("form after a DHCP profile = %+v", app.Form)
+		t.Errorf("onConfirmed did not load the profile: %+v", app.Form)
 	}
 
 	// The DHCP restore from the main window or the tray.
 	got = nil
 	app.Form.Mode = 1
 	app.applyDHCP()
+	waitIdle(t, app)
 	p = got[0].plan
 	if p.Source != "恢复自动获取" || p.Write != configsvc.WriteFull || !p.Target.DHCP || p.PrevStatic != "192.168.1.20" ||
 		got[0].history != "恢复DHCP" || p.CountProfile != "" || app.Form.Mode != 0 {
@@ -221,6 +243,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	app.loadAdvancedFromForm()
 	app.Adv.MetricAuto, app.Adv.MetricCustom = false, "10"
 	app.advancedApply(false)
+	waitIdle(t, app)
 	p = got[0].plan
 	if p.Source != "高级选项" || p.Metric == nil || *p.Metric != 10 || p.NothingToDo || p.ScopeFields()[0] != "跃点数" {
 		t.Errorf("advanced plan = %+v", p)
@@ -229,6 +252,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	got = nil
 	app.Adv.MetricAuto = true
 	app.advancedApply(false)
+	waitIdle(t, app)
 	if len(got) != 1 || got[0].plan.Source != "表单" || got[0].plan.Metric != nil {
 		t.Errorf("advanced auto-metric plan = %+v", got)
 	}
@@ -244,6 +268,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 		app.Adv.GWs = []AddressRow{{Value: "192.168.1.1"}}
 		app.Adv.DNS = []AddressRow{{Value: "223.5.5.5"}}
 		app.advancedApply(true)
+		waitIdle(t, app)
 		if len(got) != 1 {
 			t.Fatalf("page %d submitted %d plans", tc.tab, len(got))
 		}
@@ -258,14 +283,18 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 
 	// The rollback: the snapshot's request, the form reloaded, its own words.
 	// The snapshot is taken while the adapter still holds the old state;
-	// then the adapter moves on and the rollback brings it back.
+	// then the adapter moves on and the rollback brings it back. The live
+	// read sees the moved-on state.
 	got = nil
 	useAdapters(app, []netcfg.Adapter{old})
 	app.captureSnapshot("以太网")
 	now := appliedEth()
 	now.GUID = "NIC-1"
 	useAdapters(app, []netcfg.Adapter{now})
+	rb := &fakeSystem{}
+	rb.install(t, app, now)
 	app.rollbackSnapshot()
+	waitIdle(t, app)
 	if len(got) != 1 {
 		t.Fatalf("rollback submitted %d plans", len(got))
 	}
@@ -277,7 +306,9 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	// Back at the snapshot already: nothing is submitted.
 	got = nil
 	useAdapters(app, []netcfg.Adapter{old})
+	rb.install(t, app, old)
 	app.rollbackSnapshot()
+	waitIdle(t, app)
 	if len(got) != 0 || !strings.Contains(app.statusText(), "已是回退快照的配置") {
 		t.Errorf("rollback with nothing to do: plans=%d status=%q", len(got), app.statusText())
 	}
@@ -408,7 +439,7 @@ func TestApplyOutcomeLogsAndCountsPerEntry(t *testing.T) {
 	app.profiles = []model.Profile{{Name: "办公室", Location: "上海", Adapter: "以太网", IPv4: []string{"192.168.1.10"},
 		Masks: []string{"255.255.255.0"}, Gateways: []model.Gateway{{Addr: "192.168.1.1"}}, DNS: []string{"223.5.5.5", "114.114.114.114"}, Computer: "OFFICE-PC"}}
 	f := &fakeSystem{}
-	f.install(t, app, old, appliedEth())
+	f.installWrite(t, app, old, appliedEth())
 	app.applyProfile(app.profiles[0])
 	waitIdle(t, app)
 	logged, _ := os.ReadFile(app.store.LogPath())
@@ -428,7 +459,7 @@ func TestApplyOutcomeLogsAndCountsPerEntry(t *testing.T) {
 	app2.Pre.Name, app2.Pre.Location = "办公室", "上海"
 	app2.Form = Form{Mode: 1, IP: "192.168.1.10", Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS1: "223.5.5.5", DNS2: "114.114.114.114", Computer: "OFFICE-PC"}
 	f2 := &fakeSystem{}
-	f2.install(t, app2, old, appliedEth())
+	f2.installWrite(t, app2, old, appliedEth())
 	app2.applyNow()
 	waitIdle(t, app2)
 	logged2, _ := os.ReadFile(app2.store.LogPath())
@@ -446,7 +477,7 @@ func TestApplyOutcomeLogsAndCountsPerEntry(t *testing.T) {
 	app3.Adv.Tab = 1
 	app3.Adv.GWs = []AddressRow{{Value: "192.168.1.1"}}
 	f3 := &fakeSystem{}
-	f3.install(t, app3, old, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, nil))
+	f3.installWrite(t, app3, old, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, nil))
 	oldGw := writeGateway
 	writeGateway = func(string, []model.Gateway) ([]string, error) { return nil, nil }
 	t.Cleanup(func() { writeGateway = oldGw })
@@ -479,12 +510,12 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 		useAdapters(app, []netcfg.Adapter{old})
 		app.host = hostsys.Info{Name: "PC", Workgroup: "WG"}
 		f := &fakeSystem{}
-		f.install(t, app, samples...)
+		f.installWrite(t, app, old, samples...)
 		return app
 	}
 
 	// Lease in: success, logged, recorded.
-	app := newApp(t, old, switched, lease)
+	app := newApp(t, switched, lease)
 	app.applyDHCP()
 	waitIdle(t, app)
 	if got := app.statusText(); got != "✓ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），已获取 IP：192.168.1.33；network_config.log 已记录" {
@@ -558,7 +589,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	useAdapters(app, []netcfg.Adapter{old})
 	app.host = hostsys.Info{Name: "PC", Workgroup: "WG"}
 	f := &fakeSystem{}
-	f.install(t, app, old, switched, lease)
+	f.installWrite(t, app, old, switched, lease)
 	if err := os.MkdirAll(app.store.DHCPHistoryPath(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +608,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 
 // leaseEth is 以太网 in DHCP mode holding ip (with a mask), up.
 func leaseEth(ip string) netcfg.Adapter {
-	ad := netcfg.Adapter{Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: true, IfType: 6, Masks: []string{"255.255.255.0"}}
+	ad := netcfg.Adapter{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: true, IfType: 6, Masks: []string{"255.255.255.0"}}
 	if ip != "" {
 		ad.IPv4 = []string{ip}
 	}
@@ -606,7 +637,7 @@ func TestApplyOutcomeIsolatedFromStaleCallbacks(t *testing.T) {
 	previous := readbackList
 	readbackList = func() ([]netcfg.Adapter, error) {
 		calls++
-		if calls == 2 { // the read-back's first sample
+		if calls == 3 { // the read-back's first sample (after the plan's and the execution's live reads)
 			app.cancelAdapterSync()
 		}
 		return previous()
@@ -633,7 +664,7 @@ func TestApplyOutcomeIsolatedFromStaleCallbacks(t *testing.T) {
 	previous = readbackList
 	readbackList = func() ([]netcfg.Adapter, error) {
 		calls++
-		if calls == 2 {
+		if calls == 3 {
 			app.Apply.tasks.CancelAll()
 		}
 		return previous()
@@ -658,7 +689,7 @@ func TestApplyOutcomeIsolatedFromStaleCallbacks(t *testing.T) {
 	previous = readbackList
 	readbackList = func() ([]netcfg.Adapter, error) {
 		calls++
-		if calls == 2 {
+		if calls == 3 {
 			app.Apply.tasks.CancelAll()
 			app.cancelAdapterSync()
 		}

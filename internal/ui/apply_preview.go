@@ -30,10 +30,15 @@ func (a *App) applyDialogs(c *ui.Context) {
 	if p.Conflict != nil && p.Conflict.Occupied {
 		confirm = "仍然应用"
 	}
-	res := ui.AlertDialog(c, &p.Open, "确认应用配置", a.applyPreviewText(p), "取消", confirm)
-	if res == 1 {
+	// AlertDialog answers -1 in every frame the user did nothing (the
+	// dialog stays), AlertDismissed when Escape closed it, and the button's
+	// index in the frame it was clicked, which also closes it. Only an
+	// explicit answer decides; a click confirms exactly once, as the pending
+	// plan is gone before the next frame.
+	switch ui.AlertDialog(c, &p.Open, "确认应用配置", a.applyPreviewText(p), "取消", confirm) {
+	case 1:
 		a.confirmPendingPlan()
-	} else {
+	case 0, ui.AlertDismissed:
 		a.cancelPendingPlan()
 	}
 }
