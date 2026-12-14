@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -9,7 +10,8 @@ import (
 )
 
 // SetupTray creates the Windows notification-area tray icon with quick preset
-// switching, DHCP restore and window show/quit actions.
+// switching, DHCP restore and window show/quit actions. While the first load
+// runs the menu says so and offers nothing that writes.
 func (a *App) SetupTray() {
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "com.oayy.netshift.tray",
@@ -24,15 +26,49 @@ func (a *App) SetupTray() {
 		a.showMainWindow()
 	})
 	a.tray = tray
+	// The menu just built is the current content; it is rebuilt only when
+	// that changes.
+	a.trayFP = a.trayFingerprint()
 }
 
-// RefreshTrayMenu rebuilds the tray context menu whenever saved profiles or
-// the active adapter change.
+// RefreshTrayMenu rebuilds the tray context menu when its content — the
+// active adapter, the saved profiles, the loading state — changed since it
+// was last built; an unchanged menu is left alone, so a refresh that found
+// nothing new costs no rebuild.
 func (a *App) RefreshTrayMenu() {
+	fp := a.trayFingerprint()
+	if fp == a.trayFP {
+		return
+	}
+	a.trayFP = fp
+	menu := a.buildTrayMenu()
+	if a.setTrayMenu != nil {
+		a.setTrayMenu(menu)
+		return
+	}
 	if a.tray == nil {
 		return
 	}
-	a.tray.SetMenu(a.buildTrayMenu())
+	a.tray.SetMenu(menu)
+}
+
+// trayFingerprint is what the tray menu shows: the loading state, the
+// active adapter's identity, and the profiles it lists.
+func (a *App) trayFingerprint() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%v|", a.Loading)
+	if ad, ok := a.currentAdapterOK(); ok {
+		fmt.Fprintf(&b, "%s|%s|", ad.GUID, ad.Label())
+	} else {
+		b.WriteString("|")
+	}
+	for i, p := range a.profiles {
+		if i >= 8 {
+			break
+		}
+		fmt.Fprintf(&b, "%s|%s|%v;", p.Name, p.PrimaryIP(), p.DHCP)
+	}
+	return b.String()
 }
 
 func (a *App) showMainWindow() {
@@ -47,9 +83,13 @@ func (a *App) showMainWindow() {
 }
 
 func (a *App) buildTrayMenu() *mygo.Menu {
+	a.menuBuilds++
 	adLabel := "当前网卡：无"
 	if ad, ok := a.currentAdapterOK(); ok {
 		adLabel = "网卡：" + ad.Label()
+	}
+	if a.Loading {
+		adLabel = "网卡：正在加载…"
 	}
 	items := []*mygo.MenuItem{
 		{
@@ -63,7 +103,9 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 		mygo.Separator(),
 	}
 
-	if len(a.profiles) == 0 {
+	if a.Loading {
+		items = append(items, &mygo.MenuItem{Label: "（正在读取方案与网卡…）", Disabled: true})
+	} else if len(a.profiles) == 0 {
 		items = append(items, &mygo.MenuItem{
 			Label:    "（暂无预设方案）",
 			Disabled: true,
@@ -91,8 +133,9 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 	items = append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{
-			Label: "恢复自动获取 (DHCP)",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.applyDHCP() },
+			Label:    "恢复自动获取 (DHCP)",
+			Disabled: a.Loading,
+			Click:    func(_ *mygo.MenuItem, _ *mygo.Window) { a.applyDHCP() },
 		},
 		&mygo.MenuItem{
 			Label: "网络连通性诊断",
@@ -109,13 +152,15 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 			},
 		},
 		&mygo.MenuItem{
-			Label: "刷新网卡数据",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.refreshData() },
+			Label:    "刷新网卡数据",
+			Disabled: a.Loading,
+			Click:    func(_ *mygo.MenuItem, _ *mygo.Window) { a.refreshData() },
 		},
 		mygo.Separator(),
 		&mygo.MenuItem{
 			Label: "退出程序",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.Shutdown()
 				if a.tray != nil {
 					a.tray.Destroy()
 				}

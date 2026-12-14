@@ -5,7 +5,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -331,118 +330,81 @@ type App struct {
 	tray   *mygo.Tray
 	wins   map[string]*mygo.Window
 	loaded bool
+
+	// Loading is the startup state: true from NewShell until Start applied
+	// the last part. Writes are refused and the status bar spins while it
+	// lasts. The synchronous New never shows it.
+	Loading bool
+	// starting, startParts, adaptersIn and hostIn coordinate Start's parts;
+	// onLoaded runs once the last part is applied.
+	starting    bool
+	startParts  int
+	adaptersIn  bool
+	hostIn      bool
+	onLoaded    func()
+	adapterGUID string // the selected adapter's GUID: the selection survives a rename
+
+	// src stands in for the machine reads in tests; nil fields mean the real
+	// reads (see startup.go).
+	src dataSources
+
+	// refreshGen opens a generation per refresh so a slow sample never
+	// overwrites a newer one; lastAdapterFP is what the screen shows.
+	refreshGen      uint64
+	lastAdapterFP   string
+	watching        bool
+	watchStop       func() error
+	lastInvalidated []string // the windows the last post invalidated, for tests
+
+	// trayFP is the tray menu's content fingerprint: the menu is rebuilt only
+	// when it changes; menuBuilds counts the builds; setTrayMenu is where the
+	// menu goes (the tray's SetMenu, or a test's stand-in).
+	trayFP      string
+	menuBuilds  int
+	setTrayMenu func(*mygo.Menu)
 }
 
 // New prepares the app: it reads the adapters, the computer name and the saved
-// profiles, and imports the batch script's history once.
+// profiles, and imports the batch script's history once — synchronously, for
+// tests and callers that want the data at once. The window path builds the
+// app with NewShell and loads in the background with Start.
 func New(dir, version string) *App {
-	a := &App{
-		store:     store.New(dir),
-		version:   version,
-		elevated:  netcfg.IsElevated(),
-		wins:      map[string]*mygo.Window{},
-		snapshots: map[string]AdapterSnapshot{},
-		Adv:       Advanced{MetricAuto: true, MetricCustom: "10"},
-		Ping:      PingState{Workers: 32, WorkersText: "32", Timeout: 1000, TimeoutText: "1000"},
-		Sub:       SubnetState{Prefix: 24, PrefixText: "24"},
-		Conflict:  ConflictState{Enabled: true},
-		Diag:      DiagState{DNSArg: "www.baidu.com", InternetArg: "223.5.5.5", PortHost: "192.168.1.1", PortNum: "80"},
-	}
+	a := newApp(dir, version)
 	a.load()
 	return a
 }
 
+// load reads everything synchronously: profiles (and the legacy import), the
+// DHCP history, the adapters — the first list records the machine's leases
+// into the history, so the history comes first — the computer name, then
+// the form. The loaders and appliers are the ones Start uses in the
+// background (startup.go), so both paths load the same way.
 func (a *App) load() {
-	profiles, err := a.store.Load()
-	a.profiles = profiles
-	if err != nil {
-		a.profilesErr = err.Error()
-	}
-	if err == nil && a.store.ProfileFileMissing() && a.store.LegacyExists() {
-		a.importLegacy()
-	}
-	// The history comes before the adapters: listing them records the leases
-	// the machine already holds.
-	a.loadDHCPHistory()
-	a.refreshAdapters()
-	a.refreshHost()
-	if ad, ok := a.currentAdapterOK(); ok {
-		a.Form.LoadFromAdapter(ad, a.host)
-		a.loadAdvancedFromAdapter(ad)
-	} else {
-		a.loadAdvancedFromForm()
-	}
-	a.adapterLabel = a.adapterChoice()
-	a.Sub.IP = a.Form.IP
-	if a.Sub.IP == "" {
-		a.Sub.IP = "192.168.1.10"
-	}
-	if p := model.MaskPrefix(a.Form.Mask); p >= 0 {
-		a.Sub.Prefix = float64(p)
-		a.Sub.PrefixText = strconv.Itoa(p)
-	}
-	a.recalcSubnet()
-	if a.status == "" {
-		switch {
-		case a.profilesErr != "":
-			a.status = "✗ " + a.profilesErr
-		case a.dhcpHistoryErr != "":
-			a.status = "⚠ " + a.dhcpHistoryErr
-		default:
-			a.status = "就绪"
-		}
-	}
-	a.loaded = true
-}
-
-// importLegacy runs the one-time import of the batch script's ip_history.txt
-// into a new ip.dat and reports how it went, line by line where it went
-// wrong: a step that fails leaves the files as they were and is an error
-// naming the backup kept; a rename of the old file that fails leaves the
-// import in place and is a warning, since the next start finds ip.dat and
-// does not import again; lines skipped or imported incomplete are counted
-// and named, and such an import is a warning too, not a clean success. An
-// old file with nothing in it is left alone, as before; one with lines but
-// no importable record is left alone and said so.
-func (a *App) importLegacy() {
-	m, err := a.store.MigrateLegacy(time.Now())
-	switch {
-	case err != nil:
-		a.status = "✗ " + err.Error()
-		return
-	case len(m.Imported) == 0 && !m.Report.HasIssues():
-		return
-	case len(m.Imported) == 0:
-		a.status = "⚠ ip_history.txt 没有可导入的记录（" + m.Report.Summary() + "），原文件未改动"
-		return
-	}
-	a.profiles = m.Imported
-	imported := fmt.Sprintf("已从 ip_history.txt 导入 %d 条历史配置", len(m.Imported))
-	mark := "✓ "
-	if m.Report.HasIssues() {
-		mark = "⚠ "
-		imported += "（" + m.Report.Summary() + "）"
-	}
-	switch {
-	case m.ArchiveErr != nil:
-		// The import is in place but needs attention: always a warning.
-		a.status = "⚠ " + imported + "，但归档原文件失败：" + m.ArchiveErr.Error() + "（原文件保留，不会重复导入）"
-	default:
-		a.status = mark + imported + "，原文件已归档为 " + filepath.Base(m.Archived)
-	}
+	a.applyProfiles(a.loadProfiles())
+	h := a.loadHistory()
+	a.applyHistory(h.history, h.err)
+	a.applyAdapterList(a.listAdapters())
+	host := a.loadHost()
+	a.applyHost(host.info, host.err)
+	a.adoptInitialForm()
+	a.finishLoad()
 }
 
 // Store returns the app's file store.
 func (a *App) Store() *store.Store { return a.store }
 
-// SetMainWindow tells the app which window to post background results to.
+// SetMainWindow tells the app which window to post background results to,
+// and — when there is one — starts watching the machine's network changes so
+// the window follows them; a closed window stops the watcher and the
+// adapter wait, so their updates never run against a destroyed window.
 func (a *App) SetMainWindow(w *mygo.Window) {
 	a.main = w
-	if w != nil {
-		// A closed window must stop the adapter wait, or its updates would run
-		// against a destroyed window.
-		w.OnClosed(func() { a.cancelAdapterSync() })
+	if w == nil {
+		a.stopNetworkWatch()
+		return
 	}
+	w.OnClosed(func() { a.Shutdown() })
+	a.startNetworkWatch()
 }
 
 // Version returns the version string shown in the status bar.
@@ -491,17 +453,13 @@ func estimateLabelWidthDIP(s string) float64 {
 
 // refreshAdapters re-reads the adapter list and keeps the selection.
 func (a *App) refreshAdapters() {
-	list, err := netcfg.List()
-	if err != nil {
-		a.adaptersErr = err.Error()
-		return
-	}
-	a.applyAdapters(list)
+	a.applyAdapterList(a.listAdapters())
 }
 
 // applyAdapters takes the complete, sorted adapter list and derives the
 // visible one from it and ShowVirtualVPN, keeping the selection when it is
-// still visible and falling back to the first visible adapter otherwise.
+// still visible — by name, or by GUID when the adapter was renamed — and
+// falling back to the first visible adapter otherwise.
 func (a *App) applyAdapters(list []netcfg.Adapter) {
 	a.adaptersErr = ""
 	a.allAdapters = list
@@ -522,12 +480,26 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 			}
 		}
 	}
+	if !kept && a.adapterGUID != "" {
+		// The selected adapter was renamed: its GUID still says which one
+		// the user picked, so the selection follows the new name.
+		for _, ad := range visible {
+			if ad.GUID != "" && ad.GUID == a.adapterGUID {
+				a.adapter = ad.Name
+				kept = true
+				break
+			}
+		}
+	}
 	if !kept {
 		if len(visible) > 0 {
 			a.adapter = visible[0].Name
 		} else {
 			a.adapter = ""
 		}
+	}
+	if ad, ok := a.currentAdapterOK(); ok {
+		a.adapterGUID = ad.GUID
 	}
 	a.adapterLabel = a.adapterChoice()
 	// Every list that reaches the app is a chance to pick up a lease: an
@@ -536,13 +508,8 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 }
 
 func (a *App) refreshHost() {
-	info, err := hostsys.Current()
-	if err != nil {
-		a.hostErr = err.Error()
-		return
-	}
-	a.hostErr = ""
-	a.host = info
+	h := a.loadHost()
+	a.applyHost(h.info, h.err)
 }
 
 // currentAdapter returns the selected adapter from the in-memory cache, or zero value.
@@ -578,13 +545,15 @@ func (a *App) adapterChoice() string {
 	return a.adapter
 }
 
-// selectAdapterByLabel sets the selection from a label the select returned.
+// selectAdapterByLabel sets the selection from a label the select returned,
+// remembering the adapter's GUID so the selection survives a rename.
 func (a *App) selectAdapterByLabel(label string) {
 	for _, ad := range a.adapters {
 		if ad.Label() == label {
 			if ad.Name != a.adapter {
 				a.cancelAdapterSync()
 				a.adapter = ad.Name
+				a.adapterGUID = ad.GUID
 				a.adapterLabel = ad.Label()
 				a.adoptAdapter(ad)
 				a.setStatus("已切换网卡：" + ad.Name)
@@ -683,22 +652,13 @@ func (a *App) hideVirtualVPN() {
 
 // reloadAdaptersQuietly re-reads the adapter list off the UI thread and feeds
 // it to applyRefreshedData without touching the status bar, for changes that
-// just made the list itself stale (the virtual/VPN switch was flipped).
+// just made the list itself stale (the virtual/VPN switch was flipped). A
+// sample a newer refresh superseded is dropped.
 func (a *App) reloadAdaptersQuietly() {
 	if a.main == nil {
 		return
 	}
-	go func() {
-		list, err := netcfg.List()
-		if err != nil {
-			return
-		}
-		host, _ := hostsys.Current()
-		a.post(func() {
-			a.applyRefreshedData(list, host, false)
-			a.RefreshTrayMenu()
-		})
-	}()
+	a.refreshAdaptersQuietly()
 }
 
 // loadAdvancedFromAdapter seeds the advanced tables with all live addresses of ad.
@@ -882,16 +842,66 @@ func (a *App) buildFullProfile(name, location string) model.Profile {
 	return p
 }
 
-// post runs fn on the main UI thread via Window.Update and invalidates all open
-// child windows so every view reflects state changes immediately.
+// post runs fn on the main UI thread via Window.Update and invalidates the
+// main window and every open child window, so every view reflects state
+// changes immediately. Callers that know which windows their change touches
+// use postAffecting and leave the others alone.
 func (a *App) post(fn func()) {
+	a.postAffecting(nil, fn)
+}
+
+// postAffecting is post for a change that touches only the named windows
+// (keys of a.wins, and "main" for the main window); nil means all of them.
+// Without a window nothing runs: headless callers apply their results
+// themselves.
+func (a *App) postAffecting(windows []string, fn func()) {
 	if a.main == nil {
 		return
 	}
 	a.main.Update(func() {
 		fn()
-		a.invalidateChildren()
+		a.invalidateWindows(windows...)
 	})
+}
+
+// postAffectingIf is postAffecting for a result that decides on the UI
+// thread whether it changed anything: the windows are invalidated only when
+// fn reports that it applied.
+func (a *App) postAffectingIf(windows []string, fn func() bool) {
+	if a.main == nil {
+		return
+	}
+	a.main.Update(func() {
+		if fn() {
+			a.invalidateWindows(windows...)
+		}
+	})
+}
+
+// invalidateWindows asks the named windows to redraw; nil means the main
+// window and all open children. Destroyed windows are skipped. The keys are
+// recorded in lastInvalidated for the tests.
+func (a *App) invalidateWindows(keys ...string) {
+	a.lastInvalidated = append([]string(nil), keys...)
+	all := keys == nil
+	for _, key := range keys {
+		if key == "main" {
+			if a.main != nil && !a.main.IsDestroyed() {
+				a.main.Invalidate()
+			}
+		}
+	}
+	if all && a.main != nil && !a.main.IsDestroyed() {
+		a.main.Invalidate()
+	}
+	for key, w := range a.wins {
+		if w == nil || w.IsDestroyed() {
+			continue
+		}
+		if all || stringInList(keys, key) {
+			w.Invalidate()
+		}
+	}
 }
 
 func (a *App) invalidateChildren() {
@@ -909,8 +919,14 @@ func (a *App) invalidateAll() {
 	a.invalidateChildren()
 }
 
-// async runs work off the UI thread and reports back on the main one.
+// async runs work off the UI thread and reports back on the main one. While
+// the first load is still running nothing is started: the data a write
+// depends on is not in yet, and the status bar says so.
 func (a *App) async(label string, work func() (string, error)) {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(label, "正在"))
+		return
+	}
 	a.mu.Lock()
 	a.busy++
 	a.status = label
@@ -942,11 +958,19 @@ func (a *App) async(label string, work func() (string, error)) {
 	}()
 }
 
-// busyNow reports whether a job is running.
+// busyNow reports whether a job is running or the first load is: the
+// status bar spins and the write buttons stay disabled either way.
 func (a *App) busyNow() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.busy > 0
+	return a.busy > 0 || a.Loading
+}
+
+// isLoading reports whether the first load is still running.
+func (a *App) isLoading() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Loading
 }
 
 func (a *App) setStatus(s string) {
@@ -956,10 +980,14 @@ func (a *App) setStatus(s string) {
 	a.invalidateAll()
 }
 
-// statusText returns the status bar text.
+// statusText returns the status bar text; while the first load runs and
+// nothing more specific was said, it says what is being read.
 func (a *App) statusText() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.status == "" && a.Loading {
+		return "正在读取网卡、方案与历史记录…"
+	}
 	return a.status
 }
 
@@ -1117,35 +1145,35 @@ func (a *App) toggleAdapter(on bool) {
 }
 
 // refreshData re-reads everything asynchronously when a live window exists
-// (or synchronously in headless tests) and reports it in the status bar.
+// (or synchronously in headless tests) and reports it in the status bar. The
+// cached driver entries are dropped first, so a manual refresh sees a driver
+// that changed; a sample a newer refresh superseded is dropped, so two quick
+// clicks never apply the older one last.
 func (a *App) refreshData() {
 	a.cancelAdapterSync()
+	netcfg.InvalidateClassCache()
 	if a.main == nil {
 		a.refreshAdapters()
 		a.refreshHost()
 		if ad, ok := a.currentAdapterOK(); ok {
 			a.adoptAdapter(ad)
 		}
+		a.lastAdapterFP = adapterFingerprint(a.allAdapters)
 		a.setStatus(refreshSummary(len(a.adapters), a.HiddenVirtualCount, a.VirtualFallback))
 		return
 	}
 	// The goroutine must not read the app's lists: the counts come from its
 	// own sample, filtered the way the dropdown is right now.
 	showVirtual := a.ShowVirtualVPN
+	gen := a.beginRefresh()
 	a.async("正在刷新网卡与系统信息…", func() (string, error) {
-		list, err := netcfg.List()
+		list, err := a.listAdapters()
 		if err != nil {
 			return "", err
 		}
-		host, hostErr := hostsys.Current()
+		h := a.loadHost()
 		visible, hidden := netcfg.FilterAdapters(list, showVirtual)
-		a.post(func() {
-			if hostErr != nil {
-				a.hostErr = hostErr.Error()
-			}
-			a.applyRefreshedData(list, host, true)
-			a.RefreshTrayMenu()
-		})
+		a.postRefresh(gen, list, h, true, true)
 		// Every adapter hidden hands the whole list back: same test as
 		// applyAdapters, on this goroutine's own sample.
 		fallback := !showVirtual && hidden > 0 && len(visible) == len(list)
