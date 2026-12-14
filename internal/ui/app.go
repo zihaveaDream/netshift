@@ -509,6 +509,7 @@ type App struct {
 	Appearance      AppearanceState
 	DataLocation    store.DataLocation
 	confirmDataMove bool
+	Launch          LaunchState
 
 	// work holds the main window's per-GUID drafts and responsive layout
 	// state, paste the smart paste preview, and keys the form undo stack.
@@ -634,6 +635,7 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 	w.OnClosed(func() { a.Shutdown() })
 	a.armQuitPrompts(w)
 	a.startNetworkWatch()
+	a.consumePendingLaunchWake()
 }
 
 // armQuitPrompts is the exit question's wiring: the main window's close and
@@ -647,7 +649,20 @@ func (a *App) armQuitPrompts(w *mygo.Window) {
 	}
 	a.quitArmed = true
 	w.OnClose(func(e *mygo.CloseEvent) {
-		if a.ExitApproved() || !a.needsQuitDecision() {
+		if a.ExitApproved() {
+			return
+		}
+		a.launchEnsureLoaded()
+		if a.Launch.Elevating {
+			e.PreventDefault()
+			return
+		}
+		if a.mainCloseShouldHide() {
+			e.PreventDefault()
+			a.hideMainToTray()
+			return
+		}
+		if !a.needsQuitDecision() {
 			return
 		}
 		e.PreventDefault()
@@ -670,6 +685,7 @@ func (a *App) quitApp() {
 		a.tray.Destroy()
 		a.tray = nil
 	}
+	a.Launch.TrayUsable = false
 	mygo.App.Quit()
 }
 

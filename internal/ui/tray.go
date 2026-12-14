@@ -24,6 +24,7 @@ type trayEnvEntry struct {
 // switching, DHCP restore and window show/quit actions. While the first load
 // runs the menu says so and offers nothing that writes.
 func (a *App) SetupTray() {
+	a.Launch.TrayUsable = false
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "com.oayy.netshift.tray",
 		Icon:    assets.IconPNG,
@@ -37,6 +38,7 @@ func (a *App) SetupTray() {
 		a.showMainWindow()
 	})
 	a.tray = tray
+	a.Launch.TrayUsable = true
 	// The menu just built is the current content; it is rebuilt only when
 	// that changes.
 	a.trayFP = a.trayFingerprint()
@@ -220,14 +222,15 @@ func (a *App) trayPreviewEnvironment(id string) {
 }
 
 func (a *App) showMainWindow() {
-	if a.main == nil || a.main.IsDestroyed() {
+	w := a.launchWindow()
+	if w == nil || w.IsDestroyed() {
 		return
 	}
-	if a.main.IsMinimized() {
-		a.main.Restore()
+	if w.IsMinimized() {
+		w.Restore()
 	}
-	a.main.Show()
-	a.main.Focus()
+	w.Show()
+	w.Focus()
 }
 
 func (a *App) buildTrayMenu() *mygo.Menu {

@@ -1,0 +1,525 @@
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"netshift/internal/launch"
+	"netshift/internal/store"
+)
+
+// LaunchController is the startup/elevation/login boundary injected by main.
+// Tests substitute a fake implementation; no test touches real UAC, registry,
+// mutexes or process launch.
+type LaunchController interface {
+	Elevate() error
+	ElevationDisabled() bool
+	IsElevated() bool
+	OpenAtLogin() bool
+	SetOpenAtLogin(open bool) error
+}
+
+// LaunchWriterGate is an optional controller capability reporting whether
+// writes to the shared data directory are allowed right now.
+type LaunchWriterGate interface {
+	WriteBlocked() error
+}
+
+// LaunchWindow is the small window surface used by wake/close-to-tray, so
+// tests can inject a fake instead of creating a native window.
+type LaunchWindow interface {
+	IsDestroyed() bool
+	IsMinimized() bool
+	Show()
+	Hide()
+	Focus()
+	Restore()
+}
+
+type mygoLaunchWindow struct{ w *mygo.Window }
+
+func (m mygoLaunchWindow) IsDestroyed() bool { return m.w == nil || m.w.IsDestroyed() }
+func (m mygoLaunchWindow) IsMinimized() bool { return m.w != nil && m.w.IsMinimized() }
+func (m mygoLaunchWindow) Show() {
+	if m.w != nil {
+		m.w.Show()
+	}
+}
+func (m mygoLaunchWindow) Hide() {
+	if m.w != nil {
+		m.w.Hide()
+	}
+}
+func (m mygoLaunchWindow) Focus() {
+	if m.w != nil {
+		m.w.Focus()
+	}
+}
+func (m mygoLaunchWindow) Restore() {
+	if m.w != nil {
+		m.w.Restore()
+	}
+}
+
+// LaunchState is the startup/close/login/elevation UI state and its
+// injectable boundaries.
+type LaunchState struct {
+	Controller LaunchController
+
+	Loaded         bool
+	CloseToTray    bool
+	OpenAtLogin    bool
+	TrayUsable     bool
+	ConfirmElevate bool
+	Elevating      bool
+	Err            string
+	Notice         string
+
+	// window, when non-nil, replaces the real main window for wake/close
+	// behavior tests. quitForElevation lets tests observe the post-UAC quit
+	// without calling mygo.App.Quit.
+	window           LaunchWindow
+	quitForElevation func()
+	// wakePending is protected by App.mu: a second instance may signal before
+	// the main window exists or while the first load is still running.
+	wakePending bool
+}
+
+// SetLaunchController installs the production/fake launch controller.
+func (a *App) SetLaunchController(c LaunchController) { a.Launch.Controller = c }
+
+// LoadLaunchState reads launch preferences and queries the current login item
+// state from the controller. It never changes the I1 data location.
+func (a *App) LoadLaunchState() error {
+	a.Launch.Loaded = false
+	return a.loadLaunchStateNow()
+}
+
+func (a *App) launchEnsureLoaded() {
+	if a.Launch.Loaded {
+		return
+	}
+	_ = a.loadLaunchStateNow()
+}
+
+func (a *App) loadLaunchStateNow() error {
+	if a.Launch.Loaded {
+		return nil
+	}
+	a.Launch.Loaded = true
+	a.Launch.CloseToTray = false
+	a.Launch.OpenAtLogin = false
+	a.Launch.Err = ""
+	var prefs store.LaunchPrefs
+	var err error
+	if a.store == nil {
+		err = fmt.Errorf("存储未初始化")
+	} else {
+		prefs, err = a.store.LoadLaunchPrefs()
+	}
+	if err != nil {
+		a.Launch.Err = "读取启动设置失败：" + err.Error()
+	} else {
+		a.Launch.CloseToTray = prefs.CloseToTray
+		a.Launch.OpenAtLogin = prefs.OpenAtLogin
+	}
+	if c := a.Launch.Controller; c != nil {
+		a.Launch.OpenAtLogin = c.OpenAtLogin()
+	}
+	return err
+}
+
+func (a *App) launchPrefsSnapshot() store.LaunchPrefs {
+	return store.LaunchPrefs{CloseToTray: a.Launch.CloseToTray, OpenAtLogin: a.Launch.OpenAtLogin}
+}
+
+func (a *App) saveLaunchPrefs(prefs store.LaunchPrefs) error {
+	if a.store == nil {
+		return fmt.Errorf("存储未初始化")
+	}
+	return a.store.SaveLaunchPrefs(prefs)
+}
+
+func (a *App) launchWindow() LaunchWindow {
+	if a.Launch.window != nil {
+		return a.Launch.window
+	}
+	if a.main == nil {
+		return nil
+	}
+	return mygoLaunchWindow{w: a.main}
+}
+
+// launchIsElevated reports the effective elevation state for the panel and
+// the write gate.
+func (a *App) launchIsElevated() bool {
+	if c := a.Launch.Controller; c != nil {
+		return c.IsElevated()
+	}
+	return a.elevated
+}
+
+func (a *App) launchElevationDisabled() bool {
+	if c := a.Launch.Controller; c != nil {
+		return c.ElevationDisabled()
+	}
+	return os.Getenv("NETSHIFT_NO_ELEVATE") != ""
+}
+
+// LaunchWriteBlocked reports why configuration writes are blocked during a
+// startup/elevation handoff. Other write entries can call this before writing
+// (it returns nil when writes may proceed).
+func (a *App) LaunchWriteBlocked() error {
+	a.launchEnsureLoaded()
+	a.mu.Lock()
+	closed, elevating := a.closed, a.Launch.Elevating
+	a.mu.Unlock()
+	if closed {
+		return errors.New("程序已关闭，不再写入")
+	}
+	if elevating {
+		return launch.ErrLockUnavailable
+	}
+	if g, ok := a.Launch.Controller.(LaunchWriterGate); ok {
+		return g.WriteBlocked()
+	}
+	return nil
+}
+
+// setCloseToTray applies and persists the close-window preference. Enabling it
+// requires a usable tray; default remains false (close exits the app).
+func (a *App) setCloseToTray(want bool) {
+	a.launchEnsureLoaded()
+	if a.isClosed() {
+		return
+	}
+	if want && !a.Launch.TrayUsable {
+		a.Launch.Err = "托盘当前不可用，未启用关闭到托盘"
+		a.setStatus("✗ 托盘当前不可用，未启用关闭到托盘；关闭主窗口仍将退出程序")
+		a.invalidateAll()
+		return
+	}
+	prefs := a.launchPrefsSnapshot()
+	prefs.CloseToTray = want
+	if err := a.saveLaunchPrefs(prefs); err != nil {
+		a.Launch.Err = "保存关闭行为失败：" + err.Error()
+		a.setStatus("✗ 保存关闭行为失败：" + err.Error())
+		a.invalidateAll()
+		return
+	}
+	a.Launch.CloseToTray = want
+	a.Launch.Err = ""
+	if want {
+		a.setStatus("✓ 关闭主窗口时将最小化到托盘；托盘「退出程序」仍走退出保护")
+	} else {
+		a.setStatus("✓ 关闭主窗口时将退出程序（默认行为）")
+	}
+	a.invalidateAll()
+}
+
+// setOpenAtLogin enables or disables the current user's login startup entry
+// through the injected boundary, verifies by query, then persists the choice.
+// Any failure restores the prior state.
+func (a *App) setOpenAtLogin(want bool) {
+	a.launchEnsureLoaded()
+	if a.isClosed() {
+		return
+	}
+	c := a.Launch.Controller
+	if c == nil {
+		a.Launch.Err = "登录启动控制未接入，无法修改"
+		a.setStatus("✗ 登录启动控制未接入，无法修改")
+		a.invalidateAll()
+		return
+	}
+	prev := a.Launch.OpenAtLogin
+	if err := c.SetOpenAtLogin(want); err != nil {
+		a.Launch.OpenAtLogin = prev
+		a.Launch.Err = "设置登录启动失败：" + err.Error()
+		a.setStatus("✗ 设置当前账户登录启动失败：" + err.Error())
+		a.invalidateAll()
+		return
+	}
+	if actual := c.OpenAtLogin(); actual != want {
+		rbErr := c.SetOpenAtLogin(prev)
+		a.Launch.OpenAtLogin = prev
+		msg := "设置登录启动后核对失败，已恢复原状态"
+		if rbErr != nil {
+			msg += "；恢复系统登录项失败：" + rbErr.Error()
+		}
+		a.Launch.Err = msg
+		a.setStatus("✗ " + msg)
+		a.invalidateAll()
+		return
+	}
+	prefs := a.launchPrefsSnapshot()
+	prefs.OpenAtLogin = want
+	if err := a.saveLaunchPrefs(prefs); err != nil {
+		rbErr := c.SetOpenAtLogin(prev)
+		a.Launch.OpenAtLogin = prev
+		msg := "保存登录启动偏好失败：" + err.Error()
+		if rbErr != nil {
+			msg += "；恢复系统登录项失败：" + rbErr.Error()
+		}
+		a.Launch.Err = msg
+		a.setStatus("✗ " + msg)
+		a.invalidateAll()
+		return
+	}
+	a.Launch.OpenAtLogin = want
+	a.Launch.Err = ""
+	if want {
+		a.setStatus("✓ 已启用当前账户登录启动（仅当前用户，可在此页或任务管理器关闭）")
+	} else {
+		a.setStatus("✓ 已关闭当前账户登录启动（已移除当前用户启动项）")
+	}
+	a.invalidateAll()
+}
+
+// requestElevation opens the explicit impact confirmation dialog. It never
+// calls UAC directly and honors NETSHIFT_NO_ELEVATE.
+func (a *App) requestElevation() {
+	if a.isClosed() || a.Launch.Elevating || a.Launch.ConfirmElevate {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能请求管理员模式")
+		return
+	}
+	if a.busyNow() {
+		a.setStatus("⚠ 当前操作尚未完成，暂不能请求管理员模式")
+		return
+	}
+	if a.launchIsElevated() {
+		a.setStatus("当前已是管理员身份，无需重启提权")
+		return
+	}
+	if a.launchElevationDisabled() {
+		a.setStatus("已禁用提权请求（NETSHIFT_NO_ELEVATE），未发起 UAC")
+		return
+	}
+	if a.Launch.Controller == nil {
+		a.setStatus("✗ 启动控制未接入，无法请求管理员模式")
+		return
+	}
+	a.Launch.ConfirmElevate = true
+	a.setStatus("请确认请求管理员模式并重启的影响")
+	a.invalidateAll()
+}
+
+// confirmElevationRequest runs the handoff after the user confirmed the
+// explicit restart/draft-impact dialog. In production the blocking UAC call
+// runs off the UI thread; headless tests run it synchronously so fake
+// controller results are deterministic.
+func (a *App) confirmElevationRequest() {
+	a.Launch.ConfirmElevate = false
+	if a.isClosed() || a.Launch.Elevating {
+		return
+	}
+	c := a.Launch.Controller
+	if c == nil {
+		a.setStatus("✗ 启动控制未接入，无法请求管理员模式")
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能请求管理员模式")
+		return
+	}
+	if a.launchIsElevated() {
+		a.setStatus("当前已是管理员身份，无需重启提权")
+		return
+	}
+	if a.launchElevationDisabled() {
+		a.setStatus("已禁用提权请求（NETSHIFT_NO_ELEVATE），未发起 UAC")
+		return
+	}
+	a.mu.Lock()
+	a.Launch.Elevating = true
+	a.busy++
+	a.Launch.Err = ""
+	a.Launch.Notice = ""
+	a.mu.Unlock()
+	a.invalidateAll()
+	if a.main == nil {
+		a.finishElevationRequest(c.Elevate())
+		return
+	}
+	go func() {
+		err := c.Elevate()
+		if a.isClosed() {
+			return
+		}
+		a.post(func() { a.finishElevationRequest(err) })
+	}()
+}
+
+func (a *App) finishElevationRequest(err error) {
+	if a.isClosed() {
+		return
+	}
+	if err != nil {
+		a.mu.Lock()
+		if a.busy > 0 {
+			a.busy--
+		}
+		a.Launch.Elevating = false
+		a.mu.Unlock()
+		if errors.Is(err, launch.ErrElevationDisabled) {
+			a.setStatus("已禁用提权请求（NETSHIFT_NO_ELEVATE），未发起 UAC")
+		} else {
+			a.Launch.Err = err.Error()
+			a.setStatus("✗ 请求管理员模式失败或已取消，当前实例继续运行：" + err.Error())
+		}
+		a.invalidateAll()
+		return
+	}
+	// Success: keep the write gate/elevation state closed and quit this
+	// instance; the elevated process owns the lock and no writes are replayed.
+	a.setStatus("已将管理员启动请求交给系统，正在退出当前实例…")
+	a.quitAfterElevationRequest()
+}
+
+func (a *App) quitAfterElevationRequest() {
+	if a.Launch.quitForElevation != nil {
+		a.Launch.quitForElevation()
+		return
+	}
+	a.quitApp()
+}
+
+// mainCloseShouldHide reports whether closing the main window hides to tray
+// instead of exiting. It requires the user-enabled preference and a usable
+// tray; default is false (current behavior exits).
+func (a *App) mainCloseShouldHide() bool {
+	if a.isClosed() || a.ExitApproved() {
+		return false
+	}
+	return a.Launch.CloseToTray && a.Launch.TrayUsable
+}
+
+func (a *App) hideMainToTray() bool {
+	if !a.mainCloseShouldHide() {
+		return false
+	}
+	w := a.launchWindow()
+	if w == nil || w.IsDestroyed() {
+		return false
+	}
+	w.Hide()
+	return true
+}
+
+// WakeFromSecondInstance brings the existing window back from hidden or
+// minimized state. It may arrive before the main window exists or before the
+// first load finishes; repeated calls coalesce to one pending wake.
+func (a *App) WakeFromSecondInstance() {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.Launch.wakePending = true
+	main := a.main
+	fake := a.Launch.window != nil
+	a.mu.Unlock()
+	if fake {
+		a.consumeLaunchWake()
+		return
+	}
+	if main == nil {
+		return
+	}
+	a.post(func() { a.consumeLaunchWake() })
+}
+
+func (a *App) consumePendingLaunchWake() {
+	a.mu.Lock()
+	pending := a.Launch.wakePending
+	a.mu.Unlock()
+	if pending {
+		a.consumeLaunchWake()
+	}
+}
+
+func (a *App) consumeLaunchWake() {
+	if a.isClosed() {
+		return
+	}
+	a.mu.Lock()
+	if !a.Launch.wakePending {
+		a.mu.Unlock()
+		return
+	}
+	a.Launch.wakePending = false
+	a.mu.Unlock()
+	a.showMainWindow()
+}
+
+// launchSettingsPanel is the startup/permission/close behavior panel in the
+// appearance window.
+func (a *App) launchSettingsPanel(c *ui.Context) {
+	a.launchEnsureLoaded()
+	admin := a.launchIsElevated()
+	panel(c, "启动、权限与关闭行为", 0, func() {
+		if admin {
+			hint(c, "当前进程：管理员模式（可修改网络配置；无需再次请求提权）")
+		} else {
+			hint(c, "当前进程：普通用户（默认打开并可查看配置；仅在需要修改系统配置时由你主动请求管理员模式）")
+		}
+		if a.Launch.Elevating {
+			note(c, "正在请求管理员权限并准备重启…")
+		}
+		if a.Launch.Err != "" {
+			note(c, a.Launch.Err)
+		}
+		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+			elevateDisabled := admin || a.Launch.Elevating || a.Launch.ConfirmElevate || a.busyNow() || a.isLoading() || a.launchElevationDisabled()
+			button(c, "请求管理员模式（重启）", 196, a.requestElevation).Disabled(elevateDisabled)
+			if a.launchElevationDisabled() {
+				hint(c, "已设置 NETSHIFT_NO_ELEVATE：不会发起 UAC 请求")
+			}
+		})
+		hint(c, "普通用户默认可直接打开查看。仅在你主动点击并确认后，才会弹出标准 Windows UAC 请求管理员权限并重启；重启会关闭当前窗口，未保存草稿、未提交修改不会带入新实例，也不会自动重放任何写入。当前 UAC 取消或提权失败时，本窗口保留并继续可用。")
+		ui.Divider(c)
+		closeToTray := a.Launch.CloseToTray
+		if ui.Checkbox(c, &closeToTray, "关闭主窗口时最小化到托盘（默认关闭：关闭主窗口即退出程序）").FontSize(bodySize).Changed() {
+			a.setCloseToTray(closeToTray)
+		}
+		if a.Launch.TrayUsable {
+			hint(c, "关闭到托盘仅在托盘可用时生效；托盘菜单「退出程序」仍走退出保护（临时配置待恢复提示）。")
+		} else {
+			hint(c, "当前托盘不可用：关闭主窗口仍将退出程序，无法启用关闭到托盘。")
+		}
+		login := a.Launch.OpenAtLogin
+		if ui.Checkbox(c, &login, "当前 Windows 账户登录时自动启动 NetShift（默认关闭）").FontSize(bodySize).Changed() {
+			a.setOpenAtLogin(login)
+		}
+		hint(c, "登录启动仅对当前用户账户生效，以普通权限运行（不以管理员权限自启动），不创建服务或计划任务，不修改安全策略；可在此取消，或在任务管理器启动项关闭。范围：仅当前账户的登录启动项，撤销后移除。")
+		if a.Launch.Notice != "" {
+			hint(c, a.Launch.Notice)
+		}
+	})
+}
+
+func (a *App) launchDialogs(c *ui.Context) {
+	if !a.Launch.ConfirmElevate {
+		return
+	}
+	res := ui.AlertDialog(c, &a.Launch.ConfirmElevate, "请求管理员模式并重启",
+		"将弹出标准 Windows UAC 请求管理员权限并重启 NetShift。\n\n· 重启会关闭当前窗口：未保存草稿、未提交的表单修改不会带入新实例，程序不会自动重放任何写入操作。\n· 新实例不携带任何操作命令或敏感参数。\n· 若在 UAC 中取消或提权失败，当前窗口会保留并继续可用。\n\n确定继续吗？",
+		"取消", "请求管理员并重启")
+	switch res {
+	case 1:
+		a.confirmElevationRequest()
+	case 0:
+		a.setStatus("已取消请求管理员模式，当前窗口保持不变")
+	default:
+		if !a.Launch.ConfirmElevate {
+			a.setStatus("已取消请求管理员模式，当前窗口保持不变")
+		}
+	}
+}

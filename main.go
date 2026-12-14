@@ -9,12 +9,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"golang.org/x/sys/windows"
 
 	"netshift/internal/assets"
+	"netshift/internal/launch"
 	"netshift/internal/netcfg"
 	"netshift/internal/store"
 	appui "netshift/internal/ui"
@@ -24,8 +25,7 @@ import (
 const version = "0.2.0"
 
 const (
-	appTitle  = "NetShift · 网络配置工具箱"
-	mutexName = `Local\NetShiftNativeUI`
+	appTitle = "NetShift · 网络配置工具箱"
 )
 
 func main() {
@@ -38,18 +38,6 @@ func main() {
 	}
 	dir := filepath.Dir(exe)
 
-	mutexHandle, running, err := alreadyRunning(mutexName)
-	if err != nil {
-		log.Printf("单实例检测失败，继续启动：%v", err)
-	}
-	if mutexHandle != 0 {
-		defer windows.CloseHandle(mutexHandle)
-	}
-	if running {
-		// Exit silently when another instance is already running.
-		return
-	}
-
 	// The window needs Windows 10 1607+ and the system's Direct3D/DirectWrite
 	// libraries; say so in Chinese rather than failing inside the UI toolkit.
 	// NETSHIFT_SKIP_COMPAT=1 bypasses the check for special debugging setups.
@@ -60,34 +48,74 @@ func main() {
 		}
 	}
 
-	// Changing network settings needs an administrator token; the original
-	// tool asks for one with a manifest, this one through the shell.
-	if !netcfg.IsElevated() && os.Getenv("NETSHIFT_NO_ELEVATE") == "" {
-		if err := netcfg.RelaunchAsAdmin(exe, os.Args[1:]); err != nil {
-			netcfg.MessageBox(appTitle, "需要管理员权限才能修改网络配置。\n请右键程序，选择「以管理员身份运行」。\n\n"+err.Error())
+	// Single instance is now resolved after the I1 data location: a short
+	// bootstrap lock serializes location resolution/migration across all
+	// accounts sharing this executable, then the lock is per resolved data
+	// directory. Normal users start directly; elevation is only requested by
+	// an explicit user action in the window and never forwards command-line
+	// arguments or replays writes.
+	coord := launch.NewCoordinator(launch.NewBackend())
+	var location store.DataLocation
+	var locErr error
+	var appRef atomic.Pointer[appui.App]
+	var wakePending atomic.Bool
+	onWake := func() {
+		if app := appRef.Load(); app != nil {
+			app.WakeFromSecondInstance()
+		} else {
+			wakePending.Store(true)
+		}
+	}
+	resolve := func() (string, error) {
+		loc, err := store.StartupLocation(dir)
+		location, locErr = loc, err
+		if loc.Dir == "" {
+			loc.Dir = dir
+		}
+		if err != nil && !loc.Pending {
+			return "", err
+		}
+		return filepath.Clean(loc.Dir), nil
+	}
+	already, _, err := coord.Startup(dir, resolve, onWake)
+	if err != nil {
+		if locErr != nil {
+			netcfg.MessageBox(appTitle, locErr.Error())
+		} else {
+			netcfg.MessageBox(appTitle, "启动单实例检查失败："+err.Error())
 		}
 		return
 	}
-
-	// 在后台加载与自动记录开始前选定本次运行的唯一存储目录。
-	location, err := store.StartupLocation(dir)
-	if err != nil {
-		netcfg.MessageBox(appTitle, err.Error())
+	defer coord.Close()
+	if already {
+		return
+	}
+	if locErr != nil {
+		netcfg.MessageBox(appTitle, locErr.Error())
 		if !location.Pending {
 			return
 		}
-		location.Problem = err.Error()
+		location.Problem = locErr.Error()
 	}
+
 	app := appui.NewShell(location.Dir, version)
 	app.DataLocation = location
+	app.SetLaunchController(coord)
 	if err := app.LoadAppearance(); err != nil {
 		log.Printf("外观设置读取失败，使用默认外观：%v", err)
+	}
+	appRef.Store(app)
+	if wakePending.Swap(false) {
+		app.WakeFromSecondInstance()
 	}
 	wantW, wantH := app.IdealMainSize()
 	mygo.App.WhenReady(func() {
 		// mygo is ready now: re-read the real system theme and apply the
 		// saved source/tokens before the first window is created.
 		app.RefreshAppearanceAfterReady()
+		if err := app.LoadLaunchState(); err != nil {
+			log.Printf("启动设置读取失败，使用默认值：%v", err)
+		}
 		geom := app.MainWindowGeometry(wantW, wantH, 680, 480)
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     appTitle,
@@ -113,6 +141,7 @@ func main() {
 		app.Start(func() { fitWindowToAdapters(win, geom.Width, geom.Height, app) })
 	})
 	if err := mygo.App.Run(); err != nil {
+		_ = coord.Close()
 		netcfg.MessageBox(appTitle, fmt.Sprintf("启动失败：%v", err))
 		log.Fatal(err)
 	}
@@ -171,18 +200,4 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
-}
-
-// alreadyRunning reports whether another copy holds the named mutex and
-// returns the created handle so the caller keeps it alive until process exit.
-func alreadyRunning(name string) (windows.Handle, bool, error) {
-	ptr, err := windows.UTF16PtrFromString(name)
-	if err != nil {
-		return 0, false, err
-	}
-	h, err := windows.CreateMutex(nil, false, ptr)
-	if err == windows.ERROR_ALREADY_EXISTS {
-		return h, true, nil
-	}
-	return h, false, err
 }
