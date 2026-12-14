@@ -6,6 +6,7 @@ package store
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -178,7 +179,8 @@ func (s *Store) SaveIfRevision(profiles []model.Profile, expected *ProfileRevisi
 	// shape, or one the new content does not change the shape of, needs none.
 	// Both sides are judged through the parser, never through a text search.
 	existing, err := os.ReadFile(s.profilePath())
-	if expected != nil && (err == nil || os.IsNotExist(err)) && revisionOf(existing, err == nil) != *expected {
+	baseline := revisionOf(existing, err == nil)
+	if expected != nil && (err == nil || os.IsNotExist(err)) && baseline != *expected {
 		return fmt.Errorf("方案库在预览后发生变化，请重新预览")
 	}
 	switch {
@@ -215,19 +217,28 @@ func (s *Store) SaveIfRevision(profiles []model.Profile, expected *ProfileRevisi
 		_ = os.Remove(tmp)
 		return err
 	}
-	publish := os.Rename
-	if expected != nil {
-		if !expected.present {
-			publish = renameNoReplace
-		} else {
-			raw, err := os.ReadFile(s.profilePath())
-			if err != nil || revisionOf(raw, true) != *expected {
-				_ = os.Remove(tmp)
-				return fmt.Errorf("方案库在发布前发生变化或读取失败，未覆盖，请重新预览")
-			}
+	err = retryPublish(func() error {
+		if !baseline.present {
+			return renameNoReplace(tmp, s.profilePath())
 		}
-	}
-	if err := publish(tmp, s.profilePath()); err != nil {
+		file, err := openProfileForPublish(s.profilePath())
+		if err != nil {
+			return fmt.Errorf("发布前打开方案库失败，未覆盖：%w", err)
+		}
+		raw, err := io.ReadAll(file)
+		closeErr := file.Close()
+		if err != nil {
+			return fmt.Errorf("发布前读取方案库失败，未覆盖：%w", err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("发布前关闭方案库失败，未覆盖：%w", closeErr)
+		}
+		if revisionOf(raw, true) != baseline {
+			return fmt.Errorf("方案库在发布前发生变化，未覆盖，请重新读取")
+		}
+		return os.Rename(tmp, s.profilePath())
+	})
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

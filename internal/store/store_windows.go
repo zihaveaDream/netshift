@@ -2,7 +2,25 @@
 
 package store
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+
+	"golang.org/x/sys/windows"
+)
+
+// 校验期间仅共享读取。Windows 重命名前须释放本次核对打开的句柄。
+func openProfileForPublish(path string) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
 
 // renameNoReplace moves src to dst and fails when dst exists: MoveFile
 // without MOVEFILE_REPLACE_EXISTING. The archive step uses it so that an

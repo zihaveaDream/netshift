@@ -644,7 +644,7 @@ func TestPresetDHCPKeepsStaticRows(t *testing.T) {
 	app.Pre.Edit.Mode = 1
 	app.saveEditor(false)
 	if p := app.profiles[0]; p.DHCP || len(p.IPv4) != 3 {
-		t.Errorf("switching back lost the rows: %+v", p)
+		t.Errorf("switching back lost the rows: %+v; status: %s", p, app.statusText())
 	}
 }
 

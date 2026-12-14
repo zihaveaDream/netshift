@@ -346,10 +346,15 @@ func (s *Store) saveDHCPHistoryLocked(h model.DHCPHistory) error {
 // moment (see transientRenameError): 5, 10, 20 and 40 ms apart. Any other
 // error is returned at once; the temporary file is the caller's to remove.
 func renameOverwrite(tmp, dst string) error {
-	err := os.Rename(tmp, dst)
+	return retryPublish(func() error { return os.Rename(tmp, dst) })
+}
+
+// 临时占用时仅重试发布步骤。需要核对旧文件的调用方每次都在回调中检查。
+func retryPublish(publish func() error) error {
+	err := publish()
 	for attempt := 0; err != nil && transientRenameError(err) && attempt < 4; attempt++ {
 		time.Sleep(time.Duration(5<<attempt) * time.Millisecond)
-		err = os.Rename(tmp, dst)
+		err = publish()
 	}
 	return err
 }
