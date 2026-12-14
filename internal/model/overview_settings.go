@@ -1,13 +1,176 @@
 package model
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
 
 // SettingsVersion is the layout version of settings.json. A file from a newer
 // version is not read, and is backed up before anything overwrites it.
-const SettingsVersion = 1
+const SettingsVersion = 2
+
+// Appearance theme, density, text-size and font choices. Empty values are the
+// defaults (light, standard, standard, existing serif UI font), so an older
+// settings.json without an appearance section reads as the original look.
+const (
+	AppearanceThemeLight        = "light"
+	AppearanceThemeDark         = "dark"
+	AppearanceThemeSystem       = "system"
+	AppearanceThemeHighContrast = "high_contrast"
+
+	AppearanceDensityStandard = "standard"
+	AppearanceDensityCompact  = "compact"
+
+	AppearanceFontScaleStandard = "standard"
+	AppearanceFontScaleLarge    = "large"
+
+	AppearanceFontSerif  = "serif"
+	AppearanceFontYaHei  = "yahei"
+	AppearanceFontSystem = "system"
+	AppearanceFontMono   = "mono"
+)
+
+// AppearanceSettings is the appearance section of settings.json.
+type AppearanceSettings struct {
+	Theme     string `json:"theme,omitempty"`
+	Density   string `json:"density,omitempty"`
+	FontScale string `json:"font_scale,omitempty"`
+	Font      string `json:"font,omitempty"`
+}
+
+// Normalize turns unknown values into defaults and keeps canonical defaults
+// empty, so a default appearance stays compact in the file.
+func (a AppearanceSettings) Normalize() AppearanceSettings {
+	switch a.Theme {
+	case AppearanceThemeDark, AppearanceThemeSystem, AppearanceThemeHighContrast:
+	case AppearanceThemeLight:
+		a.Theme = ""
+	default:
+		a.Theme = ""
+	}
+	switch a.Density {
+	case AppearanceDensityCompact:
+	default:
+		a.Density = ""
+	}
+	switch a.FontScale {
+	case AppearanceFontScaleLarge:
+	default:
+		a.FontScale = ""
+	}
+	switch a.Font {
+	case AppearanceFontYaHei, AppearanceFontSystem, AppearanceFontMono:
+	default:
+		a.Font = ""
+	}
+	return a
+}
+
+// EffectiveTheme is the chosen theme, with the empty value meaning light.
+func (a AppearanceSettings) EffectiveTheme() string {
+	switch a.Theme {
+	case AppearanceThemeDark, AppearanceThemeSystem, AppearanceThemeHighContrast:
+		return a.Theme
+	}
+	return AppearanceThemeLight
+}
+
+// EffectiveDensity is the chosen density, with the empty value meaning standard.
+func (a AppearanceSettings) EffectiveDensity() string {
+	if a.Density == AppearanceDensityCompact {
+		return AppearanceDensityCompact
+	}
+	return AppearanceDensityStandard
+}
+
+// EffectiveFontScale is the chosen text size, with the empty value meaning standard.
+func (a AppearanceSettings) EffectiveFontScale() string {
+	if a.FontScale == AppearanceFontScaleLarge {
+		return AppearanceFontScaleLarge
+	}
+	return AppearanceFontScaleStandard
+}
+
+// EffectiveFont is the chosen font family, with the empty value meaning the
+// existing serif UI font.
+func (a AppearanceSettings) EffectiveFont() string {
+	switch a.Font {
+	case AppearanceFontYaHei, AppearanceFontSystem, AppearanceFontMono:
+		return a.Font
+	}
+	return AppearanceFontSerif
+}
+
+// IsDefault reports whether the appearance is the default look.
+func (a AppearanceSettings) IsDefault() bool { return a.Normalize() == AppearanceSettings{} }
+
+// WindowPlacement is a window's remembered outer rectangle in DIPs. The zero
+// value is not a valid placement; Width and Height must be positive.
+type WindowPlacement struct {
+	X         int  `json:"x"`
+	Y         int  `json:"y"`
+	Width     int  `json:"width"`
+	Height    int  `json:"height"`
+	Maximized bool `json:"maximized,omitempty"`
+}
+
+// Valid reports whether the placement has a positive size.
+func (p WindowPlacement) Valid() bool { return p.Width > 0 && p.Height > 0 }
+
+// WindowSettings is the windows section of settings.json: the remembered
+// placement of the main window and of each child window, keyed by the stable
+// window key used by openWindow.
+type WindowSettings struct {
+	Main     *WindowPlacement           `json:"main,omitempty"`
+	Children map[string]WindowPlacement `json:"children,omitempty"`
+}
+
+// Clone returns a deep copy.
+func (w WindowSettings) Clone() WindowSettings {
+	out := WindowSettings{}
+	if w.Main != nil {
+		m := *w.Main
+		out.Main = &m
+	}
+	if len(w.Children) > 0 {
+		out.Children = make(map[string]WindowPlacement, len(w.Children))
+		for k, v := range w.Children {
+			out.Children[k] = v
+		}
+	}
+	return out
+}
+
+// Normalize drops invalid placements and empty children.
+func (w *WindowSettings) Normalize() {
+	if w.Main != nil && !w.Main.Valid() {
+		w.Main = nil
+	}
+	if len(w.Children) > 0 {
+		children := make(map[string]WindowPlacement, len(w.Children))
+		for k, v := range w.Children {
+			k = strings.TrimSpace(k)
+			if k == "" || !v.Valid() {
+				continue
+			}
+			children[k] = v
+		}
+		if len(children) > 0 {
+			w.Children = children
+		} else {
+			w.Children = nil
+		}
+	}
+}
+
+func settingsKnownKey(k string) bool {
+	switch k {
+	case "version", "favorite_adapters", "route_wizard_combos", "appearance", "windows":
+		return true
+	}
+	return false
+}
 
 // RouteNet is one destination network of a saved split-routing combination.
 type RouteNet struct {
@@ -42,9 +205,71 @@ func (c RouteWizardCombo) Clone() RouteWizardCombo {
 // the new fields still reads, and a file written by a newer version is only
 // replaced after an independent verified backup.
 type Settings struct {
-	Version           int                `json:"version,omitempty"`
-	FavoriteAdapters  []string           `json:"favorite_adapters,omitempty"` // adapter GUIDs, upper-case, deduplicated
-	RouteWizardCombos []RouteWizardCombo `json:"route_wizard_combos,omitempty"`
+	Version           int                 `json:"version,omitempty"`
+	FavoriteAdapters  []string            `json:"favorite_adapters,omitempty"` // adapter GUIDs, upper-case, deduplicated
+	RouteWizardCombos []RouteWizardCombo  `json:"route_wizard_combos,omitempty"`
+	Appearance        *AppearanceSettings `json:"appearance,omitempty"`
+	Windows           *WindowSettings     `json:"windows,omitempty"`
+
+	// Extra keeps unknown top-level fields from settings.json, such as the
+	// profile_preferences and recommendations another branch writes, so a
+	// load followed by a save does not silently drop them.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads the known fields and keeps every unknown top-level key
+// as raw JSON in Extra.
+func (s *Settings) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	type plain Settings
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*s = Settings(p)
+	s.Extra = nil
+	for k, v := range raw {
+		if settingsKnownKey(k) {
+			continue
+		}
+		if s.Extra == nil {
+			s.Extra = map[string]json.RawMessage{}
+		}
+		s.Extra[k] = append(json.RawMessage(nil), v...)
+	}
+	return nil
+}
+
+// MarshalJSON writes the known fields plus any preserved unknown fields.
+func (s Settings) MarshalJSON() ([]byte, error) {
+	type plain Settings
+	base, err := json.Marshal(plain(s))
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Extra) == 0 {
+		return base, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(base, &fields); err != nil {
+		return nil, err
+	}
+	for k, v := range s.Extra {
+		if settingsKnownKey(k) {
+			continue
+		}
+		if _, exists := fields[k]; exists {
+			continue
+		}
+		if len(v) == 0 || !json.Valid(v) {
+			continue
+		}
+		fields[k] = append(json.RawMessage(nil), v...)
+	}
+	return json.Marshal(fields)
 }
 
 // NormalizeGUID is the identity key of an adapter GUID: trimmed and upper
@@ -100,6 +325,37 @@ func (s *Settings) Normalize() {
 		combos = append(combos, c)
 	}
 	s.RouteWizardCombos = combos
+	if s.Appearance != nil {
+		a := s.Appearance.Normalize()
+		s.Appearance = &a
+	}
+	if s.Windows != nil {
+		w := s.Windows.Clone()
+		w.Normalize()
+		if w.Main == nil && len(w.Children) == 0 {
+			s.Windows = nil
+		} else {
+			s.Windows = &w
+		}
+	}
+}
+
+// AppearanceValue returns the normalized appearance, defaulting a nil section.
+func (s Settings) AppearanceValue() AppearanceSettings {
+	if s.Appearance == nil {
+		return AppearanceSettings{}
+	}
+	return s.Appearance.Normalize()
+}
+
+// WindowValue returns the normalized windows section, defaulting a nil section.
+func (s Settings) WindowValue() WindowSettings {
+	if s.Windows == nil {
+		return WindowSettings{}
+	}
+	w := s.Windows.Clone()
+	w.Normalize()
+	return w
 }
 
 // Clone returns a deep copy.
@@ -109,6 +365,20 @@ func (s Settings) Clone() Settings {
 	out.RouteWizardCombos = make([]RouteWizardCombo, 0, len(s.RouteWizardCombos))
 	for _, c := range s.RouteWizardCombos {
 		out.RouteWizardCombos = append(out.RouteWizardCombos, c.Clone())
+	}
+	if s.Appearance != nil {
+		a := *s.Appearance
+		out.Appearance = &a
+	}
+	if s.Windows != nil {
+		w := s.Windows.Clone()
+		out.Windows = &w
+	}
+	if len(s.Extra) > 0 {
+		out.Extra = make(map[string]json.RawMessage, len(s.Extra))
+		for k, v := range s.Extra {
+			out.Extra[k] = append(json.RawMessage(nil), v...)
+		}
 	}
 	return out
 }

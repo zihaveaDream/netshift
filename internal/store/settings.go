@@ -3,12 +3,17 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"netshift/internal/model"
 )
+
+// errSettingsNewer marks a settings.json written by a newer layout. It is
+// backed up and refused, never overwritten by this version.
+var errSettingsNewer = errors.New("设置文件版本高于当前支持版本")
 
 // SettingsFile is the optional preferences file next to ip.dat, created on
 // demand when a favorite or a named wizard combination is saved.
@@ -33,13 +38,28 @@ func decodeSettings(raw []byte) (model.Settings, error) {
 		return model.Settings{}, fmt.Errorf("设置文件无法解析：%w", err)
 	}
 	if s.Version > model.SettingsVersion {
-		return model.Settings{}, fmt.Errorf("设置文件版本 %d 高于本程序支持的 %d", s.Version, model.SettingsVersion)
+		return model.Settings{}, fmt.Errorf("设置文件版本 %d 高于本程序支持的 %d：%w", s.Version, model.SettingsVersion, errSettingsNewer)
 	}
 	if s.Version <= 0 {
 		s.Version = model.SettingsVersion
 	}
 	s.Normalize()
 	return s, nil
+}
+
+// rawSettingsVersion reads the version field of a JSON object without
+// applying defaults: a missing field is version 0 (older than the first
+// explicit version), which still counts as an old layout to back up on its
+// first structural upgrade.
+func rawSettingsVersion(raw []byte) int {
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var v struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0
+	}
+	return v.Version
 }
 
 // LoadSettings reads settings.json. A missing or empty file is an empty
@@ -62,6 +82,20 @@ func (s *Store) LoadSettings() (model.Settings, error) {
 	}
 	settings, derr := decodeSettings(raw)
 	if derr == nil {
+		if rawSettingsVersion(raw) >= model.SettingsVersion {
+			return settings, nil
+		}
+		// First structural upgrade of an older file: validate the decoded
+		// content, keep a verified byte-for-byte backup, then write the
+		// upgraded file atomically and read it back before using it.
+		backup, berr := s.backupSettings(raw)
+		if berr != nil {
+			return empty, fmt.Errorf("%s 是旧版布局且无法备份（%v），已保留原文件不升级", SettingsFile, berr)
+		}
+		settings.Version = model.SettingsVersion
+		if err := s.writeSettingsAtomic(settings); err != nil {
+			return empty, fmt.Errorf("%s 已备份为 %s，但旧版布局升级失败（%v），原文件保持不变", SettingsFile, filepath.Base(backup), err)
+		}
 		return settings, nil
 	}
 	backup, berr := s.backupSettings(raw)
@@ -107,14 +141,52 @@ func (s *Store) SaveSettings(settings model.Settings) error {
 	}
 	settings.Version = model.SettingsVersion
 	if raw, err := os.ReadFile(path); err == nil {
-		if _, derr := decodeSettings(raw); derr != nil {
+		existing, derr := decodeSettings(raw)
+		if derr != nil {
+			if errors.Is(derr, errSettingsNewer) {
+				return fmt.Errorf("%s 版本高于本程序支持的版本，未保存以免降级覆盖（原文件保持不变）：%v", SettingsFile, derr)
+			}
 			if _, berr := s.backupSettings(raw); berr != nil {
 				return fmt.Errorf("%s 无法读取且无法备份（%v），已阻止覆盖以免丢失原文件；请手动备份或处理后重试", SettingsFile, berr)
+			}
+		} else {
+			// Preserve unknown top-level fields of the file even when the
+			// caller did not load them into settings first.
+			settings.Extra = mergeSettingsExtra(settings.Extra, existing.Extra)
+			if rawSettingsVersion(raw) < model.SettingsVersion {
+				if _, berr := s.backupSettings(raw); berr != nil {
+					return fmt.Errorf("%s 是旧版布局且无法备份（%v），已阻止覆盖以免丢失原文件", SettingsFile, berr)
+				}
 			}
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	return s.writeSettingsAtomic(settings)
+}
+
+// mergeSettingsExtra keeps every unknown field of existing that settings does
+// not already carry; fields already present in settings take precedence.
+func mergeSettingsExtra(settings, existing map[string]json.RawMessage) map[string]json.RawMessage {
+	if len(existing) == 0 {
+		return settings
+	}
+	if settings == nil {
+		settings = map[string]json.RawMessage{}
+	}
+	for k, v := range existing {
+		if _, ok := settings[k]; ok {
+			continue
+		}
+		settings[k] = append(json.RawMessage(nil), v...)
+	}
+	return settings
+}
+
+// writeSettingsAtomic encodes settings, writes a temporary file exclusively,
+// reads it back verified, then renames it over the real file.
+func (s *Store) writeSettingsAtomic(settings model.Settings) error {
+	path := s.SettingsPath()
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	enc := json.NewEncoder(&buf)
@@ -187,5 +259,41 @@ func sameSettings(a, b model.Settings) bool {
 			}
 		}
 	}
+	if a.AppearanceValue() != b.AppearanceValue() {
+		return false
+	}
+	aw, bw := a.WindowValue(), b.WindowValue()
+	if (aw.Main == nil) != (bw.Main == nil) {
+		return false
+	}
+	if aw.Main != nil && *aw.Main != *bw.Main {
+		return false
+	}
+	if len(aw.Children) != len(bw.Children) {
+		return false
+	}
+	for k, v := range aw.Children {
+		if bw.Children[k] != v {
+			return false
+		}
+	}
+	if len(a.Extra) != len(b.Extra) {
+		return false
+	}
+	for k, v := range a.Extra {
+		w, ok := b.Extra[k]
+		if !ok || !sameRawJSON(v, w) {
+			return false
+		}
+	}
 	return true
+}
+
+// sameRawJSON compares two JSON values regardless of whitespace.
+func sameRawJSON(a, b json.RawMessage) bool {
+	var ac, bc bytes.Buffer
+	if json.Compact(&ac, a) != nil || json.Compact(&bc, b) != nil {
+		return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+	}
+	return bytes.Equal(ac.Bytes(), bc.Bytes())
 }
