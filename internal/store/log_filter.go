@@ -79,40 +79,11 @@ func splitLogRecords(text string) []logRecord {
 }
 
 func parseLogRecord(lines []string) logRecord {
-	rec := logRecord{text: strings.Join(lines, "\n")}
-	field := func(line, label string) string {
-		i := strings.Index(line, label)
-		if i < 0 {
-			return ""
-		}
-		return strings.TrimSpace(line[i+len(label):])
+	var fields logExportFields
+	for _, line := range lines {
+		fields.add(line)
 	}
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		switch {
-		case strings.Contains(line, "时间："):
-			if rec.date == "" {
-				rec.date = field(line, "时间：")
-			}
-		case strings.Contains(line, "网卡："):
-			if rec.adapter == "" {
-				rec.adapter = field(line, "网卡：")
-			}
-		case strings.Contains(line, "操作："):
-			if rec.operation == "" {
-				rec.operation = field(line, "操作：")
-			}
-		}
-	}
-	if rec.operation == "" {
-		switch {
-		case strings.Contains(rec.text, "目标网段：") || strings.Contains(rec.text, "下一跳网关："):
-			rec.operation = "内网分流路由"
-		case strings.Contains(rec.text, "项目地点：") || strings.Contains(rec.text, "IP地址：") || strings.Contains(rec.text, "获取方式："):
-			rec.operation = "应用配置"
-		}
-	}
-	return rec
+	return logRecord{text: strings.Join(lines, "\n"), date: fields.date, adapter: fields.adapter, operation: fields.operationValue()}
 }
 
 // FilterLogText returns the records matching f joined as text, plus how many

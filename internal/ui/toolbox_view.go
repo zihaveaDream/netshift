@@ -304,7 +304,14 @@ func (a *App) LogView(c *ui.Context) {
 					hint(c, refusal)
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					quickChip(c, "导出完整日志", a.Log.exporting, a.startLogExport)
+					if doc := a.Log.exportDoc; a.Log.exporting && doc != nil {
+						quickChip(c, "取消导出", doc.ctx.Err() != nil, func() {
+							doc.stop()
+							a.setStatus("正在取消导出…")
+						})
+					} else {
+						quickChip(c, "导出完整日志", a.Log.exporting || a.Log.ConfirmExport, a.startLogExport)
+					}
 					quickChip(c, rotLabel, false, func() {
 						if rotCfg.Enabled {
 							a.disableLogRotation()
@@ -388,15 +395,14 @@ func (a *App) LogView(c *ui.Context) {
 			doc := a.Log.exportDoc
 			a.Log.exportDoc = nil
 			a.Log.PendingExport = ""
+			a.Log.ConfirmExport = false
 			a.writeLogExport(path, doc, true)
 		case 0:
-			a.Log.exportDoc = nil
-			a.Log.PendingExport = ""
+			a.cancelPendingLogExport()
 			a.setStatus("已取消导出，原文件保持不变")
 		default:
 			if !a.Log.ConfirmExport {
-				a.Log.exportDoc = nil
-				a.Log.PendingExport = ""
+				a.cancelPendingLogExport()
 			}
 		}
 	}
