@@ -472,7 +472,10 @@ func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) sta
 		Interval: staticPollEvery,
 		OnUpdate: func(list []netcfg.Adapter) { a.postAdapterRefreshIf(gen, list, overwriteForm) },
 	})
-	if len(res.List) > 0 {
+	if res.Showable() {
+		// Only a timely sample of the adapter goes to the UI: a late read, a
+		// cancelled wait, a missing adapter or a failed latest read would
+		// paint a picture the verdict does not vouch for.
 		a.postAdapterRefreshIf(gen, res.List, overwriteForm)
 	}
 	res.Superseded = !a.syncValid(gen)

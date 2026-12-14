@@ -159,6 +159,132 @@ func TestWaitAdapterStaticSuperseded(t *testing.T) {
 	}
 }
 
+// bareApp is an app with no window and no machine read: only the adapters
+// the test installs, for the tests that check what waitAdapterStatic hands
+// to the UI.
+func bareApp(t *testing.T, list []netcfg.Adapter) *App {
+	t.Helper()
+	app := &App{store: store.New(t.TempDir())}
+	useAdapters(app, list)
+	return app
+}
+
+// TestWaitAdapterStaticKeepsTheUIOnLateAndUnfoundResults checks what the
+// static wait hands to the UI at the end: only a timely sample that lists
+// the adapter. A read that comes back after the deadline (the coordinator's
+// case: a 65 ms read under a 10 ms limit), a read cut short by a
+// cancellation, a latest read that failed or that no longer lists the
+// adapter leaves the UI what it had; a partial sample that arrived in time
+// is shown, as the truth at the end of the wait.
+func TestWaitAdapterStaticKeepsTheUIOnLateAndUnfoundResults(t *testing.T) {
+	old := appliedEth()
+	old.IPv4 = []string{"192.0.2.2"}
+	target := configsvc.FullTarget(targetReq())
+	install := func(t *testing.T, app *App, readback func() ([]netcfg.Adapter, error)) {
+		t.Helper()
+		oldList, oldLimit, oldEvery := readbackList, staticPollLimit, staticPollEvery
+		readbackList, staticPollLimit, staticPollEvery = readback, 10*time.Millisecond, 2*time.Millisecond
+		t.Cleanup(func() { readbackList, staticPollLimit, staticPollEvery = oldList, oldLimit, oldEvery })
+	}
+	unchanged := func(t *testing.T, app *App) {
+		t.Helper()
+		if got := app.currentAdapter().CurrentIP(); got != "192.0.2.2" || app.adapter != "以太网" || app.Form.IP != "" {
+			t.Errorf("the UI moved to %q / adapter %q / form %q, want 192.0.2.2 untouched", got, app.adapter, app.Form.IP)
+		}
+	}
+
+	t.Run("late read", func(t *testing.T) {
+		app := bareApp(t, []netcfg.Adapter{old})
+		install(t, app, func() ([]netcfg.Adapter, error) {
+			time.Sleep(65 * time.Millisecond)
+			return []netcfg.Adapter{appliedEth()}, nil
+		})
+		res := app.waitAdapterStatic(target, true)
+		// The late sample is kept for diagnosis (Found), but is not showable.
+		if !res.Late || res.Status != configsvc.StatusTimeout || !res.Found || res.Showable() {
+			t.Errorf("verdict = %+v, want a late timeout that is not showable", res)
+		}
+		unchanged(t, app)
+	})
+
+	t.Run("cancelled during the read", func(t *testing.T) {
+		app := bareApp(t, []netcfg.Adapter{old})
+		install(t, app, func() ([]netcfg.Adapter, error) {
+			// Cancelled from inside the read, which then completes normally.
+			app.cancelAdapterSync()
+			return []netcfg.Adapter{appliedEth()}, nil
+		})
+		res := app.waitAdapterStatic(target, true)
+		if res.Status != configsvc.StatusCanceled || !res.Late || !res.Superseded || res.Showable() {
+			t.Errorf("verdict = %+v, want a cancelled, superseded wait", res)
+		}
+		unchanged(t, app)
+	})
+
+	t.Run("latest read failed, older sample only", func(t *testing.T) {
+		app := bareApp(t, []netcfg.Adapter{old})
+		calls := 0
+		install(t, app, func() ([]netcfg.Adapter, error) {
+			calls++
+			if calls == 1 {
+				// In time, partial: the UI is shown it as the wait goes.
+				return []netcfg.Adapter{staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"})}, nil
+			}
+			if calls == 2 {
+				// The UI changes meanwhile (a refresh of its own); the wait's
+				// final old list must not put its earlier sample back.
+				app.adapters[0].IPv4 = []string{"198.51.100.1"}
+			}
+			return nil, errors.New("read failed")
+		})
+		res := app.waitAdapterStatic(target, true)
+		if res.Status != configsvc.StatusUnknown || res.LatestOK || res.Found || !res.Seen || res.Failed == 0 || res.Showable() {
+			t.Errorf("verdict = %+v, want unknown on a failed latest read", res)
+		}
+		if got := app.currentAdapter().CurrentIP(); got != "198.51.100.1" {
+			t.Errorf("the wait's old sample %q was handed to the UI over its own state", got)
+		}
+	})
+
+	t.Run("adapter missing from the latest read", func(t *testing.T) {
+		app := bareApp(t, []netcfg.Adapter{old, {Name: "WLAN", Up: true, DHCP: true, IfType: 71}})
+		install(t, app, func() ([]netcfg.Adapter, error) {
+			return []netcfg.Adapter{{Name: "WLAN", Up: true, DHCP: true, IfType: 71}}, nil
+		})
+		res := app.waitAdapterStatic(target, false)
+		if res.Status != configsvc.StatusUnknown || res.Seen || res.Found || res.Showable() {
+			t.Errorf("verdict = %+v, want unknown with the adapter never listed", res)
+		}
+		unchanged(t, app)
+	})
+
+	t.Run("partial sample in time is shown", func(t *testing.T) {
+		app := bareApp(t, []netcfg.Adapter{old})
+		install(t, app, func() ([]netcfg.Adapter, error) {
+			return []netcfg.Adapter{staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"})}, nil
+		})
+		res := app.waitAdapterStatic(target, true)
+		if res.Status != configsvc.StatusPartial || !res.Showable() || res.Late {
+			t.Errorf("verdict = %+v, want an in-time partial that is showable", res)
+		}
+		if got := app.currentAdapter(); got.CurrentIP() != "192.168.1.10" || got.Gateways[0] != "192.168.1.254" || app.Form.IP != "192.168.1.10" {
+			t.Errorf("the UI did not take the in-time sample: %+v / form %q", got, app.Form.IP)
+		}
+	})
+
+	t.Run("verified sample is shown", func(t *testing.T) {
+		app := bareApp(t, []netcfg.Adapter{old})
+		install(t, app, func() ([]netcfg.Adapter, error) { return []netcfg.Adapter{appliedEth()}, nil })
+		res := app.waitAdapterStatic(target, true)
+		if res.Status != configsvc.StatusVerified || !res.Showable() {
+			t.Errorf("verdict = %+v", res)
+		}
+		if got := app.currentAdapter(); got.CurrentIP() != "192.168.1.10" || app.Form.IP != "192.168.1.10" {
+			t.Errorf("the UI did not take the verified sample: %+v / form %q", got, app.Form.IP)
+		}
+	})
+}
+
 // TestReportStaticRechecksGenerationOnTheUIThread checks the guard that
 // matters after the report is queued: a newer sync started between the
 // verdict and the callback running leaves the status bar, the log and the

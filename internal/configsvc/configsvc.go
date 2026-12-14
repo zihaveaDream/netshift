@@ -625,10 +625,25 @@ type Result struct {
 // Unverified renders the fields the read-back could not check.
 func (r Result) Unverified() []string { return r.Diff.Unverified() }
 
+// Showable reports whether the final sample is a timely, valid picture of
+// the adapter that the UI may show as the state now: the latest read
+// succeeded, listed the adapter and came back before the wait ended, and
+// the wait was not cancelled. A late read, a cancelled wait, an adapter the
+// latest read did not list, or a latest read that failed (leaving only an
+// older sample) leave the UI what it had; a partial or mismatching sample
+// that arrived in time is still the truth at the end of the wait and is
+// shown.
+func (r Result) Showable() bool {
+	return r.Found && !r.Late && r.Status != StatusCanceled
+}
+
 // Summary renders the outcome in one line, for the status bar.
 func (r Result) Summary() string {
 	switch r.Status {
 	case StatusCanceled:
+		if r.ReadErr != nil {
+			return "已取消；读取失败：" + errText(r.ReadErr)
+		}
 		return "已取消"
 	case StatusUnknown:
 		switch {
@@ -747,7 +762,9 @@ func Wait(ctx context.Context, target Target, readback func() ([]netcfg.Adapter,
 // sampleOnce takes a single read for a target with nothing to compare: the
 // adapter is looked up for the refresh, and the outcome is Unverified with
 // it (nothing was checked, and the Diff lists what could not be) or Unknown
-// without it. Elapsed covers the read itself.
+// without it. The context is checked after the read whatever it returned,
+// so a read that failed while the wait was cancelled or expired comes back
+// as that, with the read error kept and counted. Elapsed covers the read.
 func sampleOnce(ctx context.Context, target Target, readback func() ([]netcfg.Adapter, error), start time.Time, now func() time.Time) Result {
 	res := Result{AdapterName: target.Adapter, Status: StatusUnknown}
 	if err := ctx.Err(); err != nil {
@@ -756,25 +773,31 @@ func sampleOnce(ctx context.Context, target Target, readback func() ([]netcfg.Ad
 	}
 	list, err := readback()
 	res.Samples = 1
-	res.LatestOK, res.ReadErr, res.Sampled = err == nil, err, err == nil
+	res.LatestOK, res.Sampled = err == nil, err == nil
 	res.Elapsed = now().Sub(start)
 	if err != nil {
-		return res
+		res.ReadErr, res.Failed = err, 1
 	}
-	res.List = list
-	for _, ad := range list {
-		if ad.Name == target.Adapter {
-			res.Adapter, res.Seen, res.Found = ad, true, true
-			break
+	if err == nil {
+		res.List = list
+		for _, ad := range list {
+			if ad.Name == target.Adapter {
+				res.Adapter, res.Seen, res.Found = ad, true, true
+				break
+			}
 		}
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		// The read outlived the wait: the sample stays for diagnosis only.
+		// The read outlived the wait, or was cut short by its cancellation:
+		// whatever it returned stays for diagnosis only.
 		res.Late = true
 		res.Status = statusOfCtx(ctxErr)
 		if res.Found {
 			res.Diff = Compare(target, res.Adapter)
 		}
+		return res
+	}
+	if err != nil {
 		return res
 	}
 	if res.Found {
@@ -794,10 +817,18 @@ func statusOfCtx(err error) Status {
 // statusOf turns how the wait ended and what the latest sample says into
 // one Status. Only a wait that met its predicate on a fresh, in-time sample
 // with nothing left unverified is Verified; a sample that matched but came
-// after the deadline is a timeout, not a success.
+// after the deadline is a timeout, not a success. A deadline that had
+// already passed when the wait began is a timeout too (no read was taken,
+// whichever path took it), while Unknown is kept for reads that did happen
+// and could not show the adapter.
 func statusOf(aw netcfg.AwaitResult, diff Diff) Status {
 	if aw.Status == netcfg.AwaitCanceled {
 		return StatusCanceled
+	}
+	if aw.Status == netcfg.AwaitTimeout && aw.Samples == 0 {
+		// Expired before the first read: the same verdict as sampleOnce gives
+		// for a target with nothing to compare.
+		return StatusTimeout
 	}
 	if !aw.Found {
 		// No fresh sample of the adapter: an older one is a picture, not a verdict.

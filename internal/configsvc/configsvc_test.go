@@ -386,12 +386,13 @@ func TestWaitTimeoutTellsPartialFromMismatch(t *testing.T) {
 func TestWaitUnknownWhenTheAdapterIsNotInTheLatestSample(t *testing.T) {
 	target := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}})
 
-	// Never listed.
+	// Never listed: reads happened and the adapter was in none of them, which
+	// is an unknown read-back, not the timeout of a wait that never read.
 	rb := &scriptedReadback{samples: []netcfg.Adapter{{Name: "WLAN", Up: true}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	res := Wait(ctx, target, rb.read, Options{Interval: 5 * time.Millisecond})
-	if res.Status != StatusUnknown || res.Seen || res.Found || !res.LatestOK || res.Diff.Compared() != 0 {
+	if res.Status != StatusUnknown || res.Seen || res.Found || !res.LatestOK || res.Diff.Compared() != 0 || res.Samples == 0 || res.Late {
 		t.Errorf("never listed = %+v", res)
 	}
 	if s := res.Summary(); s != "回读未知：网卡 [以太网] 未出现在网卡列表中" {
@@ -609,11 +610,17 @@ func TestWaitCancellationIsControllable(t *testing.T) {
 		t.Errorf("pre-cancelled = %+v calls=%d", res, rb.calls)
 	}
 
-	// Expired before the wait: likewise, and Unknown says no read was taken.
+	// Expired before the wait: no read is taken, and the verdict is the
+	// same whichever path would have taken it: a deadline that was already
+	// gone is a verification timeout, not an unknown read-back (the earlier
+	// assertion here said Unknown for a comparable target and Timeout for
+	// one with nothing to compare; the two paths now agree, and Unknown is
+	// kept for reads that did happen and could not show the adapter).
 	ctx2, cancel2 := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel2()
 	res = Wait(ctx2, target, rb.read, Options{})
-	if res.Status != StatusUnknown || res.Samples != 0 || rb.calls != 0 || res.Summary() != "回读未知：等待已结束，未读取网卡列表" {
+	if res.Status != StatusTimeout || res.Samples != 0 || rb.calls != 0 || res.Found || res.Late ||
+		res.Summary() != "验证超时：等待已结束，未读取网卡列表" {
 		t.Errorf("pre-expired = %+v calls=%d", res, rb.calls)
 	}
 	// The same for a target with nothing to compare.
@@ -696,6 +703,105 @@ func TestSampleOnceElapsedCoversTheRead(t *testing.T) {
 		Options{Now: clock})
 	if res.Elapsed != 7*time.Millisecond {
 		t.Errorf("elapsed = %v, want the 7ms between start and the end of the read", res.Elapsed)
+	}
+}
+
+// TestSampleOnceChecksContextAfterAFailedRead is the regression for a
+// single read that failed while the wait was being cancelled: the
+// cancellation must win over the read error (the caller moved on), with
+// the read error kept and counted; an ordinary failed read stays Unknown.
+func TestSampleOnceChecksContextAfterAFailedRead(t *testing.T) {
+	auto := DNSTarget("以太网", nil)
+
+	// Cancelled during the read, which then fails.
+	ctx, cancel := context.WithCancel(context.Background())
+	res := Wait(ctx, auto, func() ([]netcfg.Adapter, error) {
+		cancel()
+		return nil, errors.New("test read error")
+	}, Options{})
+	if res.Status != StatusCanceled || !res.Late || res.Failed != 1 || res.Samples != 1 || res.ReadErr == nil ||
+		res.ReadErr.Error() != "test read error" || res.LatestOK || res.Sampled || res.Found || res.List != nil {
+		t.Errorf("cancelled with a read error = %+v", res)
+	}
+	if s := res.Summary(); s != "已取消；读取失败：test read error" {
+		t.Errorf("summary = %q", s)
+	}
+	// Cancelled during the read, which then succeeds: the sample is kept
+	// for diagnosis, still not a verdict.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	res = Wait(ctx2, auto, func() ([]netcfg.Adapter, error) {
+		cancel2()
+		return []netcfg.Adapter{staticSample("192.168.1.10", "255.255.255.0", nil, nil)}, nil
+	}, Options{})
+	if res.Status != StatusCanceled || !res.Late || res.Failed != 0 || !res.Found || res.Diff.Compared() != 0 || res.Summary() != "已取消" {
+		t.Errorf("cancelled with a good read = %+v", res)
+	}
+
+	// An ordinary failed read: Unknown, counted, not late, error kept.
+	res = Wait(context.Background(), auto, func() ([]netcfg.Adapter, error) {
+		return nil, errors.New("plain failure")
+	}, Options{})
+	if res.Status != StatusUnknown || res.Late || res.Failed != 1 || res.Samples != 1 || res.ReadErr == nil || res.List != nil {
+		t.Errorf("plain failure = %+v", res)
+	}
+	if s := res.Summary(); s != "回读未知：读取网卡列表失败（plain failure）" {
+		t.Errorf("summary = %q", s)
+	}
+
+	// The deadline passes during the read, which then fails: a late timeout
+	// with the error kept, the same shape as the main wait gives.
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel3()
+	res = Wait(ctx3, auto, func() ([]netcfg.Adapter, error) {
+		time.Sleep(30 * time.Millisecond)
+		return nil, errors.New("slow failure")
+	}, Options{})
+	if res.Status != StatusTimeout || !res.Late || res.Failed != 1 || res.ReadErr == nil || res.Samples != 1 {
+		t.Errorf("deadline during a failing read = %+v", res)
+	}
+	if s := res.Summary(); s != "验证超时：读取在等待结束后才返回，不作判定" {
+		t.Errorf("summary = %q", s)
+	}
+	// The main wait gives the same for a comparable target.
+	target := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}})
+	ctx4, cancel4 := context.WithCancel(context.Background())
+	res = Wait(ctx4, target, func() ([]netcfg.Adapter, error) {
+		cancel4()
+		return nil, errors.New("test read error")
+	}, Options{})
+	if res.Status != StatusCanceled || !res.Late || res.Failed != 1 || res.ReadErr == nil || res.Summary() != "已取消；读取失败：test read error" {
+		t.Errorf("main wait cancelled with a read error = %+v", res)
+	}
+}
+
+// TestResultShowable pins which final samples the UI may show as the state
+// now: one that arrived in time and lists the adapter, whatever it says
+// about the target, and nothing else.
+func TestResultShowable(t *testing.T) {
+	cases := []struct {
+		name string
+		res  Result
+		want bool
+	}{
+		{"verified", Result{Status: StatusVerified, Found: true}, true},
+		{"partially verified", Result{Status: StatusPartialVerified, Found: true}, true},
+		{"unverified", Result{Status: StatusUnverified, Found: true}, true},
+		{"partial at the deadline, in time", Result{Status: StatusPartial, Found: true}, true},
+		{"mismatch at the deadline, in time", Result{Status: StatusMismatch, Found: true}, true},
+		{"late read that matched", Result{Status: StatusTimeout, Found: true, Late: true}, false},
+		{"expired before any read", Result{Status: StatusTimeout}, false},
+		{"cancelled after an in-time read", Result{Status: StatusCanceled, Found: true}, false},
+		{"cancelled during the read", Result{Status: StatusCanceled, Found: true, Late: true}, false},
+		{"latest read failed, older sample only", Result{Status: StatusUnknown, Seen: true, Found: false, LatestOK: false, Sampled: true}, false},
+		{"adapter missing from the latest read", Result{Status: StatusUnknown, Seen: false, Found: false, LatestOK: true}, false},
+		{"every read failed", Result{Status: StatusUnknown}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.res.Showable() != tc.want {
+				t.Errorf("Showable() = %v, want %v", tc.res.Showable(), tc.want)
+			}
+		})
 	}
 }
 
