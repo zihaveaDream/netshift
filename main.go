@@ -16,6 +16,7 @@ import (
 
 	"netshift/internal/assets"
 	"netshift/internal/netcfg"
+	"netshift/internal/store"
 	appui "netshift/internal/ui"
 )
 
@@ -68,11 +69,17 @@ func main() {
 		return
 	}
 
-	// The window comes up before anything is read: the app shell is built
-	// without I/O, shown, and then loads the profiles, the history, the
-	// computer name and the adapters in the background (app.Start), with the
-	// status bar saying so until the first load is applied.
-	app := appui.NewShell(dir, version)
+	// 在后台加载与自动记录开始前选定本次运行的唯一存储目录。
+	location, err := store.StartupLocation(dir)
+	if err != nil {
+		netcfg.MessageBox(appTitle, err.Error())
+		if !location.Pending {
+			return
+		}
+		location.Problem = err.Error()
+	}
+	app := appui.NewShell(location.Dir, version)
+	app.DataLocation = location
 	if err := app.LoadAppearance(); err != nil {
 		log.Printf("外观设置读取失败，使用默认外观：%v", err)
 	}

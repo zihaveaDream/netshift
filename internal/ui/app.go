@@ -506,7 +506,9 @@ type App struct {
 	Env EnvironmentState
 	// Appearance is the appearance settings window's state and the active
 	// palette/system-probe boundary (appearance_state.go).
-	Appearance AppearanceState
+	Appearance      AppearanceState
+	DataLocation    store.DataLocation
+	confirmDataMove bool
 
 	// work holds the main window's per-GUID drafts and responsive layout
 	// state, paste the smart paste preview, and keys the form undo stack.

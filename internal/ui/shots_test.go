@@ -216,6 +216,8 @@ func TestCaptureFrames(t *testing.T) {
 				app.envStartNew()
 				app.Env.Draft.Name = "办公双网卡"
 			case "appearance":
+				// 截图只展示构造路径，避免泄露测试进程的绝对目录。
+				app.DataLocation.Dir = `C:\NetShift`
 				app.setStatus("就绪")
 			case "advanced-ip":
 				app.Adv.Tab = 0

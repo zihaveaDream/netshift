@@ -1,0 +1,95 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *App) dataDirectoryPanel(c *ui.Context) {
+	if a.store == nil {
+		return
+	}
+	loc := a.DataLocation
+	if loc.Dir == "" {
+		loc.Dir = a.store.Dir
+	}
+	mode := "便携版"
+	if loc.Installed {
+		mode = "安装版"
+	}
+	if strings.EqualFold(loc.UserDir, a.store.Dir) {
+		mode += " · 当前账户"
+	}
+	panel(c, "数据目录", 0, func() {
+		hint(c, mode+"："+loc.Dir)
+		if loc.Problem != "" {
+			note(c, loc.Problem)
+		}
+		if loc.Migrated {
+			hint(c, "迁移已完成，原目录文件已保留。")
+		}
+		if loc.Pending {
+			hint(c, "下次启动时迁移至："+loc.UserDir)
+		}
+		ui.Row(c).Wrap().Gap(rowGap).Children(func() {
+			button(c, "打开数据目录", 136, func() {
+				st, err := os.Stat(a.store.Dir)
+				if os.IsNotExist(err) {
+					a.setStatus("数据目录将在首次保存时创建")
+					return
+				}
+				if err != nil {
+					a.setStatus("读取目录失败：" + err.Error())
+					return
+				}
+				if !st.IsDir() {
+					a.setStatus("数据路径不是目录")
+					return
+				}
+				if err := mygo.Shell.OpenPath(a.store.Dir); err != nil {
+					a.setStatus("打开目录失败：" + err.Error())
+				}
+			})
+			if loc.UserDir != "" && strings.EqualFold(loc.Dir, a.store.Dir) && !strings.EqualFold(loc.UserDir, loc.Dir) {
+				if loc.Pending {
+					button(c, "取消迁移计划", 150, func() { a.changeMigration(false) }).Disabled(a.busyNow())
+				} else {
+					button(c, "迁移至当前账户…", 166, func() { a.confirmDataMove = true }).Disabled(a.busyNow())
+				}
+			}
+		})
+	})
+}
+
+func (a *App) dataDirectoryDialog(c *ui.Context) {
+	if !a.confirmDataMove {
+		return
+	}
+	message := fmt.Sprintf("源目录：%s\n目标：%s\n\n下次启动前复制方案、设置、租约历史、环境、配置快照和当前日志。原文件保留，目标目录已存在时停止。只在全部备份与回读校验通过后切换。", a.DataLocation.Dir, a.DataLocation.UserDir)
+	if ui.AlertDialog(c, &a.confirmDataMove, "确认数据迁移", message, "取消", "安排迁移") == 1 {
+		a.changeMigration(true)
+	}
+}
+
+func (a *App) changeMigration(enable bool) {
+	if a.isClosed() || a.busyNow() || a.store == nil || !strings.EqualFold(a.DataLocation.Dir, a.store.Dir) {
+		a.setStatus("目录不可用或当前操作尚未完成，未更改迁移计划")
+		return
+	}
+	if err := a.DataLocation.ScheduleMigration(enable); err != nil {
+		a.DataLocation.Problem = err.Error()
+		a.setStatus("迁移计划保存失败：" + err.Error())
+		return
+	}
+	a.DataLocation.Problem = ""
+	a.DataLocation.Pending = enable
+	if enable {
+		a.setStatus("已安排下次启动时迁移，本次仍使用原目录")
+	} else {
+		a.setStatus("已取消迁移计划")
+	}
+}
