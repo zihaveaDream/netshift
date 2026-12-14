@@ -35,7 +35,7 @@
 - **Pre-Apply Safety & One-Click Rollback**: Automatically performs **ARP + ICMP dual IP conflict pre-check** before writing a static IP (filtering out all local NIC MAC addresses to prevent false positives). Automatically captures a live adapter snapshot before applying changes so you can recover in one click via **Rollback Last**.
 - **Multi-Site Presets, DHCP History & Multi-Subnet Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS; automatically tracks **DHCP Lease History** per NIC (defaults to 50 entries, configurable to any higher limit or unlimited, with one-click fill to static IP); built-in **Split Routing** supports selecting **multiple target subnets at once** (e.g. `10.0.0.0/8` + `172.16.0.0/12`) plus custom CIDR additions, direct-subnet detection, live command preview, and structured IPv4 route filtering & deletion.
 - **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (click any free host to fill it directly into the main static IP form), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
-- **System Tray Quick Switching**: Stays in the Windows notification area to display the active NIC, switch between up to 8 saved profiles, restore DHCP, or jump directly to Connectivity Diagnostics and Proxy/Hosts Manager.
+- **System tray**: View the active adapter, choose a pinned, matching, recent or frequently used preset, preview an environment switch, or restore DHCP.
 - **High-Contrast Typography & Adaptive Windows**: Features a minimalist obsidian-node icon, high-contrast Fluent grid tuned for Source Han Serif SC (`500 Medium / 700 Bold`), vertically centered single-line text & search inputs, and Per-Monitor-v2 DPI awareness. All windows automatically fit within the display work area across 125%–200% scaling without blur or clipping.
 - **Legacy Migration & Mojibake-Free Encoding**: Built-in unified text decoder (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE BOM`, `GBK/CP936`, and mixed-encoding lines) keeps Chinese text clean across `ip.dat` (saved with UTF-8 BOM for older Win10 Notepad safety), `ip_history.txt`, `network_config.log`, and system `hosts`.
 
@@ -97,7 +97,10 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | **Computer Info** | View and update Computer Name and Workgroup, generate random hostnames, and reboot computer with confirmation dialog (takes effect after restart) |
 | **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
 | **IPv4 & DNS** | Select automatic, manual, or unchanged settings independently for IP and DNS. Supports DHCP with manual DNS, quick fills, conflict checks, change previews, read-back verification, and rollback. |
-| **System Tray** | Shows active adapter, clicks to restore main window, quick-switches up to 8 saved presets, restores DHCP, and launches Diagnostics or Proxy/Hosts Manager |
+| **Live settings and drafts** | Compare changes with current readings. Keep separate drafts by adapter GUID for this session, revert individual changes or discard them all. Preview pasted settings before filling the form. |
+| **System Tray** | Click to restore the main window. Right-click to select an adapter, browse matching profiles, preview an environment switch, restore DHCP or open tools. |
+
+Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in common-profile order, `Ctrl+Z` to undo a form edit and `Ctrl+Enter` to preview changes. `Ctrl+O` opens presets and `Ctrl+S` saves the current configuration. `Ctrl+H`, `Ctrl+D` and `Ctrl+L` open configuration history, DHCP history and the operation log respectively.
 
 ### Advanced Options (4 Tabs)
 
@@ -108,7 +111,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 
 ### Presets Manager (`ip.dat`)
 
-- Save, rename in place, save as new, delete, reload, load into main form, or apply immediately; real-time search across profile name, site location, IP, gateway, and computer name.
+- Pin, favorite, annotate, label or duplicate profiles, change sites in bulk and identify duplicate settings. Search across all addresses, gateways and DNS servers. Review the reasons for recommendations and bind, ignore or remove matches. Profile preferences, recommendation rules, window positions and appearance share `settings.json`.
 - **Site Inheritance**: Click **Inherit Same-Site Settings** to reuse the mask, gateway, and DNS from the most-used profile at the same site while keeping or editing your host IP.
 - **Legacy Import**: When `ip.dat` is absent, NetShift verifies a byte-for-byte backup of `ip_history.txt`, saves and reads back the profiles, then archives the original. A failed write leaves the original and backup intact. Retries reuse identical backups. Skipped or incomplete records are reported with counts, sample line numbers and reasons.
 
@@ -125,7 +128,8 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | **Intranet Split Routing** | Keeps the default route by default. Select multiple subnets or enter custom CIDRs, optionally persist routes, and review the plan. NetShift checks the adapter and routing table, skips existing and directly connected routes, and verifies additions before any requested removal of the selected adapter’s matching default route. Undo the last split, filter and remove individual routes, or view and copy the raw table. |
 | **DHCP Lease History** | Automatically records valid DHCP IP/mask/gateway/DNS leases per NIC into `dhcp_history.json` (defaults to 50 entries; configurable to any positive number or unlimited); supports search, per-adapter filtering, manual capture, one-click fill into the static IP form, single/all copy, and confirmed clear |
 | **Proxy & Hosts Manager** | **System Proxy**: Reads/writes HKCU `Internet Settings` and broadcasts `InternetSetOptionW` so browsers pick up changes immediately, with `:7890`/`:10809`/LAN-bypass chips and one-click disable; **Hosts Manager**: Structured list with search, checkbox enable/disable, add/delete rows, comment preservation, automatic `.netshift.bak` backup, and automatic DNS flush on save |
-| **Operation Log** | Reads the last 300 lines of `network_config.log` first. Load older entries on demand, copy the visible text, or copy the full file up to 64 MiB. The viewer identifies truncated lines and read limits. |
+| **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, fonts, text size and layout density. Saved positions adapt to the available displays. |
+| **Operation Log** | Starts with the last 300 lines of `network_config.log`. Load older entries, filter by date, adapter or action, copy the visible text or export the full log. Optional rotation applies to the current session and is off by default. |
 
 ---
 
