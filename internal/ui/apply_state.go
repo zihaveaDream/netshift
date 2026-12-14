@@ -453,7 +453,7 @@ func (a *App) applyExecutor() configsvc.Executor {
 		Write:         writeRequest,
 		WriteAddr:     writeAddress,
 		WriteGateways: writeGateway,
-		WriteDNS:      writeDNS,
+		WriteDNS:      dnsWriteRequest,
 		Read:          readbackList,
 		SaveSnapshot:  a.Apply.snapshot,
 	}
@@ -508,10 +508,17 @@ func applyDoneWords(in configsvc.Intent) string {
 	case "网关页":
 		return fmt.Sprintf("已应用 %d 个网关", len(in.Request.Gateways))
 	case "DNS 页":
-		if len(in.Request.DNS) == 0 {
+		switch in.Request.ResolveDNS() {
+		case model.ModeAuto:
 			return "已恢复自动获取 DNS"
+		case model.ModeKeep:
+			return "DNS 保持不变"
+		case model.ModeManual:
+			if len(in.Request.DNS) == 0 {
+				return "已应用手动 DNS（无服务器）"
+			}
+			return fmt.Sprintf("已应用 %d 个 DNS 服务器", len(in.Request.DNS))
 		}
-		return fmt.Sprintf("已应用 %d 个 DNS 服务器", len(in.Request.DNS))
 	}
 	return "已应用配置到 [" + in.Request.Adapter + "]"
 }

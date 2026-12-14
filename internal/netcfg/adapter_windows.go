@@ -262,9 +262,18 @@ func Apply(r Request) ([]string, error) { return runAll(r.Commands) }
 // ApplyAddresses runs only the address commands of r.
 func ApplyAddresses(r Request) ([]string, error) { return runAll(r.AddressCommands) }
 
-// ApplyDNS sets only the DNS servers of an adapter.
+// ApplyDNS sets only the DNS servers of an adapter (the legacy server-list
+// form: an empty list means DHCP).
 func ApplyDNS(adapter string, servers []string) ([]string, error) {
 	return runAll(func() ([]string, error) { return SetDNSCommands(adapter, servers) })
+}
+
+// ApplyDNSRequest applies only r's DNS mode: automatic hands DNS back to
+// DHCP, manual sets the recorded list (an empty manual list goes statically
+// to no server), and keep runs nothing. It validates every DNS command before
+// running the first one and never touches addressing or the metric.
+func ApplyDNSRequest(r Request) ([]string, error) {
+	return runAll(func() ([]string, error) { return DNSCommands(r) })
 }
 
 // ApplyGateway sets only the default gateway of an adapter.

@@ -152,10 +152,9 @@ func GatewayTarget(adapter string, gateways []model.Gateway) Target {
 		Gateways: append([]model.Gateway(nil), gateways...), Scope: ScopeGateways}
 }
 
-// DNSTarget is the target of netcfg.ApplyDNS under its legacy semantics
-// (SetDNSCommands: no servers means source=dhcp): the DNS page, which does
-// not record a mode, applies as it always did. Addressing and the metric
-// are kept.
+// DNSTarget is the target of the legacy DNS write semantics
+// (SetDNSCommands: no servers means source=dhcp), kept for callers without an
+// explicit mode. Addressing and the metric are kept.
 func DNSTarget(adapter string, servers []string) Target {
 	return DNSTargetMode(adapter, (model.Profile{DNS: servers}).EffectiveDNSMode(), servers)
 }

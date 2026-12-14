@@ -79,7 +79,7 @@ const (
 	WriteFull      WriteKind = iota // netcfg.Apply: the addresses with their gateways, and DNS
 	WriteAddresses                  // netcfg.ApplyAddresses: the addresses with their gateways
 	WriteGateways                   // netcfg.ApplyGateways
-	WriteDNS                        // netcfg.ApplyDNS
+	WriteDNS                        // DNS-only, mode-aware (legacy list-only compatible)
 )
 
 // String names the kind for the report.
@@ -429,9 +429,13 @@ type Executor struct {
 	Write         func(netcfg.Request) ([]string, error)
 	WriteAddr     func(netcfg.Request) ([]string, error)
 	WriteGateways func(string, []model.Gateway) ([]string, error)
-	WriteDNS      func(string, []string) ([]string, error)
-	Read          func() ([]netcfg.Adapter, error)
-	SaveSnapshot  func(Plan, netcfg.Adapter) (string, error)
+	// WriteDNS accepts either the legacy list-only writer
+	// func(string, []string) ([]string, error) or the mode-aware
+	// func(netcfg.Request) ([]string, error); the latter receives the full
+	// request (DNSMode included) so the write matches the verified target.
+	WriteDNS     any
+	Read         func() ([]netcfg.Adapter, error)
+	SaveSnapshot func(Plan, netcfg.Adapter) (string, error)
 }
 
 // ExecuteOptions tunes the read-backs inside Execute.
@@ -614,7 +618,7 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	case WriteGateways:
 		ran, st.Err = ex.WriteGateways(live.Name, req.Gateways)
 	case WriteDNS:
-		ran, st.Err = ex.WriteDNS(live.Name, req.DNS)
+		ran, st.Err = executeDNSWrite(ex.WriteDNS, live.Name, req)
 	}
 	st.Commands = ran
 	o.Steps = append(o.Steps, st)
@@ -704,6 +708,21 @@ func (r *identityRead) read() ([]netcfg.Adapter, error) {
 func (r *identityRead) update([]netcfg.Adapter) {
 	if r.onUpdate != nil && r.haveFull {
 		r.onUpdate(r.full)
+	}
+}
+
+// executeDNSWrite calls the executor's DNS writer, accepting both the legacy
+// list-only seam and the mode-aware request seam.
+func executeDNSWrite(write any, name string, req netcfg.Request) ([]string, error) {
+	switch fn := write.(type) {
+	case nil:
+		return nil, fmt.Errorf("DNS 写入器未配置")
+	case func(netcfg.Request) ([]string, error):
+		return fn(req)
+	case func(string, []string) ([]string, error):
+		return fn(name, req.DNS)
+	default:
+		return nil, fmt.Errorf("不支持的 DNS 写入器类型：%T", write)
 	}
 }
 

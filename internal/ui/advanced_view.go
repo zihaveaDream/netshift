@@ -173,7 +173,33 @@ func (a *App) advancedGateways(c *ui.Context) {
 }
 
 func (a *App) advancedDNS(c *ui.Context) {
-	hint(c, "DNS 服务器按顺序写入：第 1 个为首选，其余为备用。")
+	mode := a.Form.DNSMode
+	if !mode.IsKnown() {
+		// A legacy form shows what applying it will mean (a list is manual,
+		// an empty one automatic); touching a radio records an explicit mode.
+		mode = (model.Profile{DNS: dnsRows(a.Adv.DNS)}).EffectiveDNSMode()
+	}
+	shown := mode
+	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.RadioGroup(c, func() {
+			ui.Radio(c, &mode, model.ModeAuto, "自动获取 DNS").FontSize(bodySize)
+			ui.Radio(c, &mode, model.ModeManual, "使用以下 DNS").FontSize(bodySize)
+			ui.Radio(c, &mode, model.ModeKeep, "DNS 保持不变").FontSize(bodySize)
+		}).Row().Gap(colGap)
+		hint(c, "自动获取由 DHCP 下发；手动按列表顺序写入；保持不变不改动 DNS")
+	})
+	if mode != shown {
+		a.Form.DNSMode = mode
+	}
+	manual := mode == model.ModeManual
+	switch mode {
+	case model.ModeManual:
+		hint(c, "DNS 服务器按顺序写入：第 1 个为首选，其余为备用。")
+	case model.ModeAuto:
+		hint(c, "当前为自动获取 DNS：下列列表不会写入，由 DHCP 下发。")
+	default:
+		hint(c, "当前 DNS 保持不变：本页不写入 DNS，下列列表仅是草稿。")
+	}
 	tableHeader(c, headerCol{"DNS", colDNS})
 	ui.Column(c).Gap(unit).Children(func() {
 		total := len(a.Adv.DNS)
@@ -181,7 +207,7 @@ func (a *App) advancedDNS(c *ui.Context) {
 			i := i
 			key := fmt.Sprintf("dns-row-%d", i)
 			listRow(c, key, i, total, func() {
-				inlineField(c, &a.Adv.DNS[i].Value, colDNS, rowH-4, bodySize).Placeholder("8.8.8.8")
+				inlineField(c, &a.Adv.DNS[i].Value, colDNS, rowH-4, bodySize).Disabled(!manual).Placeholder("8.8.8.8")
 			},
 				func() { a.moveRow(a.Adv.DNS, i, -1) },
 				func() { a.moveRow(a.Adv.DNS, i, +1) },
@@ -197,7 +223,7 @@ func (a *App) advancedDNS(c *ui.Context) {
 	})
 	ui.Divider(c)
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		inlineField(c, &a.Adv.Draft.Value, colDNS, rowH-2, bodySize).Placeholder("新增 DNS 服务器")
+		inlineField(c, &a.Adv.Draft.Value, colDNS, rowH-2, bodySize).Disabled(!manual).Placeholder("新增 DNS 服务器")
 		button(c, "添加", 84, func() {
 			d := strings.TrimSpace(a.Adv.Draft.Value)
 			if d == "" {
@@ -211,7 +237,7 @@ func (a *App) advancedDNS(c *ui.Context) {
 			a.Adv.DNS = append(a.Adv.DNS, AddressRow{Value: d})
 			a.Adv.Draft = AddressRow{}
 			a.setStatus("✓ 已添加 DNS " + d)
-		})
+		}).Disabled(!manual)
 	})
 }
 
