@@ -179,6 +179,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"environments", 1020, 720, app.EnvironmentsView},
 		{"appearance", 780, 720, app.AppearanceView},
 		{"quickfill", 720, 720, app.QuickFillView},
+		{"transfer", 860, 840, app.TransferView},
 		{"advanced-ip", advW, advH, app.AdvancedView},
 		{"advanced-gw", advW, advH, app.AdvancedView},
 		{"advanced-dns", advW, advH, app.AdvancedView},

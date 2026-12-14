@@ -145,6 +145,11 @@ func (s *Store) Load() ([]model.Profile, error) {
 // of silently losing that part on the next load. A profile with no update
 // time is stamped now, as before.
 func (s *Store) Save(profiles []model.Profile) error {
+	return s.SaveIfRevision(profiles, nil)
+}
+
+// SaveIfRevision 在导入预览和最终发布之间保护被外部修改的方案库。
+func (s *Store) SaveIfRevision(profiles []model.Profile, expected *ProfileRevision) error {
 	stamped := make([]model.Profile, 0, len(profiles))
 	for _, p := range profiles {
 		p = p.Clone()
@@ -173,6 +178,9 @@ func (s *Store) Save(profiles []model.Profile) error {
 	// shape, or one the new content does not change the shape of, needs none.
 	// Both sides are judged through the parser, never through a text search.
 	existing, err := os.ReadFile(s.profilePath())
+	if expected != nil && (err == nil || os.IsNotExist(err)) && revisionOf(existing, err == nil) != *expected {
+		return fmt.Errorf("方案库在预览后发生变化，请重新预览")
+	}
 	switch {
 	case err == nil && !fileHasModes(existing) && profilesHaveModes(stamped):
 		if _, err := s.backupBeforeMigration(existing, migrationNow()); err != nil {
@@ -207,7 +215,19 @@ func (s *Store) Save(profiles []model.Profile) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, s.profilePath()); err != nil {
+	publish := os.Rename
+	if expected != nil {
+		if !expected.present {
+			publish = renameNoReplace
+		} else {
+			raw, err := os.ReadFile(s.profilePath())
+			if err != nil || revisionOf(raw, true) != *expected {
+				_ = os.Remove(tmp)
+				return fmt.Errorf("方案库在发布前发生变化或读取失败，未覆盖，请重新预览")
+			}
+		}
+	}
+	if err := publish(tmp, s.profilePath()); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

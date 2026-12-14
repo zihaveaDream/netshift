@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"netshift/internal/model"
+	"netshift/internal/store"
 )
 
 // The name-conflict dialog's buttons are 取消, 自动编号 and 覆盖, in that
@@ -26,6 +27,10 @@ const (
 // every profile the load has not read; after Shutdown nothing is written
 // either.
 func (a *App) commitProfiles(next []model.Profile) error {
+	return a.commitProfilesIfRevision(next, nil)
+}
+
+func (a *App) commitProfilesIfRevision(next []model.Profile, expected *store.ProfileRevision) error {
 	if a.isClosed() {
 		return fmt.Errorf("程序已退出，未保存")
 	}
@@ -33,7 +38,7 @@ func (a *App) commitProfiles(next []model.Profile) error {
 		return fmt.Errorf("数据尚未加载完成，暂不能保存方案")
 	}
 	model.SortProfiles(next)
-	if err := a.store.Save(next); err != nil {
+	if err := a.store.SaveIfRevision(next, expected); err != nil {
 		return err
 	}
 	a.profiles = next
