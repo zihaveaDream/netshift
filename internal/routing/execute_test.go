@@ -1185,6 +1185,111 @@ func TestUndoDeleteVerifiesPersistentScope(t *testing.T) {
 	}
 }
 
+// TestCoordinatorForeignActiveWhileAddingPersistent reproduces the reported
+// block: another program puts the active route in while this run is about to
+// add it persistently. The command then reports 对象已存在 and the persistent
+// table has no copy. The foreign active route must stay: this run adds
+// nothing it can call its own, tries the add once, stops there, and leaves
+// no undo record.
+func TestCoordinatorForeignActiveWhileAddingPersistent(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	p.Persist = true
+	p.KeepDefault = true
+	p.Targets = p.Targets[:1]
+	foreign := RouteEntry{Dest: "10.0.0.0", Mask: "255.0.0.0", Gateway: "192.168.1.1", Interface: "192.168.1.10", Metric: "5"}
+	f.beforeCmd = func(cmd string) {
+		if strings.HasPrefix(cmd, "route add 10.0.0.0") {
+			f.active = append(f.active, foreign)
+		}
+	}
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	if len(f.commands) != 1 || f.commands[0] != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12 -p" {
+		t.Errorf("commands = %v, want the one add and nothing else", f.commands)
+	}
+	if !hasEntry(f.snapshot(), foreign) || len(f.persistent) != 0 {
+		t.Errorf("the foreign active route was removed or a persistent copy appeared: %+v / %+v", f.active, f.persistent)
+	}
+	s := run.Steps[0]
+	if s.State != StepFailed || s.Owned || s.Err == nil || !strings.Contains(s.Err.Error(), "对象已存在") || !strings.Contains(s.Err.Error(), "持久化未完成") {
+		t.Errorf("step = %v owned %v err %v", s.State, s.Owned, s.Err)
+	}
+	if run.Status == StatusVerified || run.Status == StatusNoChange || run.Record() != nil {
+		t.Errorf("status %v, record %+v", run.Status, run.Record())
+	}
+	for i, s := range run.Steps[1:] {
+		if s.Ran() {
+			t.Errorf("step %d ran after the stop: %+v", i+1, s)
+		}
+	}
+	if strings.Contains(run.Summary(), "已验证") || !strings.Contains(run.Summary(), "本次未变更任何路由") {
+		t.Errorf("summary = %q", run.Summary())
+	}
+}
+
+// TestExecuteForeignActiveWithEarlierOwnedAdd: when an earlier target was
+// genuinely added by this run and a later one turns out foreign (and its
+// persistent copy missing), only the earlier, owned route is rolled back;
+// the foreign one stays.
+func TestExecuteForeignActiveWithEarlierOwnedAdd(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	p.Persist = true
+	p.KeepDefault = true
+	foreign := RouteEntry{Dest: "172.16.0.0", Mask: "255.240.0.0", Gateway: "192.168.1.1", Interface: "192.168.1.10", Metric: "5"}
+	f.beforeCmd = func(cmd string) {
+		if strings.HasPrefix(cmd, "route add 172.16.0.0") {
+			f.active = append(f.active, foreign)
+		}
+	}
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	want := []string{"route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12 -p", "route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12 -p",
+		"route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12 -p"}
+	if strings.Join(f.commands, ";") != strings.Join(want, ";") {
+		t.Errorf("commands = %v", f.commands)
+	}
+	if !hasEntry(f.snapshot(), foreign) || hasActive(f.active, "10.0.0.0", "255.0.0.0", "192.168.1.1", "192.168.1.10") || len(f.persistent) != 0 {
+		t.Errorf("table = %+v / %+v, want the foreign 172.16.0.0/12 kept and this run's 10.0.0.0/8 gone", f.active, f.persistent)
+	}
+	if run.Status != StatusCompensated || run.Record() != nil || run.Steps[0].State != StepUndone || run.Steps[0].Owned {
+		t.Errorf("status %v, record %+v, step 0 = %v owned %v", run.Status, run.Record(), run.Steps[0].State, run.Steps[0].Owned)
+	}
+	if s := run.Steps[1]; s.State != StepFailed || s.Owned || !strings.Contains(s.Err.Error(), "持久化未完成") {
+		t.Errorf("step 1 = %v owned %v err %v", s.State, s.Owned, s.Err)
+	}
+	if s := run.Steps[2]; s.Ran() {
+		t.Errorf("step 2 = %v, want the run stopped", s.State)
+	}
+}
+
+// TestExecuteOwnedAddWhosePersistentWriteFailsIsCompensated is the opposite
+// case: the active route really is this run's (the command succeeded) but
+// the persistent copy did not land. The run owns the active route, says the
+// persistence is incomplete, stops, and removes its own route again.
+func TestExecuteOwnedAddWhosePersistentWriteFailsIsCompensated(t *testing.T) {
+	f := twoNicSystem()
+	f.skipPersistent = true // `route add … -p` leaves the persistent table alone
+	p := twoNicPlan()
+	p.Persist = true
+	p.KeepDefault = true
+	p.Targets = p.Targets[:1]
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	if run.Status != StatusCompensated || run.Record() != nil {
+		t.Fatalf("status %v, record %+v", run.Status, run.Record())
+	}
+	s := run.Steps[0]
+	if s.State != StepUndone || s.Owned || !strings.Contains(run.Err.Error(), "永久表未找到新路由") {
+		t.Errorf("step = %v owned %v, err %v", s.State, s.Owned, run.Err)
+	}
+	want := []string{"route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12 -p", "route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12 -p"}
+	if strings.Join(f.commands, ";") != strings.Join(want, ";") || hasActive(f.active, "10.0.0.0", "255.0.0.0", "192.168.1.1", "192.168.1.10") {
+		t.Errorf("commands = %v, table %+v", f.commands, f.active)
+	}
+	if !strings.Contains(run.Summary(), "撤销本次全部变更") || strings.Contains(run.Summary(), "本次未变更任何路由") {
+		t.Errorf("summary = %q", run.Summary())
+	}
+}
+
 // TestAdapterIdentityCheck: the identity a plan was made with must still be
 // there — same adapter, same interface index, same address — before anything
 // is written through it.

@@ -176,6 +176,7 @@ type Run struct {
 	Log        []string     // "> command" and what it printed, in order
 	Table      string       // the last table read
 	last       []RouteEntry // the entries of the last table read
+	owned      int          // steps whose change this run owned and gave back, or tried to
 	StartedAt  time.Time
 	FinishedAt time.Time
 }
@@ -307,6 +308,9 @@ func (r *Run) Summary() string {
 	case StatusVerified:
 		return fmt.Sprintf("✓ 网卡 [%s] 已执行 %d 步并回读验证：%s", r.Plan.Adapter, len(r.Commands()), strings.Join(r.Commands(), "；"))
 	case StatusCompensated:
+		if r.owned == 0 {
+			return fmt.Sprintf("✗ %v；本次未变更任何路由，无需撤销", r.Err)
+		}
 		return fmt.Sprintf("✗ %v；已按相反顺序撤销本次全部变更并回读确认，路由表恢复原状", r.Err)
 	case StatusPartial:
 		return fmt.Sprintf("✗ %v；%s；可用「撤销上次分流」重试或到路由表管理核对", r.Err, strings.Join(r.LeftNotes(), "；"))
@@ -523,17 +527,27 @@ func (x Executor) add(sr *StepRun, run *Run) bool {
 		sr.Err = fmt.Errorf("%s 已执行但回读未找到新路由", st.Command)
 		return false
 	}
+	if err != nil {
+		// 对象已存在: the route was put there by someone else between the
+		// read and the command. It is never this run's, whatever the
+		// persistent table says.
+		if st.Persistent && !presentPersistent(after, st.Target.Net, st.Target.Mask, p.Gateway) {
+			sr.State = StepFailed
+			sr.Err = fmt.Errorf("%s 报告对象已存在：该活动路由非本次添加，永久表没有该条目，持久化未完成；已停止后续操作，原活动条目保留", st.Command)
+			return false
+		}
+		sr.State = StepSkipped
+		sr.Note = "命令报告对象已存在：该路由非本次添加，回读确认存在（含永久条目），未计入本次变更"
+		return true
+	}
 	if st.Persistent && !presentPersistent(after, st.Target.Net, st.Target.Mask, p.Gateway) {
-		// The active route is this run's; the persistent copy did not land.
+		// The active route is this run's (the command succeeded); the
+		// persistent copy did not land. The run owns the active route and
+		// gives it back.
 		sr.State = StepFailed
 		sr.Owned = true
-		sr.Err = fmt.Errorf("%s 已执行但永久表未找到新路由", st.Command)
+		sr.Err = fmt.Errorf("%s 已执行但永久表未找到新路由，持久化未完成（活动条目为本次新增，将撤销）", st.Command)
 		return false
-	}
-	if err != nil {
-		sr.State = StepSkipped
-		sr.Note = "命令报告对象已存在：该路由非本次添加，回读确认存在，未计入本次变更"
-		return true
 	}
 	sr.State = StepDone
 	sr.Owned = true
@@ -612,7 +626,9 @@ func (x Executor) removeDefault(sr *StepRun, run *Run) bool {
 // compensate undoes every owned step up to and including failed, in reverse
 // order, reading each undo back; a step whose outcome is unknown is left
 // alone and reported. It reports whether every owned change was undone, and
-// whether any step is undetermined.
+// whether any step is undetermined. The number of owned steps is kept, so
+// the report can tell a run that never changed anything from one that gave
+// its changes back.
 func (x Executor) compensate(run *Run, failed int) (undone, undetermined bool) {
 	undone = true
 	for i := failed; i >= 0; i-- {
@@ -623,6 +639,7 @@ func (x Executor) compensate(run *Run, failed int) (undone, undetermined bool) {
 		if !sr.Owned {
 			continue
 		}
+		run.owned++
 		if !x.undoStep(sr, run) {
 			undone = false
 		}
