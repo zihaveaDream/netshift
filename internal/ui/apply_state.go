@@ -1,0 +1,665 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"netshift/internal/configsvc"
+	"netshift/internal/model"
+	"netshift/internal/netcfg"
+	"netshift/internal/netdiag"
+	"netshift/internal/store"
+	"netshift/internal/tasks"
+)
+
+// applyTaskTimeout bounds a whole apply: the netsh commands run under
+// netcfg's own timeout, the read-backs under theirs; this is the backstop
+// that ends a task whose steps or reads hang.
+const applyTaskTimeout = 90 * time.Second
+
+// ApplyState is the unified apply path's state: the write scheduler (one
+// write per adapter at a time), the plan awaiting confirmation in the
+// preview dialog, and the seams a test or a later batch can replace.
+type ApplyState struct {
+	tasks tasks.Scheduler
+
+	// Pending is the plan shown in the preview dialog, with the IP
+	// conflict pre-check's result once it ran.
+	Pending *pendingApply
+
+	// live reads the adapters for the preview's diff; nil means the
+	// read-back seam (readbackList).
+	live func() ([]netcfg.Adapter, error)
+	// exec replaces the system boundary wholesale in tests.
+	exec *configsvc.Executor
+	// snapshot is the persistent-snapshot hook 2E plugs in; nil means only
+	// the in-memory rollback snapshot is taken, which cannot fail.
+	snapshot func(configsvc.Plan, netcfg.Adapter) (string, error)
+	// confirm, when set, decides a plan in place of the default policy
+	// (dialog with a window, go-ahead without one).
+	confirm func(applyJob)
+	// checkConflict is the IP conflict pre-check; nil means netdiag's.
+	checkConflict func(ip string, localMACs map[string]bool, timeout time.Duration) netdiag.ConflictResult
+	// post replaces the delivery to the UI thread (a delayed queue in
+	// tests); nil means the window's queue, or inline without a window.
+	post func(func())
+}
+
+// applyJob is a plan with the UI's own additions: whether the refreshes
+// reload the form, the DHCP history's reason word, the verified status
+// line's head when the entry has a more specific one than the default, and
+// what to do on the UI thread once the plan is confirmed and on its way
+// (the form showing the profile it applies).
+type applyJob struct {
+	plan          configsvc.Plan
+	overwriteForm bool
+	history       string
+	done          string // "" = applyDoneWords
+	onConfirmed   func()
+}
+
+// pendingApply is the plan the preview dialog shows.
+type pendingApply struct {
+	Job      applyJob
+	Conflict *netdiag.ConflictResult // the pre-check's result, when one ran
+	Checking bool                    // the pre-check is running
+	Open     bool                    // the dialog is up
+}
+
+// submitPlan is the one entry every apply goes through (form, profile,
+// tray, advanced page, each page, DHCP restore, rollback). The adapters
+// are read live first: the plan is frozen against what the machine holds
+// now (never the UI's cache, which may say "nothing to do" about a state
+// that has moved on), an already satisfied target is reported without a
+// write, the IP conflict pre-check runs when the entry's policy asks for
+// it, and the plan is then either shown in the preview dialog (with a
+// window) or run (without one). Nothing here writes.
+func (a *App) submitPlan(job applyJob) {
+	plan := job.plan
+	if err := plan.Validate(); err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	live := a.Apply.live
+	if live == nil {
+		live = readbackList
+	}
+	a.async("正在读取网卡当前配置…", func() (string, error) {
+		list, err := live()
+		if err != nil {
+			return "", fmt.Errorf("读取网卡信息失败，未执行任何写入：%w", err)
+		}
+		decide := func() {
+			ad, found := plan.Identity.Find(list)
+			if !found {
+				if other, sameName := adapterByName(list, plan.Identity.Name); sameName {
+					a.setStatus(fmt.Sprintf("✗ 网卡 [%s] 身份已变化（名称相同但 GUID 不同），未执行任何写入", plan.Identity.Name))
+					_ = other
+					return
+				}
+				a.setStatus(fmt.Sprintf("✗ 网卡 [%s] 未出现在列表中，未执行任何写入", plan.Identity.Name))
+				return
+			}
+			if why := plan.Identity.Check(ad); why != "" {
+				a.setStatus(fmt.Sprintf("✗ 网卡 [%s] 身份已变化（%s），未执行任何写入", plan.Identity.Name, why))
+				return
+			}
+			job.plan = configsvc.NewPlan(plan.Intent, ad)
+			if job.plan.NothingToDo {
+				a.setStatus("✓ " + job.plan.Summary())
+				return
+			}
+			a.afterLiveRead(job)
+		}
+		a.deliver(decide, nil)
+		return "", nil
+	})
+}
+
+// afterLiveRead applies the entry's pre-check policy to a plan frozen
+// against the live state, then decides it.
+func (a *App) afterLiveRead(job applyJob) {
+	ip := ""
+	if job.plan.Intent.ConflictCheck && job.plan.Request.Adapter != "" && len(job.plan.Request.IPv4) > 0 {
+		ip = strings.TrimSpace(job.plan.Request.IPv4[0])
+	}
+	if ip != "" && a.Conflict.Enabled && a.main != nil {
+		// The form's static apply: the pre-check comes first, then the
+		// preview shows its result.
+		a.runConflictCheck(&pendingApply{Job: job, Checking: true}, ip)
+		return
+	}
+	a.decidePlan(&pendingApply{Job: job})
+}
+
+// runConflictCheck runs the IP conflict pre-check for pending off the UI
+// thread and then decides the plan with the result attached; a pending that
+// was replaced or cancelled meanwhile is left alone.
+func (a *App) runConflictCheck(pending *pendingApply, ip string) {
+	a.Apply.Pending = pending
+	localMACs := a.localMACSet()
+	check := a.Apply.checkConflict
+	if check == nil {
+		check = netdiag.CheckConflict
+	}
+	a.async("正在预检 "+ip+" 是否存在 IP 冲突…", func() (string, error) {
+		res := check(ip, localMACs, 1000*time.Millisecond)
+		decide := func() {
+			if a.Apply.Pending != pending {
+				return // superseded by another plan or a cancel
+			}
+			pending.Checking = false
+			pending.Conflict = &res
+			a.decidePlan(pending)
+		}
+		a.deliver(decide, nil)
+		return "", nil
+	})
+}
+
+// decidePlan either hands the plan to the policy override, shows it in the
+// preview dialog (bringing the main window forward, as the request may
+// have come from the tray or a child window), or runs it straight away
+// when there is no window to ask.
+func (a *App) decidePlan(pending *pendingApply) {
+	if a.Apply.confirm != nil {
+		a.Apply.Pending = nil
+		a.Apply.confirm(pending.Job)
+		return
+	}
+	if a.main == nil {
+		a.Apply.Pending = nil
+		a.runPlan(pending.Job)
+		return
+	}
+	a.showMainWindow()
+	pending.Open = true
+	a.Apply.Pending = pending
+	a.invalidateAll()
+}
+
+// confirmPendingPlan runs the plan the preview dialog showed.
+func (a *App) confirmPendingPlan() {
+	pending := a.Apply.Pending
+	a.Apply.Pending = nil
+	if pending == nil || pending.Checking {
+		return
+	}
+	a.runPlan(pending.Job)
+}
+
+// cancelPendingPlan drops the plan the preview dialog showed.
+func (a *App) cancelPendingPlan() {
+	a.Apply.Pending = nil
+	a.setStatus("已取消，未写入任何配置")
+}
+
+// ApplyBusy reports whether a write is running on any adapter: what 2F's
+// Loading/Shutdown asks before disabling controls or closing.
+func (a *App) ApplyBusy() bool { return a.Apply.tasks.Count() > 0 }
+
+// CancelApply ends the context of every running write (the read-back stops
+// at once, nothing further is claimed; the commands already sent to netsh
+// finish under their own timeout) and reports how many there were. The
+// finish path then releases each task, so a later Shutdown finds none.
+func (a *App) CancelApply() int { return a.Apply.tasks.CancelAll() }
+
+// applyReleaseGrace is how long a finished execution's callback may wait
+// in the UI queue before the task is released anyway (the queue is gone:
+// the application is shutting down). A variable so tests can shorten it.
+var applyReleaseGrace = 2 * time.Second
+
+// runPlan executes a confirmed plan: one write per adapter at a time, the
+// read-back's callbacks tied to the sync generation, and the outcome
+// handed to exactly one guarded UI-thread callback, which releases the
+// task once it has consumed it. The task stays valid until then; the
+// callback running, being cancelled, finding the window closed, or never
+// being run (the UI queue is gone) each release the task and the sync.
+func (a *App) runPlan(job applyJob) {
+	plan := job.plan
+	name := plan.Identity.Name
+	if name == "" {
+		name = plan.Request.Adapter
+	}
+	task, err := a.Apply.tasks.Begin(tasks.Key(plan.Identity.Key()), applyTaskTimeout)
+	if err != nil {
+		a.setStatus(fmt.Sprintf("✗ [%s] 正在应用其他配置，请稍候再试", name))
+		return
+	}
+	if job.onConfirmed != nil {
+		job.onConfirmed()
+	}
+	ctx, cancelSync, gen := a.armSync(task.Context(), applyTaskTimeout)
+	dhcp := plan.Target.DHCP
+	if dhcp {
+		// While the lease is pending the passive recorder must leave the
+		// adapter to this wait.
+		a.markDHCPWait(name, gen)
+	}
+	in := plan.Intent
+	report := applyReport{
+		done:    job.done,
+		log:     logEntryOf(in),
+		history: job.history,
+	}
+	if report.done == "" {
+		report.done = applyDoneWords(in)
+	}
+	if in.CountProfile != "" {
+		report.onVerified = func() error { return a.countProfileUse(in.CountProfile) }
+	}
+	ex, opts := a.applyExecutor(), a.applyOptions(gen, job.overwriteForm)
+	a.async(applyLabel(in), func() (string, error) {
+		out := configsvc.Execute(ctx, plan, ex, opts)
+		// Finish the persistent record here, before the UI callback is
+		// queued: a window that is gone or a superseded callback must not
+		// leave the record in progress or lose its verdict.
+		snapshotErr := a.finishApplySnapshot(out)
+		var released int32
+		release := func() bool { return atomic.CompareAndSwapInt32(&released, 0, 1) }
+		// drop: the callback will never run (the window is gone); release without showing.
+		drop := func() {
+			if release() {
+				if dhcp {
+					a.endDHCPWait(gen)
+				}
+				cancelSync()
+				a.Apply.tasks.End(task)
+			}
+		}
+		// finish: the one UI-thread consumer of the outcome.
+		finish := func() {
+			if !release() {
+				return // already released (watchdog): nothing more is claimed
+			}
+			defer a.Apply.tasks.End(task)
+			defer cancelSync()
+			if dhcp {
+				a.endDHCPWait(gen)
+			}
+			if !a.syncValid(gen) {
+				return // a newer sync owns the UI; the task is still released
+			}
+			// The outcome first (it records the lease under the switch's
+			// reason), then the refresh with the final sample: the passive
+			// recorder then sees the lease as the adapter's latest and adds
+			// no twin.
+			a.applyOutcome(out, job, report)
+			if snapshotErr != nil {
+				a.setStatus(a.statusText() + "；配置历史保存失败：" + snapshotErr.Error())
+			}
+			if list := finalShowableList(out); len(list) > 0 {
+				a.postAdapterRefreshIf(gen, list, job.overwriteForm)
+			}
+		}
+		a.deliver(finish, drop)
+		// Watchdog: a task context that ends (cancel, timeout) while the
+		// callback still waits releases the task after the grace period, so
+		// a gone UI queue never leaves it held. The timeout's error is in
+		// out.Err either way, never swallowed.
+		go func() {
+			<-task.Done()
+			deadline := time.Now().Add(applyReleaseGrace)
+			for time.Now().Before(deadline) {
+				if atomic.LoadInt32(&released) == 1 {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			drop()
+		}()
+		return "", nil
+	})
+}
+
+// deliver hands fn to the UI thread exactly once: the test seam's queue
+// when installed, inline without a window, nothing (and onDrop) when the
+// window is gone, the window's queue otherwise.
+func (a *App) deliver(fn, onDrop func()) {
+	switch {
+	case a.Apply.post != nil:
+		a.Apply.post(fn)
+	case a.main == nil:
+		fn()
+	case a.main.IsDestroyed():
+		if onDrop != nil {
+			onDrop()
+		}
+	default:
+		a.post(fn)
+	}
+}
+
+// applyOutcome shows an execution's result on the UI thread: log and count
+// only a verified configuration, each failure on its own, the rollback
+// snapshot only once the write changed something. The caller has already
+// checked that the task and the sync generation are still current.
+func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
+	if !out.Written {
+		switch {
+		case out.NothingToDo:
+			a.setStatus("✓ " + out.Summary())
+		case out.Err != nil:
+			a.setStatus("✗ " + out.Err.Error())
+		default:
+			a.setStatus("✗ 未写入任何配置")
+		}
+		return
+	}
+	// The rollback snapshot follows a write that changed something, from
+	// the live pre-write state; a refused, failed-before-write, drifted or
+	// skipped plan leaves the previous recoverable snapshot as it was.
+	if out.Changed && out.PreWrite.Name != "" {
+		a.snapshotAdapterRecord(out.PreWrite, out.SnapshotID)
+	}
+	var logErr, countErr error
+	histErr := ""
+	if out.Success() {
+		if r.log != "" {
+			logErr = a.store.AppendLog(r.log)
+		}
+		if r.onVerified != nil {
+			countErr = r.onVerified()
+		}
+		if job.plan.Target.DHCP && r.history != "" && out.Lease.HasLease() {
+			// The DHCP history is the recorder's own record (1C): its save
+			// failure is reported beside the configuration's success, never
+			// folded into it, and as often as it happens.
+			a.recordDHCPFromAdapters(out.Lease.List, r.history, job.plan.Identity.Name)
+			histErr = a.dhcpHistoryErr
+		}
+	}
+	a.RefreshTrayMenu()
+	line := outcomeStatusLine(out, job.plan, r, logErr, countErr)
+	if histErr != "" {
+		line += "；" + histErr
+	}
+	a.setStatus(line)
+}
+
+// finalShowableList is the final sample of the outcome when it is a timely,
+// valid picture of the adapter (see Result.Showable / LeaseResult.Showable).
+func finalShowableList(out configsvc.Outcome) []netcfg.Adapter {
+	if out.Lease.Status != configsvc.LeaseNone {
+		if out.Lease.Showable() {
+			return out.Lease.List
+		}
+		return nil
+	}
+	if out.Result.Showable() {
+		return out.Result.List
+	}
+	return nil
+}
+
+// applyExecutor builds the system boundary of an execution from the seams
+// (tests) or the package's write and read functions (production). A
+// simulated executor installed through Apply.exec is returned untouched and
+// never reaches the persistent snapshot or a real write. Production uses
+// the configured hook when a test replaced it, else persists the snapshot
+// from the live sample the executor just read.
+func (a *App) applyExecutor() configsvc.Executor {
+	if a.Apply.exec != nil {
+		return *a.Apply.exec
+	}
+	save := a.Apply.snapshot
+	if save == nil {
+		save = a.saveSnapshotBeforeApply
+	}
+	return configsvc.Executor{
+		Write:         writeRequest,
+		WriteAddr:     writeAddress,
+		WriteGateways: writeGateway,
+		WriteDNS:      writeDNS,
+		SetMetric:     netcfg.SetAdapterMetric,
+		Read:          readbackList,
+		SaveSnapshot:  save,
+	}
+}
+
+// saveSnapshotBeforeApply is the persistent snapshot hook of the unified
+// apply path: it records the live pre-write sample with the plan's scope,
+// source, location and target. A failure blocks the write in Execute.
+func (a *App) saveSnapshotBeforeApply(plan configsvc.Plan, live netcfg.Adapter) (string, error) {
+	source := strings.TrimSpace(plan.Source)
+	if source == "" {
+		source = snapshotSourceChange
+	}
+	location := strings.TrimSpace(plan.Site)
+	if location == "" {
+		location = strings.TrimSpace(plan.Profile.Location)
+	}
+	return a.saveSnapshotBefore(live, snapshotScopeOfPlan(plan), source, location, snapshotTargetOfPlan(plan), false)
+}
+
+// snapshotScopeOfPlan maps the plan's verified fields onto the snapshot's
+// scope. The first four bits are configsvc's; the metric bit is 1<<4, the
+// same bit model.ScopeMetric uses, set whenever the plan applies one.
+func snapshotScopeOfPlan(plan configsvc.Plan) model.Scope {
+	scope := model.Scope(plan.Target.Scope & (configsvc.ScopeMode | configsvc.ScopeAddresses | configsvc.ScopeGateways | configsvc.ScopeDNS))
+	if plan.Metric != nil || plan.Request.ResolveMetric() != model.ModeKeep {
+		scope |= model.ScopeMetric
+	}
+	return scope
+}
+
+// snapshotTargetOfPlan records what the plan asked for, field by field.
+func snapshotTargetOfPlan(plan configsvc.Plan) *model.ConfigState {
+	t := plan.Target
+	cs := model.ConfigState{}
+	if t.Scope&configsvc.ScopeMode != 0 {
+		cs.DHCP = t.DHCP
+	}
+	if t.Scope&configsvc.ScopeAddresses != 0 {
+		cs.IPv4 = append([]string(nil), t.IPv4...)
+		cs.Masks = append([]string(nil), t.Masks...)
+	}
+	if t.Scope&configsvc.ScopeGateways != 0 {
+		cs.Gateways = append([]model.Gateway(nil), t.Gateways...)
+	}
+	if t.Scope&configsvc.ScopeDNS != 0 {
+		cs.DNS = append([]string(nil), t.DNS...)
+		if t.DNSAuto {
+			cs.DNSSource = model.DNSSourceAuto
+		} else {
+			cs.DNSSource = model.DNSSourceManual
+		}
+	}
+	if plan.Metric != nil {
+		cs.Metric = model.MetricRecord{Mode: model.MetricModeManual, Value: *plan.Metric}
+	} else {
+		switch plan.Request.InterfaceMetric.Effective() {
+		case model.ModeAuto:
+			cs.Metric = model.MetricRecord{Mode: model.MetricModeAuto}
+		case model.ModeManual:
+			cs.Metric = model.MetricRecord{Mode: model.MetricModeManual, Value: plan.Request.InterfaceMetric.Value}
+		}
+	}
+	return &cs
+}
+
+// finishApplySnapshot records the execution's verdict and its own read-back
+// sample in the persistent record once, from the worker goroutine, so a
+// dropped UI callback cannot lose it. Only a sample that still names the
+// record's adapter by GUID is recorded as After; nothing is guessed from
+// the request or the pre-write sample.
+func (a *App) finishApplySnapshot(out configsvc.Outcome) error {
+	if out.SnapshotID == "" {
+		return nil
+	}
+	after := snapshotAfterSample(out)
+	if after.Name != "" {
+		key, _, ok := splitSnapshotID(out.SnapshotID)
+		if !ok || store.SnapshotKey(after.GUID) == "" || store.SnapshotKey(after.GUID) != key {
+			after = netcfg.Adapter{}
+		}
+	}
+	return a.FinishSnapshot(out.SnapshotID, after, snapshotResultText(out))
+}
+
+// snapshotAfterSample is the final sample the execution actually read back
+// for the adapter, if its latest read found it.
+func snapshotAfterSample(out configsvc.Outcome) netcfg.Adapter {
+	if out.Lease.Status != configsvc.LeaseNone {
+		if out.Lease.Found && strings.TrimSpace(out.Lease.Adapter.Name) != "" {
+			return out.Lease.Adapter
+		}
+		return netcfg.Adapter{}
+	}
+	if out.Result.Found && strings.TrimSpace(out.Result.Adapter.Name) != "" {
+		return out.Result.Adapter
+	}
+	return netcfg.Adapter{}
+}
+
+// snapshotResultText is the record's verdict for an execution's outcome.
+func snapshotResultText(out configsvc.Outcome) string {
+	if out.Result.Status == configsvc.StatusCanceled || out.Lease.Status == configsvc.LeaseCanceled || errors.Is(out.Err, context.Canceled) {
+		return "已取消"
+	}
+	if errors.Is(out.Err, context.DeadlineExceeded) || out.Result.Status == configsvc.StatusTimeout || (out.Lease.Status == configsvc.LeaseUnknown && out.Lease.Late) {
+		return "验证超时"
+	}
+	if out.Err != nil {
+		return "失败：" + out.Err.Error()
+	}
+	if out.Blocked {
+		return "未执行"
+	}
+	if out.NothingToDo {
+		return "未修改"
+	}
+	if out.Lease.Status != configsvc.LeaseNone {
+		switch out.Lease.Status {
+		case configsvc.LeaseVerified, configsvc.LeaseSameAddress:
+			return "已验证"
+		case configsvc.LeaseAPIPA, configsvc.LeaseWaiting, configsvc.LeaseDisconnected:
+			if out.Lease.Success() {
+				return "已验证"
+			}
+		case configsvc.LeaseNotSwitched:
+			return "未生效"
+		case configsvc.LeaseUnknown:
+			return "回读未知"
+		}
+		return out.Lease.Summary()
+	}
+	if out.Result.AdapterName != "" || out.Result.Samples > 0 || out.Result.Status != configsvc.StatusVerified {
+		return out.Result.Status.String()
+	}
+	return "未记录回读"
+}
+
+// applyOptions carries the UI's poll timings into the execution's read-backs.
+func (a *App) applyOptions(gen uint64, overwriteForm bool) configsvc.ExecuteOptions {
+	return configsvc.ExecuteOptions{
+		Interval:        staticPollEvery,
+		StaticTimeout:   staticPollLimit,
+		LeaseInterval:   syncPollEvery,
+		LeaseFirstDelay: dhcpSampleDelay,
+		LeaseTimeout:    syncPollTimeout,
+		LeaseSameAfter:  staticPollLimit,
+		OnUpdate:        func(list []netcfg.Adapter) { a.postAdapterRefreshIf(gen, list, overwriteForm) },
+	}
+}
+
+// applyLabel is the status bar's word while the plan runs.
+func applyLabel(in configsvc.Intent) string {
+	switch in.Source {
+	case "方案":
+		return "正在应用方案 [" + in.Profile.Name + "]…"
+	case "恢复自动获取":
+		return "正在恢复 [" + in.Request.Adapter + "] 自动获取 IP 和 DNS…"
+	case "回退快照":
+		return "正在回退 [" + in.Request.Adapter + "]…"
+	case "高级选项":
+		return "正在应用高级选项配置到 [" + in.Request.Adapter + "]…"
+	case "IP 地址页", "网关页", "DNS 页":
+		return "正在仅应用" + in.Source + "…"
+	default:
+		return "正在应用配置到 [" + in.Request.Adapter + "]…"
+	}
+}
+
+// applyDoneWords is what the verified status line starts with.
+func applyDoneWords(in configsvc.Intent) string {
+	switch in.Source {
+	case "方案":
+		return "已应用方案 " + in.Profile.Name
+	case "恢复自动获取":
+		return "已恢复 [" + in.Request.Adapter + "] 自动获取"
+	case "回退快照":
+		return "已回退 [" + in.Request.Adapter + "]"
+	case "高级选项":
+		if in.Metric != nil {
+			return fmt.Sprintf("跃点数已设为 %d，配置已应用到 [%s]", *in.Metric, in.Request.Adapter)
+		}
+	case "IP 地址页":
+		return "已应用 IP 地址页（DNS 未改动）"
+	case "网关页":
+		return fmt.Sprintf("已应用 %d 个网关", len(in.Request.Gateways))
+	case "DNS 页":
+		if len(in.Request.DNS) == 0 {
+			return "已恢复自动获取 DNS"
+		}
+		return fmt.Sprintf("已应用 %d 个 DNS 服务器", len(in.Request.DNS))
+	}
+	return "已应用配置到 [" + in.Request.Adapter + "]"
+}
+
+// pageOnlySource reports whether the source is one of the advanced page's
+// page-only writes, which never write a log entry.
+func pageOnlySource(source string) bool {
+	return source == "IP 地址页" || source == "网关页" || source == "DNS 页"
+}
+
+// logEntryOf renders the network_config.log entry of an intent ("" for a
+// page-only write).
+func logEntryOf(in configsvc.Intent) string {
+	if pageOnlySource(in.Source) {
+		return ""
+	}
+	return store.LogFormat(time.Now(), in.Site, in.Computer, in.Request.Adapter, in.Profile)
+}
+
+// outcomeStatusLine is the status bar text of an execution that wrote.
+func outcomeStatusLine(out configsvc.Outcome, plan configsvc.Plan, r applyReport, logErr, countErr error) string {
+	name := plan.Identity.Name
+	unlogged := ""
+	if r.log != "" {
+		unlogged = "；未记录日志"
+	}
+	switch {
+	case out.Err != nil && out.Result.Status != configsvc.StatusCanceled && out.Lease.Status != configsvc.LeaseCanceled:
+		return "✗ " + out.Err.Error() + unlogged
+	case out.Result.Status == configsvc.StatusCanceled || out.Lease.Status == configsvc.LeaseCanceled:
+		return "已取消 [" + name + "] 的应用"
+	case out.Lease.Status != configsvc.LeaseNone:
+		return leaseStatusLine(out.Lease, r, logErr, countErr)
+	default:
+		return staticStatusLine(out.Result, r, logErr, countErr)
+	}
+}
+
+// leaseStatusLine is the status bar text of a switch to automatic
+// addressing: the switch's own verdict sets the mark, the lease follows.
+func leaseStatusLine(lease configsvc.LeaseResult, r applyReport, logErr, countErr error) string {
+	mark, head := "✗ ", "已写入 ["+lease.AdapterName+"]"
+	switch {
+	case !lease.Switched:
+		return mark + head + "，" + lease.Summary() + unloggedPart(r)
+	case lease.LeaseGood():
+		mark, head = "✓ ", r.done
+	default:
+		mark, head = "⚠ ", r.done
+	}
+	s := mark + head + "，" + lease.Summary() + logPart(r, logErr)
+	if countErr != nil {
+		s += "；" + countErr.Error()
+	}
+	return s
+}

@@ -17,7 +17,6 @@ import (
 	"netshift/internal/macaddr"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
-	"netshift/internal/netdiag"
 	"netshift/internal/pingfan"
 	"netshift/internal/routing"
 	"netshift/internal/store"
@@ -414,6 +413,10 @@ type App struct {
 	// in-memory snapshots above stay the main window's one-click rollback.
 	Snap      SnapshotState
 	quitArmed bool // the close and before-quit prompts are registered
+
+	// Apply is the unified apply path's state: the write scheduler and the
+	// plan awaiting confirmation in the preview dialog (apply_state.go).
+	Apply ApplyState
 
 	LogText        string
 	ConfirmRestart bool
@@ -1226,8 +1229,10 @@ func (a *App) statusText() string {
 	return a.status
 }
 
-// applyNow applies the form's configuration to the selected adapter, optionally
-// running an ARP+ICMP IP conflict check first when configuring a static IP.
+// applyNow applies the form's configuration to the selected adapter: a plan
+// through submitPlan, which runs the ARP+ICMP IP conflict pre-check for a
+// static IP (when enabled and a window is up) and shows the diff before
+// writing.
 func (a *App) applyNow() {
 	req, err := a.request()
 	if err != nil {
@@ -1239,26 +1244,46 @@ func (a *App) applyNow() {
 		a.setStatus("✗ " + err.Error())
 		return
 	}
-	if !req.DHCP && a.Conflict.Enabled && len(req.IPv4) > 0 && a.main != nil {
-		targetIP := req.IPv4[0]
-		localMACs := a.localMACSet()
-		a.async("正在预检 "+targetIP+" 是否存在 IP 冲突…", func() (string, error) {
-			res := netdiag.CheckConflict(targetIP, localMACs, 1000*time.Millisecond)
-			if res.Occupied {
-				a.post(func() {
-					a.Conflict.Result = res
-					a.Conflict.PendingReq = req
-					a.Conflict.PendingProfile = profile
-					a.Conflict.DialogOpen = true
-				})
-				return "", fmt.Errorf("发现 IP 冲突（%s），请确认是否继续", targetIP)
-			}
-			a.post(func() { a.executeApplyReq(req, profile) })
-			return "未检测到冲突，正在写入配置…", nil
-		})
+	if a.adapter == "" {
+		a.setStatus("✗ 没有可用的网卡")
 		return
 	}
-	a.executeApplyReq(req, profile)
+	a.submitPlan(applyJob{plan: configsvc.NewPlan(a.formIntent(req, profile, true), a.currentAdapter()), history: dhcpHistoryReason(req, "应用配置")})
+}
+
+// formIntent freezes the form's request as an intent against the selected
+// adapter; conflictCheck is whether the entry's policy runs the IP conflict
+// pre-check first.
+func (a *App) formIntent(req netcfg.Request, profile model.Profile, conflictCheck bool) configsvc.Intent {
+	ad := a.currentAdapter()
+	if ad.Name != req.Adapter {
+		ad = netcfg.Adapter{Name: req.Adapter}
+	}
+	prevStatic := ""
+	if req.DHCP {
+		prevStatic = a.prevStaticIP(req.Adapter)
+	}
+	return configsvc.Intent{
+		Source:        "表单",
+		Adapter:       ad,
+		Target:        configsvc.FullTarget(req),
+		Request:       req,
+		Write:         configsvc.WriteFull,
+		PrevStatic:    prevStatic,
+		Profile:       profile,
+		Site:          profile.Location,
+		Computer:      profile.Computer,
+		ConflictCheck: conflictCheck,
+	}
+}
+
+// dhcpHistoryReason is the DHCP history's word for a switch to automatic
+// addressing, "" for anything else.
+func dhcpHistoryReason(req netcfg.Request, reason string) string {
+	if req.DHCP {
+		return reason
+	}
+	return ""
 }
 
 // profileName is the name a saved profile gets by default.
@@ -1279,29 +1304,33 @@ func (a *App) profileLocation() string {
 	return a.Pre.Location
 }
 
-// applyDHCP switches the adapter back to automatic addressing.
+// applyDHCP switches the adapter back to automatic addressing: a plan
+// through submitPlan, from the main window or the tray alike.
 func (a *App) applyDHCP() {
 	adapterName := a.adapter
 	if adapterName == "" {
 		a.setStatus("✗ 没有可用的网卡")
 		return
 	}
-	prevStatic := a.prevStaticIP(adapterName)
-	a.captureSnapshot(adapterName)
+	ad := a.currentAdapter()
+	if ad.Name != adapterName {
+		ad = netcfg.Adapter{Name: adapterName}
+	}
 	a.Form.Mode = 0
 	req := netcfg.Request{Adapter: adapterName, DHCP: true}
-	site := a.profileLocation()
-	sysName := a.Form.Computer
-	profile := a.Form.Profile(a.profileName(), site, adapterName)
-	a.async("正在恢复 ["+adapterName+"] 自动获取 IP 和 DNS…", func() (string, error) {
-		if _, err := netcfg.Apply(req); err != nil {
-			return "", err
-		}
-		_ = a.store.AppendLog(store.LogFormat(time.Now(), site, sysName, adapterName, profile))
-		// Windows switches to DHCP at once but hands out the lease seconds later.
-		a.syncAdapterDHCP(adapterName, prevStatic, false, "恢复DHCP")
-		return "", nil
-	})
+	profile := a.Form.Profile(a.profileName(), a.profileLocation(), adapterName)
+	in := configsvc.Intent{
+		Source:     "恢复自动获取",
+		Adapter:    ad,
+		Target:     configsvc.FullTarget(req),
+		Request:    req,
+		Write:      configsvc.WriteFull,
+		PrevStatic: a.prevStaticIP(adapterName),
+		Profile:    profile,
+		Site:       profile.Location,
+		Computer:   profile.Computer,
+	}
+	a.submitPlan(applyJob{plan: configsvc.NewPlan(in, ad), history: "恢复DHCP"})
 }
 
 // applyRefreshedData updates cached adapters/host on the UI thread.
@@ -1593,14 +1622,19 @@ func (a *App) deleteProfile(name string) error {
 	return a.commitProfiles(next)
 }
 
-// applyProfile applies a saved profile and counts the use.
+// applyProfile applies a saved profile: a plan through submitPlan, from the
+// presets window, the editor or the tray alike; the use counts once the
+// read-back verified it.
 func (a *App) applyProfile(p model.Profile) {
 	if a.adapter == "" {
 		a.setStatus("✗ 没有可用的网卡")
 		return
 	}
-	a.captureSnapshot(a.adapter)
 	p = p.Clone()
+	ad := a.currentAdapter()
+	if ad.Name != a.adapter {
+		ad = netcfg.Adapter{Name: a.adapter}
+	}
 	req := netcfg.Request{Adapter: a.adapter, DHCP: p.DHCP}
 	if !p.DHCP {
 		req.IPv4 = p.IPv4
@@ -1608,44 +1642,30 @@ func (a *App) applyProfile(p model.Profile) {
 		req.Gateways = p.Gateways
 	}
 	req.DNS = p.DNS
-	adapterName := a.adapter
-	site := p.Location
-	sysName := p.Computer
 	prevStatic := ""
 	if p.DHCP {
-		prevStatic = a.prevStaticIP(adapterName)
+		prevStatic = a.prevStaticIP(a.adapter)
 	}
-	a.async("正在应用方案 ["+p.Name+"]…", func() (string, error) {
-		if _, err := writeRequest(req); err != nil {
-			return "", err
-		}
-		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, p)
-		a.post(func() {
+	in := configsvc.Intent{
+		Source:       "方案",
+		Adapter:      ad,
+		Target:       configsvc.FullTarget(req),
+		Request:      req,
+		Write:        configsvc.WriteFull,
+		PrevStatic:   prevStatic,
+		Profile:      p,
+		Site:         p.Location,
+		Computer:     p.Computer,
+		CountProfile: p.Name,
+	}
+	job := applyJob{plan: configsvc.NewPlan(in, ad), history: dhcpHistoryReason(req, "应用方案"),
+		// The form shows the profile only once the plan is confirmed and on
+		// its way: the user's draft stays as it is until then.
+		onConfirmed: func() {
 			a.Form.LoadFrom(p)
 			a.loadAdvancedFromProfile(p)
-			a.RefreshTrayMenu()
-		})
-		if p.DHCP {
-			// The lease arrives seconds after netsh returns; the DHCP wait reports
-			// it. The switch itself is in effect, so the use is counted now; a
-			// failed save is not reported here, as the DHCP wait owns the status.
-			_ = a.store.AppendLog(logEntry)
-			a.post(func() { _ = a.countProfileUse(p.Name) })
-			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用方案")
-			return "", nil
-		}
-		// A static profile counts as used, and its use is saved, only once the
-		// read-back verified every field the write asked for.
-		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
-		return a.reportStatic(res, staticReport{
-			done: "已应用方案 " + p.Name,
-			log:  logEntry,
-			onVerified: func() error {
-				defer a.RefreshTrayMenu()
-				return a.countProfileUse(p.Name)
-			},
-		})
-	})
+		}}
+	a.submitPlan(job)
 }
 
 // currentSummary builds a clean multi-line text summary of the current adapter
@@ -2022,34 +2042,12 @@ func (a *App) advancedApply(pageOnly bool) {
 		a.setStatus("✗ " + err.Error())
 		return
 	}
-	adapterName := ad.Name
-	a.captureSnapshot(adapterName)
-	prevStatic := ""
-	if req.DHCP {
-		prevStatic = a.prevStaticIP(adapterName)
-	}
-	a.async(fmt.Sprintf("正在设置 [%s] 跃点数为 %d 并应用配置…", adapterName, metric), func() (string, error) {
-		if err := netcfg.SetAdapterMetric(adapterName, metric); err != nil {
-			return "", err
-		}
-		if _, err := writeRequest(req); err != nil {
-			return "", err
-		}
-		logEntry := store.LogFormat(time.Now(), profile.Location, profile.Computer, adapterName, profile)
-		if req.DHCP {
-			// The lease arrives seconds after netsh returns; the DHCP wait reports it.
-			_ = a.store.AppendLog(logEntry)
-			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用配置")
-			return "", nil
-		}
-		// The interface metric is not in the adapter list, so only the
-		// configuration is read back; the metric's report is netsh's own.
-		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
-		return a.reportStatic(res, staticReport{
-			done: fmt.Sprintf("跃点数已设为 %d，配置已应用到 [%s]", metric, adapterName),
-			log:  logEntry,
-		})
-	})
+	in := a.formIntent(req, profile, false)
+	in.Source = "高级选项"
+	in.Metric = &metric
+	// The interface metric is not in the adapter list, so the live state
+	// is never knowable here: nothing is skipped, and the notes say why.
+	a.submitPlan(applyJob{plan: configsvc.NewPlan(in, in.Adapter), history: dhcpHistoryReason(req, "应用配置")})
 }
 
 // applyCurrentPage applies only what the open tab edits, leaving the adapter's
@@ -2061,8 +2059,6 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 			a.setStatus("✗ IP 地址页没有条目")
 			return
 		}
-		a.captureSnapshot(ad.Name)
-		a.cancelAdapterSync()
 		req := netcfg.Request{Adapter: ad.Name}
 		for _, row := range a.Adv.IPs {
 			req.IPv4 = append(req.IPv4, strings.TrimSpace(row.Value))
@@ -2074,14 +2070,8 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 				req.Gateways = append(req.Gateways, model.Gateway{Addr: v, Metric: metric})
 			}
 		}
-		a.async("正在仅应用 IP 地址页…", func() (string, error) {
-			if _, err := writeAddress(req); err != nil {
-				return "", err
-			}
-			// The page sets the addresses and the gateways beside them, not DNS.
-			res := a.waitAdapterStatic(configsvc.AddressTarget(req), false)
-			return a.reportStatic(res, staticReport{done: "已应用 IP 地址页（DNS 未改动）"})
-		})
+		// The page sets the addresses and the gateways beside them, not DNS.
+		a.submitPlan(applyJob{plan: pagePlan(ad, "IP 地址页", configsvc.WriteAddresses, configsvc.AddressTarget(req), req)})
 	case 1:
 		if len(a.Adv.GWs) == 0 {
 			a.setStatus("✗ 网关地址页没有条目")
@@ -2108,15 +2098,8 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 			a.setStatus("✗ 网关地址页没有有效条目")
 			return
 		}
-		a.captureSnapshot(ad.Name)
-		a.cancelAdapterSync()
-		a.async("正在仅应用网关地址页…", func() (string, error) {
-			if _, err := writeGateway(ad.Name, gateways); err != nil {
-				return "", err
-			}
-			res := a.waitAdapterStatic(configsvc.GatewayTarget(ad.Name, gateways), false)
-			return a.reportStatic(res, staticReport{done: fmt.Sprintf("已应用 %d 个网关", len(gateways))})
-		})
+		req := netcfg.Request{Adapter: ad.Name, Gateways: gateways}
+		a.submitPlan(applyJob{plan: pagePlan(ad, "网关页", configsvc.WriteGateways, configsvc.GatewayTarget(ad.Name, gateways), req)})
 	case 2:
 		var servers []string
 		for _, row := range a.Adv.DNS {
@@ -2124,22 +2107,16 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 				servers = append(servers, v)
 			}
 		}
-		a.captureSnapshot(ad.Name)
-		a.cancelAdapterSync()
-		a.async("正在仅应用 DNS 服务器页…", func() (string, error) {
-			if _, err := writeDNS(ad.Name, servers); err != nil {
-				return "", err
-			}
-			done := fmt.Sprintf("已应用 %d 个 DNS 服务器", len(servers))
-			if len(servers) == 0 {
-				done = "已恢复自动获取 DNS"
-			}
-			res := a.waitAdapterStatic(configsvc.DNSTarget(ad.Name, servers), false)
-			return a.reportStatic(res, staticReport{done: done})
-		})
+		req := netcfg.Request{Adapter: ad.Name, DNS: servers}
+		a.submitPlan(applyJob{plan: pagePlan(ad, "DNS 页", configsvc.WriteDNS, configsvc.DNSTarget(ad.Name, servers), req)})
 	default:
 		a.setStatus("✗ 「其他功能」页没有可单独应用的列表")
 	}
+}
+
+// pagePlan freezes a page-only write as a plan.
+func pagePlan(ad netcfg.Adapter, source string, kind configsvc.WriteKind, target configsvc.Target, req netcfg.Request) configsvc.Plan {
+	return configsvc.NewPlan(configsvc.Intent{Source: source, Adapter: ad, Target: target, Request: req, Write: kind}, ad)
 }
 
 // reloadLog reads the last logTailLines lines of network_config.log for the

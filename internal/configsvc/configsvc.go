@@ -28,18 +28,50 @@ const (
 	ScopeDNS                         // the DNS servers, in order
 )
 
+// Mode is what a write asks of a setting: keep it as it is (out of the
+// plan's scope), make it automatic, or set it by hand. 2A's model.Mode
+// lands with the same three values; the integration maps
+// Request.ResolveAddress() and Request.ResolveDNS() onto these, so that a
+// field the request keeps is left out of the scope instead of being read
+// as "automatic" or as an empty list. Today's constructors derive the
+// modes from what the current request carries: the DHCP flag, and an empty
+// DNS list (which SetDNSCommands turns into source=dhcp).
+type Mode int
+
+const (
+	ModeKeep   Mode = iota // not in scope: left as it is
+	ModeAuto               // automatic (DHCP)
+	ModeManual             // set by hand
+)
+
+// String names the mode for reports.
+func (m Mode) String() string {
+	switch m {
+	case ModeAuto:
+		return "自动获取"
+	case ModeManual:
+		return "手动"
+	default:
+		return "保持"
+	}
+}
+
 // Target is what a write asked Windows to set, reduced to what the adapter
-// list can read back. Gateway metrics and the DNS source are not part of the
-// list's answer: Compare reports them as unverified rather than as a match.
+// list can read back, and the scope: the fields the write changes. Fields
+// outside the scope are kept and never compared. Gateway metrics and the
+// DNS source are not part of the list's answer: Compare reports them as
+// unverified rather than as a match.
 type Target struct {
-	Adapter  string
-	DHCP     bool     // the mode, when ScopeMode is set
-	IPv4     []string // with Masks, pair by pair, when ScopeAddresses is set
-	Masks    []string
-	Gateways []model.Gateway // addresses, when ScopeGateways is set
-	DNS      []string        // servers in order, when ScopeDNS is set
-	DNSAuto  bool            // the write asked for automatic DNS, which the list cannot confirm
-	Scope    Scope
+	Adapter     string
+	DHCP        bool     // the address mode as the list reads it: true = automatic (DHCP); = AddressMode == ModeAuto
+	AddressMode Mode     // what the write asks of the addressing, when ScopeMode is set
+	IPv4        []string // with Masks, pair by pair, when ScopeAddresses is set
+	Masks       []string
+	Gateways    []model.Gateway // addresses, when ScopeGateways is set
+	DNS         []string        // servers in order, when ScopeDNS is set and DNSMode is ModeManual
+	DNSAuto     bool            // = DNSMode == ModeAuto: the write asked for automatic DNS, which the list cannot confirm
+	DNSMode     Mode            // what the write asks of the DNS, when ScopeDNS is set
+	Scope       Scope
 }
 
 // FullTarget is the read-back target of netcfg.Apply: the mode and, for a
@@ -50,8 +82,9 @@ type Target struct {
 // unverified.
 func FullTarget(r netcfg.Request) Target {
 	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode | ScopeDNS}
+	t.AddressMode, t.DNSMode = ModeManual, ModeManual
 	if r.DHCP {
-		t.DNSAuto = true
+		t.AddressMode, t.DNSMode, t.DNSAuto = ModeAuto, ModeAuto, true
 		return t
 	}
 	t.Scope |= ScopeAddresses | ScopeGateways
@@ -59,14 +92,18 @@ func FullTarget(r netcfg.Request) Target {
 	t.Gateways = append([]model.Gateway(nil), r.Gateways...)
 	t.DNS = cleanAll(r.DNS)
 	t.DNSAuto = len(t.DNS) == 0
+	if t.DNSAuto {
+		t.DNSMode = ModeAuto
+	}
 	return t
 }
 
 // AddressTarget is the target of netcfg.ApplyAddresses: the mode, the
 // addresses and the gateways they carry; DNS is not touched.
 func AddressTarget(r netcfg.Request) Target {
-	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode}
+	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode, AddressMode: ModeManual}
 	if r.DHCP {
+		t.AddressMode = ModeAuto
 		return t
 	}
 	t.Scope |= ScopeAddresses | ScopeGateways
@@ -86,9 +123,9 @@ func GatewayTarget(adapter string, gateways []model.Gateway) Target {
 // (SetDNSCommands falls back to source=dhcp), which the list cannot confirm:
 // the comparison then has nothing to read back, and says so.
 func DNSTarget(adapter string, servers []string) Target {
-	t := Target{Adapter: adapter, DNS: cleanAll(servers), Scope: ScopeDNS}
+	t := Target{Adapter: adapter, DNS: cleanAll(servers), Scope: ScopeDNS, DNSMode: ModeManual}
 	if len(t.DNS) == 0 {
-		t.DNSAuto = true
+		t.DNSAuto, t.DNSMode = true, ModeAuto
 	}
 	return t
 }
@@ -244,8 +281,9 @@ func (d Diff) unverifiedDetail() string {
 	return strings.Join(parts, "、")
 }
 
-// differences renders the items that differ, for the status bar.
-func (d Diff) differences() string {
+// Differences renders the items that differ, for the status bar and the
+// change preview.
+func (d Diff) Differences() string {
 	var parts []string
 	for _, it := range d.Items {
 		if it.State != StateDiffer {
@@ -619,6 +657,7 @@ type Result struct {
 	Failed      int // reads that failed
 	Elapsed     time.Duration
 	Diff        Diff
+	Replaced    bool // a read listed an adapter with the target's name but not its identity: never a verdict
 	Superseded  bool // set by the caller: a newer operation owns the status bar and the log
 }
 
@@ -646,6 +685,9 @@ func (r Result) Summary() string {
 		}
 		return "已取消"
 	case StatusUnknown:
+		if r.Replaced {
+			return "回读未知：网卡 [" + r.AdapterName + "] 身份已变化（名称相同但 GUID 不同），未采用其结果"
+		}
 		switch {
 		case r.Samples == 0:
 			return "回读未知：等待已结束，未读取网卡列表"
@@ -685,9 +727,9 @@ func (r Result) Summary() string {
 			s = "验证超时：读取在等待结束后才返回，不作判定"
 		}
 	case StatusPartial:
-		s = fmt.Sprintf("部分生效（%d/%d 项符合）：%s", m, m+df, r.Diff.differences())
+		s = fmt.Sprintf("部分生效（%d/%d 项符合）：%s", m, m+df, r.Diff.Differences())
 	default:
-		s = fmt.Sprintf("未生效（0/%d 项符合）：%s", m+df, r.Diff.differences())
+		s = fmt.Sprintf("未生效（0/%d 项符合）：%s", m+df, r.Diff.Differences())
 	}
 	if r.Status == StatusVerified && u > 0 {
 		s += "；未验证：" + r.Diff.unverifiedDetail()

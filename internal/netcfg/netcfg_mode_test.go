@@ -358,20 +358,38 @@ func TestReadAdapterDNS(t *testing.T) {
 // like the other live tests: it proves the two read paths against whatever
 // Windows answers.
 func TestLiveReadMetricAndDNS(t *testing.T) {
-	if os.Getenv("NETSHIFT_LIVE") == "" {
+	if os.Getenv("NETSHIFT_LIVE") != "1" {
 		t.Skip("set NETSHIFT_LIVE to read this machine's interface metric and DNS mode")
 	}
 	adapters, err := List()
-	if err != nil || len(adapters) == 0 {
-		t.Skipf("no adapters to read: %v", err)
+	if err != nil {
+		t.Fatalf("List failed: %T", err)
+	}
+	if len(adapters) == 0 {
+		t.Skip("no adapters to read")
 	}
 	values := ReadInterfaceMetricsNetsh()
-	for _, ad := range adapters[:min(3, len(adapters))] {
-		m := ReadInterfaceMetric(ad.Index)
+	metrics, dns, unknown := 0, 0, 0
+	for _, ad := range adapters {
+		m := ad.InterfaceMetric
 		d := ReadAdapterDNS(ad.Name)
-		t.Logf("%s (idx %d): native metric %+v -> %q; netsh value %+v; dns %+v -> %q", ad.Name, ad.Index, m, m.String(), values[ad.Index], d, d.String())
-		if m.Read && values[ad.Index].Read && m.Value != values[ad.Index].Value {
-			t.Errorf("%s: native metric %d disagrees with netsh %d", ad.Name, m.Value, values[ad.Index].Value)
+		if m.Read && values[ad.Index].Read {
+			metrics++
+			if m.Value != values[ad.Index].Value {
+				t.Error("native interface metric disagrees with netsh")
+			}
 		}
+		if !d.Known() || !ad.DNSMode.Known() {
+			unknown++
+			continue
+		}
+		dns++
+		if d.Mode != ad.DNSMode.Mode {
+			t.Errorf("DNS source differs: registry=%s netsh=%s", ad.DNSMode.Mode, d.Mode)
+		}
+	}
+	t.Logf("adapters=%d metric_comparisons=%d dns_comparisons=%d dns_unconfirmed=%d", len(adapters), metrics, dns, unknown)
+	if metrics == 0 && dns == 0 {
+		t.Skip("no comparable readings")
 	}
 }

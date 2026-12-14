@@ -6,12 +6,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"netshift/internal/configsvc"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/store"
+	"netshift/internal/tasks"
 )
 
 // Snapshot sources.
@@ -238,7 +240,11 @@ func stateOf(ad netcfg.Adapter) model.ConfigState {
 	cs := model.ConfigState{DHCP: ad.DHCP, IPv4: append([]string(nil), ad.IPv4...), Masks: append([]string(nil), ad.Masks...), DNS: append([]string(nil), ad.DNS...)}
 	for _, gw := range ad.Gateways {
 		if gw = strings.TrimSpace(gw); gw != "" {
-			cs.Gateways = append(cs.Gateways, model.Gateway{Addr: gw})
+			g := model.Gateway{Addr: gw}
+			if metric, known := ad.GatewayMetrics[gw]; known {
+				g.Metric = metric
+			}
+			cs.Gateways = append(cs.Gateways, g)
 		}
 	}
 	switch ad.DNSMode.Mode {
@@ -396,6 +402,9 @@ func (a *App) entry(guid string) (*historyEntry, error) {
 		return nil, fmt.Errorf("网卡缺少 GUID，无法按网卡保存配置快照")
 	}
 	a.Snap.mu.Lock()
+	if a.Snap.entries == nil {
+		a.Snap.entries = map[string]*historyEntry{}
+	}
 	if e, ok := a.Snap.entries[key]; ok {
 		a.Snap.mu.Unlock()
 		return e, e.loadErr
@@ -404,6 +413,9 @@ func (a *App) entry(guid string) (*historyEntry, error) {
 	h, err := a.store.LoadSnapshots(model.AdapterIdentity{GUID: strings.TrimSpace(guid)})
 	e := &historyEntry{h: h, loadErr: err}
 	a.Snap.mu.Lock()
+	if a.Snap.entries == nil {
+		a.Snap.entries = map[string]*historyEntry{}
+	}
 	a.Snap.entries[key] = e
 	a.Snap.mu.Unlock()
 	if err != nil {
@@ -477,6 +489,14 @@ func unchangedToNil(err error) error {
 // save that failed. The returned id is what FinishSnapshot and the
 // operation result refer to.
 func (a *App) SaveSnapshotBefore(ad netcfg.Adapter, scope model.Scope, source, location string, target *model.ConfigState) (string, error) {
+	return a.saveSnapshotBefore(ad, scope, source, location, target, true)
+}
+
+// saveSnapshotBefore persists a record; remember says whether the in-memory
+// latest snapshot moves to it. The unified pipeline persists on its worker
+// goroutine and updates the in-memory snapshot on the UI thread only once
+// the write actually changed something.
+func (a *App) saveSnapshotBefore(ad netcfg.Adapter, scope model.Scope, source, location string, target *model.ConfigState, remember bool) (string, error) {
 	if err := a.snapshotWritable(); err != nil {
 		return "", err
 	}
@@ -505,7 +525,9 @@ func (a *App) SaveSnapshotBefore(ad netcfg.Adapter, scope model.Scope, source, l
 	if err != nil {
 		return "", fmt.Errorf("保存 %s 的配置快照失败，未执行变更：%w", ad.Name, err)
 	}
-	a.rememberSnapshot(rec, ad)
+	if remember {
+		a.rememberSnapshot(rec, ad)
+	}
 	return rec.ID, nil
 }
 
@@ -553,11 +575,17 @@ func splitSnapshotID(id string) (key string, stamp string, ok bool) {
 }
 
 // rememberSnapshot keeps the record as the adapter's latest, for 回退上次.
+// SaveSnapshotBefore calls it from the execution goroutine, so the map is
+// guarded by the snapshot lock like the other readers.
 func (a *App) rememberSnapshot(rec *model.Snapshot, ad netcfg.Adapter) {
+	state := rec.Before.Clone()
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
 	if a.snapshots == nil {
 		a.snapshots = map[string]AdapterSnapshot{}
 	}
-	a.snapshots[ad.Name] = AdapterSnapshot{ID: rec.ID, GUID: rec.Adapter.GUID, Name: ad.Name, At: rec.At, State: rec.Before.Clone(), Summary: rec.Before.Summary()}
+	a.snapshots[ad.Name] = AdapterSnapshot{ID: rec.ID, GUID: rec.Adapter.GUID, Name: ad.Name, At: rec.At,
+		State: state, Request: rollbackRequest(ad.Name, state), Summary: rec.Before.Summary()}
 }
 
 // recordOf finds a record by id in the published histories and returns a copy.
@@ -1122,7 +1150,7 @@ type restoreOutcome struct {
 // It runs under the app's busy count and the status line. The follow-up of
 // a DHCP lease after an automatic address is the plan's own hook, for the
 // unified pipeline to replace.
-func (a *App) executeRestorePlan(plan restorePlan, source string, done func(restoreOutcome)) {
+func (a *App) executeRestorePlan(plan restorePlan, source string, done func(restoreOutcome)) bool {
 	flightKey := plan.rec.ID
 	if flightKey == "" {
 		flightKey = plan.rec.Adapter.Name
@@ -1131,10 +1159,36 @@ func (a *App) executeRestorePlan(plan restorePlan, source string, done func(rest
 	if a.Snap.restoring[flightKey] {
 		a.Snap.mu.Unlock()
 		a.setStatus("恢复仍在进行中，未重复执行")
-		return
+		return false
+	}
+	a.Snap.mu.Unlock()
+	// The restore and an ordinary apply write the same adapter: they share
+	// the scheduler's key, so neither can start while the other runs.
+	adapterKey := configsvc.IdentityOf(plan.live).Key()
+	task, err := a.Apply.tasks.Begin(tasks.Key(adapterKey), applyTaskTimeout)
+	if err != nil {
+		a.setStatus(fmt.Sprintf("✗ [%s] 正在应用其他配置，请稍候再试", plan.live.Name))
+		return false
+	}
+	a.Snap.mu.Lock()
+	if a.Snap.restoring == nil {
+		a.Snap.restoring = map[string]bool{}
+	}
+	if a.Snap.restoring[flightKey] {
+		a.Snap.mu.Unlock()
+		a.Apply.tasks.End(task)
+		a.setStatus("恢复仍在进行中，未重复执行")
+		return false
 	}
 	a.Snap.restoring[flightKey] = true
 	a.Snap.mu.Unlock()
+	if a.isClosed() || a.isLoading() {
+		a.Snap.mu.Lock()
+		delete(a.Snap.restoring, flightKey)
+		a.Snap.mu.Unlock()
+		a.Apply.tasks.End(task)
+		return false
+	}
 	adapterName := plan.live.Name
 	label := fmt.Sprintf("正在恢复 [%s] 至 %s…", adapterName, plan.summary)
 	if source == snapshotSourceRollback {
@@ -1145,9 +1199,36 @@ func (a *App) executeRestorePlan(plan restorePlan, source string, done func(rest
 		a.Snap.mu.Lock()
 		delete(a.Snap.restoring, flightKey)
 		a.Snap.mu.Unlock()
-		a.onUIThread(func() { done(outcome) })
-		return a.restoreStatus(plan, source, outcome)
+		msg, err := a.restoreStatus(plan, source, outcome)
+		var released atomic.Bool
+		release := func() bool { return released.CompareAndSwap(false, true) }
+		finish := func() {
+			if !release() {
+				return
+			}
+			defer a.Apply.tasks.End(task)
+			done(outcome)
+		}
+		drop := func() {
+			if release() {
+				a.Apply.tasks.End(task)
+			}
+		}
+		a.deliver(finish, drop)
+		go func() {
+			<-task.Done()
+			deadline := time.Now().Add(applyReleaseGrace)
+			for time.Now().Before(deadline) {
+				if released.Load() {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			drop()
+		}()
+		return msg, err
 	})
+	return true
 }
 
 // onUIThread runs fn at once without a window (tests), on the main thread
@@ -1294,7 +1375,7 @@ func (a *App) restoreStatus(plan restorePlan, source string, out restoreOutcome)
 		done = fmt.Sprintf("已回退 [%s] 至 %s", adapterName, plan.summary)
 	}
 	var logErr error
-	report := staticReport{done: done}
+	report := applyReport{done: done}
 	if out.result != nil && out.result.Status.Success() {
 		report.log = plan.logEntry(time.Now(), a.profileLocation(), a.Form.Computer)
 		logErr = a.store.AppendLog(report.log)
@@ -1509,7 +1590,7 @@ func (a *App) exitStep() {
 		a.exitDone(fmt.Sprintf("[%s] 在变更之后被外部修改（%s），需先在「配置历史」中逐项确认", rec.Adapter.Name, strings.Join(fieldNames(plan.external), "、")))
 		return
 	}
-	a.executeRestorePlan(plan, snapshotSourceExit, func(out restoreOutcome) {
+	if !a.executeRestorePlan(plan, snapshotSourceExit, func(out restoreOutcome) {
 		a.completeRestore(plan, snapshotSourceExit, out)
 		if !out.verified || out.historyErr != nil {
 			reason := out.verdict
@@ -1524,7 +1605,9 @@ func (a *App) exitStep() {
 			return
 		}
 		a.exitStep()
-	})
+	}) {
+		a.exitDone(fmt.Sprintf("[%s] 正在应用其他配置，其临时配置未恢复", rec.Adapter.Name))
+	}
 }
 
 // exitDone quits when the exit went through, or keeps the window with the

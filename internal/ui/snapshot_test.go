@@ -38,6 +38,9 @@ func guided(guid string, ad netcfg.Adapter) netcfg.Adapter {
 // staticState is a static 以太网 with ip and dns, the DNS source unread.
 func staticState(ip, dns string) netcfg.Adapter {
 	ad := staticEth([]string{ip}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{dns})
+	// The 2E tests name no adapter until guided sets one explicitly; the
+	// shared staticEth helper carries the 2D test GUID for the apply tests.
+	ad.GUID = ""
 	ad.Index = 12
 	return ad
 }

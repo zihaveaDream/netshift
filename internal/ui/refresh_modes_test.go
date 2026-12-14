@@ -51,3 +51,15 @@ func TestRefreshModesMetricChangeDoesNotReplaceDraft(t *testing.T) {
 		t.Fatalf("实值与草稿应独立：读数 %+v，草稿 %+v", app.Adv.MetricRead, app.MetricSetting())
 	}
 }
+
+func TestRefreshModesGatewayMetricOnlyChange(t *testing.T) {
+	ad := appliedEth()
+	list := []netcfg.Adapter{ad}
+	before := adapterFingerprint(list)
+	list[0].GatewayMetrics = map[string]int{ad.Gateways[0]: 0}
+	zero := adapterFingerprint(list)
+	list[0].GatewayMetrics[ad.Gateways[0]] = 20
+	if zero == before || zero == adapterFingerprint(list) {
+		t.Error("网关跃点未知、零值和非零值应触发不同的刷新结果")
+	}
+}

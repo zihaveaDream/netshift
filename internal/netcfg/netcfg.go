@@ -55,11 +55,20 @@ type Adapter struct {
 	VirtualOrVPN  bool            // Category is VPN or Virtual; such adapters are hidden by default
 
 	// How the adapter gets its DNS servers and what its interface metric is
-	// are not read by List: they are Unknown until ReadAdapterDNS and
-	// ReadInterfaceMetric fill them, so a caller that never read them knows
-	// it is looking at an unknown, not at a guess.
+	// are read by List in process (readInterfaceDNS, ReadInterfaceMetric) and
+	// are Unknown until then, so a caller that never read them knows it is
+	// looking at an unknown, not at a guess.
 	DNSMode         DNSConfig
 	InterfaceMetric InterfaceMetric
+
+	// GatewayMetrics is, for each gateway in Gateways, the metric of the
+	// default route through it — the route's own metric, which Windows adds
+	// to the interface metric (InterfaceMetric) to rank the route; it is a
+	// different number. List fills it from one read of the IPv4 route table:
+	// a gateway missing from the map has no readable value (no default
+	// route through it, or several disagreeing, which is not guessed), and 0
+	// is a value like any other.
+	GatewayMetrics map[string]int
 }
 
 // Known is a yes/no reading that may not have been taken.

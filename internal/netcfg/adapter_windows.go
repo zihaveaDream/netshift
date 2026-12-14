@@ -40,11 +40,25 @@ func List() ([]Adapter, error) {
 		if a.Index <= 0 {
 			continue
 		}
-		a.InterfaceMetric = ReadInterfaceMetric(a.Index)
 		out = append(out, a)
 	}
+	decorate(out)
 	classify(out)
 	return out, nil
+}
+
+// decorate completes each adapter with what GetAdaptersAddresses does not
+// give: the interface metric (per adapter, in process), the DNS source (per
+// adapter, from its registry key, in process) and the default-route metrics
+// (one read of the IPv4 route table for the whole list). Nothing here starts
+// a process, so the list may be built on every refresh, event or readback;
+// a value that cannot be read stays unknown rather than guessed.
+func decorate(list []Adapter) {
+	for i := range list {
+		list[i].InterfaceMetric = ReadInterfaceMetric(list[i].Index)
+	}
+	readGatewayMetrics(list)
+	fillDNSModes(list)
 }
 
 // Find returns the adapter with the given connection name.
