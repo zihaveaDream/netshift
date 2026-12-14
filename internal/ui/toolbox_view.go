@@ -33,6 +33,7 @@ func (a *App) ToolboxView(c *ui.Context) {
 					toolCard("C网群Ping器", "并发 ICMP 扫描 /24 网段，支持空闲 IP 一键填入主界面", a.openPing)
 					toolCard("网络连通性诊断", "一键并发检测网关、DNS 解析、公网与自定义 TCP 端口", a.openDiag)
 					toolCard("子网掩码计算器", "支持 CIDR 输入、掩码换算与可用主机范围", a.openSubnet)
+					toolCard("网卡总览", "网卡身份、地址、DNS、跃点与系统默认出口，支持收藏、复制和两卡对比", a.openAdapterOverview)
 					toolCard("内网分流路由", "多网段分流、路由表管理与撤销，默认保留现有出口", a.openRoute)
 					toolCard("DHCP 历史记录", "自动记录各网卡 DHCP 租约（默认 50 条/无限制），支持一键填入", a.openDHCPHistory)
 					toolCard("配置历史与恢复", "每次修改前的配置快照、对比、恢复与临时配置倒计时", a.openSnapshotHistory)
