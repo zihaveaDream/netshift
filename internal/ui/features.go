@@ -254,6 +254,15 @@ func (a *App) dhcpRecordable(ad netcfg.Adapter) (ok bool, reason string) {
 // and the next refresh or collection records and saves them again; the
 // failure is reported in dhcpHistoryErr and nothing counts as added.
 func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter string) int {
+	return a.recordDHCPFromAdaptersDone(list, source, forceAdapter, nil)
+}
+
+// recordDHCPFromAdaptersDone is recordDHCPFromAdapters with a completion
+// callback for callers such as 立即采集当前 that report the save outcome. The
+// callback runs with the write result on the UI thread (or directly when
+// headless). In production the save is queued on the store's per-file serial
+// writer so high-frequency refreshes leave the UI thread.
+func (a *App) recordDHCPFromAdaptersDone(list []netcfg.Adapter, source, forceAdapter string, done func(added int, res store.DHCPHistorySaveResult)) int {
 	added := 0
 	// The entries before the first record, put back if the save fails.
 	var before []model.DHCPHistoryEntry
@@ -275,12 +284,53 @@ func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter
 	if added == 0 {
 		return 0
 	}
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory.Restore(before)
-		a.dhcpHistoryErr = "保存 DHCP 历史失败（本次记录已撤销，下次刷新或采集时重试）：" + err.Error()
-		return 0
+	if !a.dhcpPersistAsync() {
+		if err := a.saveDHCPHistorySync(); err != nil {
+			a.restoreDHCPAfterFailedSave(model.DHCPHistory{Schema: a.dhcpHistory.Schema, Limit: a.dhcpHistory.Limit, Unlimited: a.dhcpHistory.Unlimited, Entries: before})
+			a.dhcpHistoryErr = "保存 DHCP 历史失败（本次记录已撤销，下次刷新或采集时重试）：" + err.Error()
+			return 0
+		}
+		a.dhcpHistoryErr = ""
+		if done != nil {
+			done(added, store.DHCPHistorySaveResult{Version: a.dhcpVersion, Written: true})
+		}
+		return added
 	}
-	a.dhcpHistoryErr = ""
+	fallback := model.DHCPHistory{Schema: a.dhcpHistory.Schema, Limit: a.dhcpHistory.Limit, Unlimited: a.dhcpHistory.Unlimited, Entries: before}
+	a.enqueueDHCPHistorySave(func(res store.DHCPHistorySaveResult) {
+		a.postDHCPResult(func() {
+			if a.isClosed() {
+				return
+			}
+			if res.Version != a.dhcpVersion {
+				// An older task never changes current state or status; a
+				// superseded result may still let a caller settle its own
+				// pending indicator.
+				if res.Superseded && done != nil {
+					done(added, res)
+				}
+				return
+			}
+			if res.Superseded {
+				if done != nil {
+					done(added, res)
+				}
+				return
+			}
+			if res.Err != nil {
+				a.rollbackDHCPAsyncFailure(res.Err.Error(), fallback)
+				if done != nil {
+					done(added, res)
+				}
+				return
+			}
+			a.dhcpHistoryErr = ""
+			a.dhcpPersisted = a.dhcpHistory.NormalizedCopy()
+			if done != nil {
+				done(added, res)
+			}
+		})
+	})
 	return added
 }
 

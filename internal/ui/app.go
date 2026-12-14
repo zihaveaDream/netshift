@@ -412,6 +412,17 @@ type App struct {
 	dhcpHistoryErr string
 	DHCPHist       DHCPHistoryState
 
+	// DHCP history persistence: dhcpVersion is the latest mutation's version,
+	// dhcpPersisted the last snapshot known to be on disk, and
+	// dhcpAsyncForTests lets tests exercise the asynchronous writer without a
+	// window. In production the writer runs off the UI thread whenever a
+	// main window exists.
+	dhcpVersion       uint64
+	dhcpPersisted     model.DHCPHistory
+	dhcpAsyncForTests bool
+	dhcpResultMu      sync.Mutex
+	dhcpResults       []func()
+
 	// dhcpWaitAdapter names the adapter whose lease a background DHCP wait is
 	// following (dhcpWaitGen is that wait's generation): the passive recorder
 	// leaves it alone until the wait is over, so the stale static address of
@@ -437,6 +448,7 @@ type App struct {
 	Env EnvironmentState
 
 	LogText        string
+	Log            LogState
 	ConfirmRestart bool
 
 	status  string
@@ -2173,12 +2185,7 @@ func pagePlan(ad netcfg.Adapter, source string, kind configsvc.WriteKind, target
 // LogView window. The text goes into LogText; where those lines sit in the
 // file, and a read error, are kept by the store (LastLogTail) for the view.
 func (a *App) reloadLog() {
-	tail, err := a.store.ReadLogTail(logTailLines)
-	if err != nil {
-		a.LogText = ""
-		return
-	}
-	a.LogText = tail.Text
+	a.startLogRead(logTailLines, nil)
 }
 
 // releaseIP, renewIP and flushDNS are the advanced page's ipconfig actions.

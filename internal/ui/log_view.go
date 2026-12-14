@@ -21,38 +21,70 @@ const logWholeMaxBytes = 64 << 20
 // status never says the whole log is shown while the read budget stopped
 // the read: at the top budget it points at the file instead.
 func (a *App) loadMoreLog() {
-	tail, ok := a.store.LastLogTail()
+	tail, ok := a.logTail()
 	if !ok {
 		a.reloadLog()
 		return
 	}
-	more, err := a.store.ReadLogTail(tail.Lines + logTailLines)
-	if err != nil {
-		a.LogText = ""
-		a.setStatus("✗ 读取日志失败：" + err.Error())
+	target := tail.Lines + logTailLines
+	a.Log.gen++
+	gen := a.Log.gen
+	a.Log.Loading = true
+	apply := func(more store.LogTail, err error) {
+		if gen != a.Log.gen || a.isClosed() {
+			return
+		}
+		a.Log.Loading = false
+		a.Log.tail = more
+		a.Log.tailKnown = true
+		a.Log.invalidateFilter()
+		if err != nil {
+			a.LogText = ""
+			a.setStatus("✗ 读取日志失败：" + err.Error())
+			return
+		}
+		a.LogText = more.Text
+		switch {
+		case more.BudgetHit && more.BudgetMaxed:
+			a.setStatus(fmt.Sprintf("已加载最近 %d 行；单次读取预算（%s）已用尽，更早的内容请直接打开日志文件", more.Lines, byteSizeText(more.Budget)))
+		case more.BudgetHit:
+			a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行；读取预算（%s）已用尽，再次加载可继续向前", more.Lines, byteSizeText(more.Budget)))
+		case !more.Truncated:
+			a.setStatus(fmt.Sprintf("已显示全部 %d 行，没有更早的记录", more.Lines))
+		default:
+			a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行", more.Lines))
+		}
+		a.invalidateLogWindow()
+	}
+	if !a.logReadAsync() {
+		more, err := a.store.ReadLogTail(target)
+		apply(more, err)
 		return
 	}
-	a.LogText = more.Text
-	switch {
-	case more.BudgetHit && more.BudgetMaxed:
-		a.setStatus(fmt.Sprintf("已加载最近 %d 行；单次读取预算（%s）已用尽，更早的内容请直接打开日志文件", more.Lines, byteSizeText(more.Budget)))
-	case more.BudgetHit:
-		a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行；读取预算（%s）已用尽，再次加载可继续向前", more.Lines, byteSizeText(more.Budget)))
-	case !more.Truncated:
-		a.setStatus(fmt.Sprintf("已显示全部 %d 行，没有更早的记录", more.Lines))
-	default:
-		a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行", more.Lines))
-	}
+	a.Log.wg.Add(1)
+	go func() {
+		defer a.Log.wg.Done()
+		more, err := a.store.ReadLogTail(target)
+		if a.isClosed() {
+			return
+		}
+		a.postLogResult(func() { apply(more, err) })
+	}()
 }
 
 // copyShownLog copies the lines the window shows, and says how many.
 func (a *App) copyShownLog(c *ui.Context) {
-	if a.LogText == "" {
+	text, _, _, filtered := a.displayedLogText()
+	if text == "" {
+		if filtered && strings.TrimSpace(a.LogText) != "" {
+			a.setStatus("✗ 筛选结果为空，没有可复制的日志")
+			return
+		}
 		a.setStatus("✗ 当前没有可复制的日志")
 		return
 	}
-	n := strings.Count(a.LogText, "\n") + 1
-	c.WriteClipboard(a.LogText)
+	n := strings.Count(text, "\n") + 1
+	c.WriteClipboard(text)
 	a.setStatus(fmt.Sprintf("✓ 已复制当前显示的 %d 行", n))
 }
 
