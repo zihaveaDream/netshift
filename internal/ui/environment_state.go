@@ -71,6 +71,7 @@ func (a *App) envExecutor() environment.Executor {
 		return *a.Env.exec
 	}
 	st := a.envStore()
+	proxySvc := sysnet.DefaultProxyService()
 	return environment.Executor{
 		ReadAdapters: netcfg.List,
 		Config: configsvc.Executor{
@@ -88,19 +89,24 @@ func (a *App) envExecutor() environment.Executor {
 			LeaseTimeout:    syncPollTimeout,
 			LeaseSameAfter:  staticPollLimit,
 		},
-		Routes:    routing.Executor{Run: routing.LiveRunner(), ReadTable: routing.Table},
-		ReadProxy: func() (environment.ProxyConfig, error) { p, err := sysnet.GetProxy(); return proxyOfSysnet(p), err },
+		Routes: routing.Executor{Run: routing.LiveRunner(), ReadTable: routing.Table},
+		// The environment reuses the same proxy service, validation, account
+		// guard and both-scope read/write path as the proxy page.
+		ReadProxy: func() (environment.ProxyConfig, error) {
+			snap := proxySvc.ReadSnapshot()
+			cfg := snap.StateConfig()
+			if !snap.WinINet.OK && !snap.WinHTTP.OK {
+				return environment.ProxyConfig{}, errors.New("读取用户 WinINet 与 WinHTTP 代理均失败：WinINet " + snap.WinINet.Err + "；WinHTTP " + snap.WinHTTP.Err)
+			}
+			return cfg, nil
+		},
 		WriteProxy: func(p environment.ProxyConfig) error {
-			return sysnet.SetProxy(sysnet.ProxyConfig{Enabled: p.Enabled, Server: p.Server, Override: p.Override})
+			return proxySvc.WriteTarget(p)
 		},
 		SaveSnapshot: st.SaveSnapshot,
 		SaveExit:     st.SaveExit,
 		DropExit:     st.DropExit,
 	}
-}
-
-func proxyOfSysnet(p sysnet.ProxyConfig) environment.ProxyConfig {
-	return environment.ProxyConfig{Enabled: p.Enabled, Server: p.Server, Override: p.Override}
 }
 
 // loadEnvironments reads environments.json into the window's state. A
@@ -244,14 +250,16 @@ func envUniqueName(st *environment.State, name, except string) string {
 // --- The editor draft: string-bound fields the view edits directly. ---
 
 var (
-	envActionKeys   = []string{string(environment.ActionKeep), string(environment.ActionApply), string(environment.ActionRestore)}
-	envActionLabels = []string{"保持", "应用", "恢复原值"}
-	envAddrModes    = []string{environment.ModeDHCP, environment.ModeStatic}
-	envAddrLabels   = []string{"自动获取（DHCP）", "静态"}
-	envDNSModes     = []string{environment.ModeAuto, environment.ModeManual}
-	envDNSLabels    = []string{"自动获取", "手动"}
-	envMetricModes  = []string{environment.ModeAuto, environment.ModeManual}
-	envMetricLabels = []string{"自动", "手动"}
+	envActionKeys       = []string{string(environment.ActionKeep), string(environment.ActionApply), string(environment.ActionRestore)}
+	envActionLabels     = []string{"保持", "应用", "恢复原值"}
+	envAddrModes        = []string{environment.ModeDHCP, environment.ModeStatic}
+	envAddrLabels       = []string{"自动获取（DHCP）", "静态"}
+	envDNSModes         = []string{environment.ModeAuto, environment.ModeManual}
+	envDNSLabels        = []string{"自动获取", "手动"}
+	envMetricModes      = []string{environment.ModeAuto, environment.ModeManual}
+	envMetricLabels     = []string{"自动", "手动"}
+	envProxyScopeKeys   = []string{string(sysnet.ProxyScopeUser), string(sysnet.ProxyScopeWinHTTP), string(sysnet.ProxyScopeBoth)}
+	envProxyScopeLabels = []string{"当前用户 WinINet", "本机 WinHTTP（需管理员）", "两者"}
 )
 
 // envDraft is one environment being edited: a new one or a copy of an
@@ -278,6 +286,8 @@ type envDraft struct {
 	ProxyEnabled  bool
 	ProxyServer   string
 	ProxyOverride string
+	ProxyPAC      string
+	ProxyScope    string
 }
 
 type envDraftAdapter struct {
@@ -414,6 +424,8 @@ func envDraftOf(env *environment.Environment, live []netcfg.Adapter, isNew bool)
 		d.ProxyEnabled = env.Proxy.Enabled
 		d.ProxyServer = env.Proxy.Server
 		d.ProxyOverride = env.Proxy.Override
+		d.ProxyPAC = env.Proxy.PAC
+		d.ProxyScope = envOptionLabel(envProxyScopeLabels, envProxyScopeKeys, string(sysnet.NormalizeProxyScope(env.Proxy.Scope)))
 	}
 	for _, entry := range env.Adapters {
 		da := envDraftAdapter{GUID: entry.GUID, Name: entry.Name, Role: entry.Role,
@@ -575,7 +587,9 @@ func (d *envDraft) toEnvironment() (*environment.Environment, error) {
 			Gateway: strings.TrimSpace(d.RoutesGateway), Persist: d.RoutesPersist, DeleteDefault: d.RoutesDelete}
 	}
 	if pa := envActionOfLabel(d.ProxyAction).Effective(); pa != environment.ActionKeep {
-		env.Proxy = &environment.ProxySpec{Action: pa, Enabled: d.ProxyEnabled, Server: strings.TrimSpace(d.ProxyServer), Override: strings.TrimSpace(d.ProxyOverride)}
+		scope := sysnet.ProxyScope(envOptionKey(envProxyScopeLabels, envProxyScopeKeys, d.ProxyScope))
+		env.Proxy = &environment.ProxySpec{Action: pa, Enabled: d.ProxyEnabled, Server: strings.TrimSpace(d.ProxyServer),
+			Override: sysnet.NormalizeOverride(d.ProxyOverride), PAC: strings.TrimSpace(d.ProxyPAC), Scope: scope}
 	}
 	if err := env.Validate(); err != nil {
 		return nil, err
@@ -591,7 +605,7 @@ func (a *App) envStartNew() {
 	if !a.Env.Loaded {
 		a.loadEnvironments()
 	}
-	d := &envDraft{IsNew: true, Name: "", RoutesAction: envActionLabels[0], ProxyAction: envActionLabels[0]}
+	d := &envDraft{IsNew: true, Name: "", RoutesAction: envActionLabels[0], ProxyAction: envActionLabels[0], ProxyScope: envProxyScopeLabels[0]}
 	for _, ad := range a.allAdapters {
 		d.Adapters = append(d.Adapters, envDraftAdapter{GUID: ad.GUID, Name: ad.Name,
 			AddressAction: envActionLabels[0], AddressMode: envAddrLabels[0],

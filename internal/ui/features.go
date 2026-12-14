@@ -609,16 +609,28 @@ type DiagState struct {
 
 // SysNetState holds state for the System Proxy & Hosts manager window.
 type SysNetState struct {
-	Tab           int
-	Proxy         sysnet.ProxyConfig
-	ProxyLoaded   bool
-	ProxyErr      string
-	Hosts         *sysnet.HostFile
-	HostsQuery    string
-	HostsErr      string
-	NewHostIP     string
-	NewHostDomain string
-	NewHostNote   string
+	Tab         int
+	Proxy       sysnet.ProxyConfig
+	ProxyLoaded bool
+	ProxyErr    string
+	// Proxy section state (proxy*.go): injected service for tests, the last
+	// snapshot with separate WinINet/WinHTTP status and operation account,
+	// local schemes/recent/original preferences, and the last apply report.
+	ProxyService        *sysnet.ProxyService
+	ProxySnapshot       sysnet.ProxySnapshot
+	ProxySnapshotLoaded bool
+	ProxyScopeLabel     string
+	ProxySchemeName     string
+	ProxyPrefs          sysnet.ProxyPreferences
+	ProxyPrefsLoaded    bool
+	ProxyPrefsErr       string
+	ProxyReport         *sysnet.ProxyApplyReport
+	Hosts               *sysnet.HostFile
+	HostsQuery          string
+	HostsErr            string
+	NewHostIP           string
+	NewHostDomain       string
+	NewHostNote         string
 }
 
 // captureSnapshot records the adapter's current configuration before a
@@ -939,15 +951,10 @@ func (a *App) deleteRouteEntry(e routing.RouteEntry) {
 	})
 }
 
-// loadSysNet refreshes both system proxy settings and the hosts file.
+// loadSysNet refreshes both system proxy settings and the hosts file. The
+// proxy half is reloaded through the proxy service; the Hosts part is kept.
 func (a *App) loadSysNet() {
-	if cfg, err := sysnet.GetProxy(); err != nil {
-		a.SysNet.ProxyErr = err.Error()
-	} else {
-		a.SysNet.Proxy = cfg
-		a.SysNet.ProxyLoaded = true
-		a.SysNet.ProxyErr = ""
-	}
+	a.loadSysNetProxy()
 	if hf, err := sysnet.LoadHosts(""); err != nil {
 		a.SysNet.HostsErr = err.Error()
 	} else {
@@ -956,22 +963,23 @@ func (a *App) loadSysNet() {
 	}
 }
 
+// saveProxy applies the proxy draft through the shared proxy service, which
+// validates, checks the operation account, writes the targeted scopes, reads
+// them back independently and rolls back on failure. The detailed report is
+// kept in SysNet.ProxyReport and summarised in the status bar.
 func (a *App) saveProxy(cfg sysnet.ProxyConfig) {
-	a.async("正在应用 Windows 系统代理设置…", func() (string, error) {
-		if err := sysnet.SetProxy(cfg); err != nil {
-			return "", err
-		}
-		fresh, _ := sysnet.GetProxy()
-		a.post(func() {
-			a.SysNet.Proxy = fresh
-			a.SysNet.ProxyLoaded = true
-			a.SysNet.ProxyErr = ""
-		})
-		if cfg.Enabled {
-			return "系统代理已启用：" + cfg.Server, nil
-		}
-		return "系统代理已关闭并立即生效", nil
-	})
+	if a.isClosed() {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能应用系统代理")
+		return
+	}
+	svc := a.proxyService()
+	a.syncProxyDraftScope()
+	cfg.Scope = sysnet.ProxyScope(proxyScopeKeyOfLabel(a.SysNet.ProxyScopeLabel))
+	rep := svc.ApplyDraft(cfg)
+	a.applyProxyReport(rep, false)
 }
 
 func (a *App) saveHosts() {
