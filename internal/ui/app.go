@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -319,13 +320,8 @@ func (a *App) load() {
 	if err != nil {
 		a.profilesErr = err.Error()
 	}
-	if err == nil && len(a.profiles) == 0 && a.store.LegacyExists() {
-		if imported, err := a.store.ImportLegacy(); err == nil && len(imported) > 0 {
-			a.profiles = append(a.profiles, imported...)
-			_ = a.store.Save(a.profiles)
-			_ = a.store.BackupLegacy(time.Now())
-			a.status = fmt.Sprintf("✓ 已从 ip_history.txt 导入 %d 条历史配置", len(imported))
-		}
+	if err == nil && a.store.ProfileFileMissing() && a.store.LegacyExists() {
+		a.importLegacy()
 	}
 	// The history comes before the adapters: listing them records the leases
 	// the machine already holds.
@@ -359,6 +355,29 @@ func (a *App) load() {
 		}
 	}
 	a.loaded = true
+}
+
+// importLegacy runs the one-time import of the batch script's ip_history.txt
+// into a new ip.dat and reports how it went. A step that fails leaves the
+// files as they were and is an error; a rename of the old file that fails
+// leaves the import in place and is a warning, since the next start finds
+// ip.dat and does not import again. A file with nothing importable is left
+// alone, as before.
+func (a *App) importLegacy() {
+	m, err := a.store.MigrateLegacy(time.Now())
+	switch {
+	case err != nil:
+		a.status = "✗ " + err.Error()
+	case len(m.Imported) == 0:
+		return
+	case m.ArchiveErr != nil:
+		a.profiles = m.Imported
+		a.status = fmt.Sprintf("⚠ 已从 ip_history.txt 导入 %d 条历史配置，但归档原文件失败：%v（原文件保留，不会重复导入）",
+			len(m.Imported), m.ArchiveErr)
+	default:
+		a.profiles = m.Imported
+		a.status = fmt.Sprintf("✓ 已从 ip_history.txt 导入 %d 条历史配置，原文件已归档为 %s", len(m.Imported), filepath.Base(m.Archived))
+	}
 }
 
 // Store returns the app's file store.

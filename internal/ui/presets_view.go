@@ -54,14 +54,7 @@ func (a *App) PresetsView(c *ui.Context) {
 			a.presetsEditorPanel(c)
 		})
 		footerBar(c, func() {
-			button(c, "重新加载方案", 122, func() {
-				if loaded, err := a.store.Load(); err == nil {
-					a.profiles = loaded
-					a.setStatus(fmt.Sprintf("✓ 已重新加载 %d 个方案", len(loaded)))
-				} else {
-					a.setStatus("✗ " + err.Error())
-				}
-			})
+			button(c, "重新加载方案", 122, a.reloadProfiles)
 			button(c, "载入到主界面", 122, a.loadEditorIntoMain)
 			dangerButton(c, "删除当前方案", 122, a.deleteCurrentProfile)
 			ui.Spacer(c).Grow(1)
@@ -109,6 +102,38 @@ func (a *App) presetConflictDialog(c *ui.Context) {
 	if res != -1 {
 		a.resolveSaveConflict(res)
 	}
+}
+
+// reloadProfiles replaces the saved profiles with what ip.dat holds now and
+// refreshes the tray. The editor is not thrown away: a draft that is not
+// saved as it stands — a new one, or a selected profile changed since it was
+// loaded — stays untouched and the status says so; an unchanged editor
+// showing a profile the file still holds switches to the file's new copy;
+// one whose profile the file no longer has keeps its content as a new draft.
+// A file that does not load leaves the list as it was.
+func (a *App) reloadProfiles() {
+	loaded, err := a.store.Load()
+	if err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	dirty := a.editorDirty()
+	selected := a.Pre.EditingOld
+	a.profiles = loaded
+	a.RefreshTrayMenu()
+	note := ""
+	switch {
+	case dirty:
+		note = "，编辑器中未保存的草稿已保留"
+	case selected != "":
+		if p := a.profileNamed(selected); p != nil {
+			a.loadIntoEditor(*p)
+		} else {
+			a.Pre.EditingOld = ""
+			note = fmt.Sprintf("，方案「%s」已不在文件中，编辑器保留其内容，可另存为新方案", selected)
+		}
+	}
+	a.setStatus(fmt.Sprintf("✓ 已重新加载 %d 个方案%s", len(loaded), note))
 }
 
 func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
@@ -354,22 +379,18 @@ func pickMode(p *model.Profile) int {
 	return 1
 }
 
-// deleteCurrentProfile asks to delete the profile the editor holds. That is
-// the one selected in the list (EditingOld), whatever name the editor shows
-// now: a rename typed but not saved must not send the delete at the profile
-// that already has that name. With no saved profile in the editor, the typed
-// name is the target when a profile has it.
+// deleteCurrentProfile asks to delete the profile selected in the list, by
+// its original name (EditingOld). A name typed into the editor is never a
+// target: an unsaved draft, whatever it is called, cannot remove a saved
+// profile, so with nothing selected the button refuses.
 func (a *App) deleteCurrentProfile() {
 	target := strings.TrimSpace(a.Pre.EditingOld)
 	if target == "" {
-		target = strings.TrimSpace(a.Pre.Name)
-	}
-	if target == "" {
-		a.setStatus("✗ 请先选择要删除的方案")
+		a.setStatus("✗ 请先选择要删除的方案（只能删除列表中选中的已保存方案，不按编辑框中的名称）")
 		return
 	}
 	if a.profileNamed(target) == nil {
-		a.setStatus("✗ 没有名为「" + target + "」的方案")
+		a.setStatus("✗ 方案「" + target + "」已不在保存的方案中，请先重新加载方案")
 		return
 	}
 	a.Pre.DeleteTarget = target

@@ -17,47 +17,17 @@ const (
 )
 
 // commitProfiles persists next as the whole profile list and, only once the
-// file holds it, makes it the app's list and refreshes the tray. A write that
-// fails leaves a.profiles and the tray as they were and the old file in
-// place; a file that does not read back as next is put back to the old list
-// before the error is returned, so memory, disk and tray stay one state.
+// file holds it — Store.Save has read the new file back by then — makes it
+// the app's list and refreshes the tray. A write that fails leaves
+// a.profiles and the tray as they were and the old file in place; nothing
+// is ever written over ip.dat from memory to make up for a failure.
 func (a *App) commitProfiles(next []model.Profile) error {
 	model.SortProfiles(next)
 	if err := a.store.Save(next); err != nil {
 		return err
 	}
-	if err := a.verifyStoredProfiles(next); err != nil {
-		if restore := a.store.Save(a.profiles); restore != nil {
-			return fmt.Errorf("%v；恢复原文件也失败：%v", err, restore)
-		}
-		return err
-	}
 	a.profiles = next
 	a.RefreshTrayMenu()
-	return nil
-}
-
-// verifyStoredProfiles reloads ip.dat and checks it holds exactly the names
-// of next, each as often.
-func (a *App) verifyStoredProfiles(next []model.Profile) error {
-	loaded, err := a.store.Load()
-	if err != nil {
-		return fmt.Errorf("写入后回读失败：%w", err)
-	}
-	count := make(map[string]int, len(next))
-	for _, p := range next {
-		count[p.Name]++
-	}
-	for _, p := range loaded {
-		if count[p.Name]--; count[p.Name] < 0 {
-			return fmt.Errorf("写入后回读不一致：文件多出方案「%s」", p.Name)
-		}
-	}
-	for name, n := range count {
-		if n > 0 {
-			return fmt.Errorf("写入后回读不一致：文件缺少方案「%s」", name)
-		}
-	}
 	return nil
 }
 
@@ -110,13 +80,14 @@ func (a *App) overwriteRename(p model.Profile, oldName string) error {
 }
 
 // confirmDeleteProfile removes the profile the confirmation named and, when
-// the editor held it, clears the editor; a failed write leaves both alone.
+// the editor was editing that saved profile, clears the editor; a failed
+// write leaves both alone.
 func (a *App) confirmDeleteProfile(name string) {
 	if err := a.deleteProfile(name); err != nil {
 		a.setStatus("✗ " + err.Error())
 		return
 	}
-	if a.Pre.EditingOld == name || (a.Pre.EditingOld == "" && strings.TrimSpace(a.Pre.Name) == name) {
+	if a.Pre.EditingOld == name {
 		a.Pre.Name, a.Pre.EditingOld, a.Pre.Location = "", "", ""
 		a.Pre.Selected = -1
 		a.Pre.Draft = model.Profile{}
@@ -129,7 +100,9 @@ func (a *App) confirmDeleteProfile(name string) {
 // resolveSaveConflict carries out the conflict dialog's answer for the save
 // it holds: 自动编号 saves under the next free name, 覆盖 replaces the entry
 // in the way (and drops the one renamed over it), 取消 and Escape keep
-// everything as it was.
+// everything as it was. For an in-place save the entry being saved moves to
+// the new name — it is a rename, not a second profile — and the status says
+// so, matching what the dialog offered.
 func (a *App) resolveSaveConflict(choice int) {
 	pending := a.Pre.Pending
 	a.Pre.Pending = nil
@@ -137,17 +110,22 @@ func (a *App) resolveSaveConflict(choice int) {
 		return
 	}
 	p, oldName, asNew := pending.profile, pending.oldName, pending.asNew
-	saved := "✓ 已保存方案修改 "
-	if asNew {
-		saved = "✓ 已另存为方案 "
-	}
+	rename := oldName != "" && oldName != p.Name
 	switch choice {
 	case conflictAutoNumber:
+		taken := p.Name
 		p.Name = a.uniqueProfileName(p.Name)
-		a.persistEditor(p, saved+p.Name, func() error { return a.saveProfileModel(p, oldName, asNew) })
+		ok := "✓ 已另存为方案 " + p.Name
+		switch {
+		case rename:
+			ok = "✓ 已将方案 " + oldName + " 改名为 " + p.Name + "，保留已有的 " + taken
+		case !asNew:
+			ok = "✓ 已保存方案修改 " + p.Name
+		}
+		a.persistEditor(p, ok, func() error { return a.saveProfileModel(p, oldName, asNew) })
 	case conflictOverwrite:
-		if oldName != "" && oldName != p.Name {
-			a.persistEditor(p, "✓ 已将方案 "+oldName+" 改名为 "+p.Name+"，并覆盖原有的 "+p.Name,
+		if rename {
+			a.persistEditor(p, "✓ 已将方案 "+oldName+" 改名为 "+p.Name+"，并替换已有的 "+p.Name,
 				func() error { return a.overwriteRename(p, oldName) })
 			return
 		}
@@ -156,13 +134,16 @@ func (a *App) resolveSaveConflict(choice int) {
 }
 
 // conflictMessage is the text of the name-conflict dialog for the save it
-// holds, naming both the entry in the way and what each choice does.
+// holds, naming the entry in the way and saying what each choice does — for
+// an in-place save, that the entry being saved is the one renamed, so 自动
+// 编号 keeps the other profile and renames this one to the next free name.
 func (a *App) conflictMessage(pending *presetSave) string {
 	p := pending.profile
-	head := fmt.Sprintf("已有名为「%s」的方案。", p.Name)
 	if pending.oldName != "" && pending.oldName != p.Name {
-		head = fmt.Sprintf("将方案「%s」改名为「%s」，但已有名为「%s」的方案。", pending.oldName, p.Name, p.Name)
+		return fmt.Sprintf("将方案「%s」改名为「%s」，但已有名为「%s」的方案。\n\n覆盖：「%s」改名为「%s」并替换已有的「%s」。\n自动编号：「%s」改名为「%s」，保留已有的「%s」。\n取消：不做任何修改。",
+			pending.oldName, p.Name, p.Name, pending.oldName, p.Name, p.Name,
+			pending.oldName, a.uniqueProfileName(p.Name), p.Name)
 	}
-	return head + fmt.Sprintf("\n\n覆盖：用当前内容替换已有的「%s」。\n自动编号：另存为「%s」，保留已有的「%s」。\n取消：不做任何修改。",
-		p.Name, a.uniqueProfileName(p.Name), p.Name)
+	return fmt.Sprintf("已有名为「%s」的方案。\n\n覆盖：用当前内容替换已有的「%s」。\n自动编号：另存为「%s」，保留已有的「%s」。\n取消：不做任何修改。",
+		p.Name, p.Name, a.uniqueProfileName(p.Name), p.Name)
 }

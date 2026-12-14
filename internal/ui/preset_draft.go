@@ -230,3 +230,84 @@ func (a *App) uniqueProfileName(name string) string {
 		}
 	}
 }
+
+// editorDirty reports whether the editor holds something that is not saved
+// as it stands: a new draft with any content, or a selected profile whose
+// fields or rows no longer match its saved copy. An editor whose gateway
+// metric does not parse is dirty too, as it is not what was saved.
+func (a *App) editorDirty() bool {
+	pre := &a.Pre
+	if pre.EditingOld == "" {
+		return strings.TrimSpace(pre.Name) != "" || strings.TrimSpace(pre.Location) != "" ||
+			len(pre.IPs)+len(pre.GWs)+len(pre.DNS) > 0 || pre.Edit != (Form{})
+	}
+	saved := a.profileNamed(pre.EditingOld)
+	if saved == nil {
+		return true
+	}
+	if err := a.commitEditor(); err != nil {
+		return true
+	}
+	return !sameProfileContent(pre.Draft, *saved)
+}
+
+// sameProfileContent reports whether two profiles hold the same
+// configuration — every field but the usage count and the update time, the
+// lists compared as trimmed non-empty entries in order.
+func sameProfileContent(a, b model.Profile) bool {
+	sp := func(s string) string { return strings.TrimSpace(s) }
+	return sp(a.Name) == sp(b.Name) && sp(a.Location) == sp(b.Location) && sp(a.Adapter) == sp(b.Adapter) &&
+		a.DHCP == b.DHCP && sameTrimmed(a.IPv4, b.IPv4) && sameTrimmed(a.Masks, b.Masks) &&
+		sameGateways(a.Gateways, b.Gateways) && sameTrimmed(a.DNS, b.DNS) &&
+		sp(a.Computer) == sp(b.Computer) && sp(a.Workgroup) == sp(b.Workgroup) && sp(a.MAC) == sp(b.MAC)
+}
+
+// sameTrimmed compares two lists as the profile keeps them: trimmed, blank
+// entries left out, nil and empty the same.
+func sameTrimmed(a, b []string) bool {
+	var as, bs []string
+	for _, v := range a {
+		if v = strings.TrimSpace(v); v != "" {
+			as = append(as, v)
+		}
+	}
+	for _, v := range b {
+		if v = strings.TrimSpace(v); v != "" {
+			bs = append(bs, v)
+		}
+	}
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// sameGateways compares two gateway lists: the address trimmed, the metric
+// as it is, blank addresses left out.
+func sameGateways(a, b []model.Gateway) bool {
+	var as, bs []model.Gateway
+	for _, g := range a {
+		if g.Addr = strings.TrimSpace(g.Addr); g.Addr != "" {
+			as = append(as, g)
+		}
+	}
+	for _, g := range b {
+		if g.Addr = strings.TrimSpace(g.Addr); g.Addr != "" {
+			bs = append(bs, g)
+		}
+	}
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}

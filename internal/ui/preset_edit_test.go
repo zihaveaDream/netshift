@@ -427,7 +427,7 @@ func TestPresetRenameCollisionChoices(t *testing.T) {
 	if got := profileNames(loadDisk(t, app)); got != "B" {
 		t.Errorf("file: %s", got)
 	}
-	if !strings.HasPrefix(app.statusText(), "✓ 已将方案 A 改名为 B，并覆盖原有的 B") {
+	if !strings.HasPrefix(app.statusText(), "✓ 已将方案 A 改名为 B，并替换已有的 B") {
 		t.Errorf("status = %q", app.statusText())
 	}
 }
@@ -490,10 +490,32 @@ func TestPresetDeleteConfirmsOriginalIdentity(t *testing.T) {
 	if !strings.HasPrefix(app.statusText(), "✗ 请先选择要删除的方案") || app.Pre.ConfirmDelete {
 		t.Errorf("status = %q, confirm %v", app.statusText(), app.Pre.ConfirmDelete)
 	}
-	// A typed name no profile has: refused, with the name.
-	app.Pre.Name = "不存在"
+	// A name typed into an empty editor is an unsaved draft's name, never a
+	// delete target: not one no profile has, and not one a saved profile has.
+	for _, typed := range []string{"不存在", "B"} {
+		app.Pre.Name = typed
+		app.deleteCurrentProfile()
+		if !strings.HasPrefix(app.statusText(), "✗ 请先选择要删除的方案") || app.Pre.ConfirmDelete {
+			t.Errorf("typed %q: status %q, confirm %v", typed, app.statusText(), app.Pre.ConfirmDelete)
+		}
+	}
+	if got := profileNames(app.profiles); got != "B" {
+		t.Errorf("a typed name deleted a saved profile: %s", got)
+	}
+	// The button on screen says the same.
+	tt.Frame()
+	if err := tt.Click("删除当前方案"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Pre.ConfirmDelete || !tt.HasText("✗ 请先选择要删除的方案") {
+		t.Errorf("the button opened a confirmation for an unsaved draft: %v", app.Pre.ConfirmDelete)
+	}
+	// A selected profile that is no longer saved (removed from the file and
+	// reloaded) is refused with its name.
+	app.loadIntoEditor(b)
+	app.profiles = nil
 	app.deleteCurrentProfile()
-	if !strings.HasPrefix(app.statusText(), "✗ 没有名为「不存在」的方案") || app.Pre.ConfirmDelete {
+	if !strings.HasPrefix(app.statusText(), "✗ 方案「B」已不在保存的方案中") || app.Pre.ConfirmDelete {
 		t.Errorf("status = %q, confirm %v", app.statusText(), app.Pre.ConfirmDelete)
 	}
 }
@@ -759,5 +781,266 @@ func TestPresetTypingKeepsFormAndFirstRowTogether(t *testing.T) {
 	}
 	if app.Pre.Edit.IP != "192.168.1.1056" {
 		t.Errorf("the form did not follow the first row: %q", app.Pre.Edit.IP)
+	}
+}
+
+// writeExternalProfiles rewrites ip.dat from outside the app, as an editor or
+// a sync tool would.
+func writeExternalProfiles(t *testing.T, app *App, list []model.Profile) []byte {
+	t.Helper()
+	if err := store.New(app.store.Dir).Save(list); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(app.store.Dir, store.ProfileFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestPresetReloadRefreshesListAndEditor: 重新加载方案 replaces the list
+// with what the file holds (and refreshes the tray through it) while keeping
+// the editor coherent: a clean editor showing a profile the file still has
+// switches to the file's new copy; an unsaved draft, new or changed, is kept
+// and the status says so; a selected profile the file no longer has leaves
+// its content in the editor as a new draft; a file that does not load
+// changes nothing.
+func TestPresetReloadRefreshesListAndEditor(t *testing.T) {
+	app := newTestApp(t)
+	useSyntheticAdapter(app, "以太网")
+	a := fullProfile("A")
+	b := model.Profile{Name: "B", Adapter: "以太网", DHCP: true}
+	if err := app.saveProfileModel(a, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.saveProfileModel(b, "", true); err != nil {
+		t.Fatal(err)
+	}
+	app.loadIntoEditor(a)
+	tt := ui.NewTester(app.PresetsView, 960, 640)
+
+	// Externally: A's first address changes and C appears.
+	changed := fullProfile("A")
+	changed.IPv4 = []string{"192.168.1.99", "10.20.30.40", "172.16.0.5"}
+	c := model.Profile{Name: "C", Adapter: "以太网", IPv4: []string{"10.9.9.9"}, Masks: []string{"255.255.255.0"}}
+	writeExternalProfiles(t, app, []model.Profile{changed, b, c})
+	if err := tt.Click("重新加载方案"); err != nil {
+		t.Fatal(err)
+	}
+	if got := profileNames(app.profiles); got != "A,B,C" {
+		t.Errorf("list after reload: %s", got)
+	}
+	if app.Pre.EditingOld != "A" || app.Pre.Edit.IP != "192.168.1.99" || len(app.Pre.IPs) != 3 {
+		t.Errorf("a clean editor did not take the file's new copy: old %q form %+v rows %+v", app.Pre.EditingOld, app.Pre.Edit, app.Pre.IPs)
+	}
+	if got := app.statusText(); got != "✓ 已重新加载 3 个方案" {
+		t.Errorf("status = %q", got)
+	}
+
+	// A changed editor is a draft: it survives the reload, and the status says so.
+	app.Pre.Edit.IP = "192.168.1.111"
+	if err := tt.Click("重新加载方案"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Pre.Edit.IP != "192.168.1.111" || app.Pre.EditingOld != "A" {
+		t.Errorf("the reload overwrote an unsaved draft: %+v", app.Pre.Edit)
+	}
+	if got := app.statusText(); got != "✓ 已重新加载 3 个方案，编辑器中未保存的草稿已保留" {
+		t.Errorf("status = %q", got)
+	}
+
+	// A new, unsaved draft is kept as well.
+	app.Pre.EditingOld = ""
+	app.Pre.Name = "草稿"
+	app.Pre.Edit.IP = "1.2.3.4"
+	if err := tt.Click("重新加载方案"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Pre.Name != "草稿" || app.Pre.Edit.IP != "1.2.3.4" || !strings.Contains(app.statusText(), "草稿已保留") {
+		t.Errorf("a new draft did not survive: name %q form %+v status %q", app.Pre.Name, app.Pre.Edit, app.statusText())
+	}
+
+	// A selected profile the file no longer has: its content stays as a new
+	// draft, no longer tied to a saved profile. Select the copy that is saved
+	// now, so the editor is clean before the file changes under it.
+	app.loadIntoEditor(*app.profileNamed("A"))
+	writeExternalProfiles(t, app, []model.Profile{b, c})
+	if err := tt.Click("重新加载方案"); err != nil {
+		t.Fatal(err)
+	}
+	if got := profileNames(app.profiles); got != "B,C" {
+		t.Errorf("list: %s", got)
+	}
+	if app.Pre.EditingOld != "" || app.Pre.Name != "A" || app.Pre.Edit.IP != "192.168.1.99" || len(app.Pre.IPs) != 3 {
+		t.Errorf("the editor lost the vanished profile's content or kept its identity: %+v", app.Pre)
+	}
+	if got := app.statusText(); got != "✓ 已重新加载 2 个方案，方案「A」已不在文件中，编辑器保留其内容，可另存为新方案" {
+		t.Errorf("status = %q", got)
+	}
+
+	// A file that does not load: the list and the editor stay, the status says why.
+	raw, _ := os.ReadFile(filepath.Join(app.store.Dir, store.ProfileFile))
+	if err := os.WriteFile(filepath.Join(app.store.Dir, store.ProfileFile), []byte("[坏的\n没有等号\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("重新加载方案"); err != nil {
+		t.Fatal(err)
+	}
+	if got := profileNames(app.profiles); got != "B,C" || !strings.HasPrefix(app.statusText(), "✗ ") || app.Pre.Edit.IP != "192.168.1.99" {
+		t.Errorf("a failed reload changed something: list %s status %q form %+v", got, app.statusText(), app.Pre.Edit)
+	}
+	_ = raw
+}
+
+// TestPresetSaveRefusesWhatTheFileCannotCarry: a profile whose content the
+// file cannot hold — here a location with a line break, which Validate does
+// not check — is refused by Save with the file untouched and the edit kept
+// in the editor, instead of being written and found truncated on the next
+// load.
+func TestPresetSaveRefusesWhatTheFileCannotCarry(t *testing.T) {
+	app := newTestApp(t)
+	useSyntheticAdapter(app, "以太网")
+	if err := app.saveProfileModel(fullProfile("多址"), "", true); err != nil {
+		t.Fatal(err)
+	}
+	before := loadDisk(t, app)
+	rawBefore, err := os.ReadFile(filepath.Join(app.store.Dir, store.ProfileFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.loadIntoEditor(fullProfile("多址"))
+	app.Pre.Location = "机房\n二楼"
+	app.saveEditor(false)
+	if got := app.statusText(); !strings.HasPrefix(got, "✗ ip.dat 写入后无法回读，原文件未改动") {
+		t.Errorf("status = %q", got)
+	}
+	if got := profileNames(app.profiles); got != "多址" {
+		t.Errorf("memory: %s", got)
+	}
+	if rawAfter, _ := os.ReadFile(filepath.Join(app.store.Dir, store.ProfileFile)); string(rawAfter) != string(rawBefore) {
+		t.Errorf("the refused save changed ip.dat")
+	}
+	if after := loadDisk(t, app); profileNames(after) != "多址" || after[0].Location != "机房" {
+		t.Errorf("file after the refused save: %+v", after)
+	}
+	if app.Pre.Location != "机房\n二楼" || app.Pre.EditingOld != "多址" {
+		t.Errorf("the refused save lost the edit: %+v", app.Pre)
+	}
+	_ = before
+}
+
+const startupLegacy = "北京-XX,办公,以太网,192.168.1.10,255.255.255.0,192.168.1.1,192.168.1.1,8.8.8.8\r\n" +
+	"上海-YY,测试,以太网,10.1.1.5,255.0.0.0,未填写,未填写,未填写\r\n"
+
+// legacyFiles lists the names in dir that the legacy import could have
+// touched: ip.dat, the old file, its backups and its archives.
+func legacyFiles(t *testing.T, dir string) (dat, old, backups, archives []string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case name == store.ProfileFile:
+			dat = append(dat, name)
+		case name == "ip_history.txt":
+			old = append(old, name)
+		case strings.HasPrefix(name, "ip_history.bak-"):
+			backups = append(backups, name)
+		case strings.HasPrefix(name, "ip_history.") && strings.HasSuffix(name, ".txt"):
+			archives = append(archives, name)
+		}
+	}
+	return dat, old, backups, archives
+}
+
+// TestLegacyImportOnStartup: a first start on a machine with the batch
+// script's ip_history.txt and no ip.dat imports it once — into ip.dat, the
+// old file copied to a backup first and archived after — and says so; the
+// next start, with ip.dat present, leaves everything alone.
+func TestLegacyImportOnStartup(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ip_history.txt"), []byte(startupLegacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New(dir, "test")
+	if len(app.profiles) != 2 || app.profilesErr != "" {
+		t.Fatalf("startup: %+v, err %q", app.profiles, app.profilesErr)
+	}
+	if got := app.statusText(); !strings.HasPrefix(got, "✓ 已从 ip_history.txt 导入 2 条历史配置，原文件已归档为 ip_history.") || !strings.HasSuffix(got, ".txt") {
+		t.Errorf("status = %q", got)
+	}
+	dat, old, backups, archives := legacyFiles(t, dir)
+	if len(dat) != 1 || len(old) != 0 || len(backups) != 1 || len(archives) != 1 {
+		t.Errorf("files after the import: ip.dat %v old %v backups %v archives %v", dat, old, backups, archives)
+	}
+	if loaded, err := store.New(dir).Load(); err != nil || len(loaded) != 2 {
+		t.Errorf("ip.dat = %+v, %v", loaded, err)
+	}
+	for _, name := range append(backups, archives...) {
+		if raw, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(raw) != startupLegacy {
+			t.Errorf("%s is not the original: %v", name, err)
+		}
+	}
+
+	// The next start finds ip.dat and does not import again.
+	app2 := New(dir, "test")
+	if len(app2.profiles) != 2 || app2.statusText() != "就绪" {
+		t.Errorf("second start: %+v status %q", app2.profiles, app2.statusText())
+	}
+	if _, _, backups2, archives2 := legacyFiles(t, dir); len(backups2) != 1 || len(archives2) != 1 {
+		t.Errorf("the second start imported again: backups %v archives %v", backups2, archives2)
+	}
+}
+
+// TestLegacyImportNeedsNoProfileFile: with an ip.dat on the machine — even
+// one holding no profile — the old file is not touched.
+func TestLegacyImportNeedsNoProfileFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ip_history.txt"), []byte(startupLegacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.New(dir).Save(nil); err != nil {
+		t.Fatal(err)
+	}
+	app := New(dir, "test")
+	if len(app.profiles) != 0 || app.statusText() != "就绪" {
+		t.Errorf("startup with an empty ip.dat: %+v status %q", app.profiles, app.statusText())
+	}
+	if dat, old, backups, archives := legacyFiles(t, dir); len(dat) != 1 || len(old) != 1 || len(backups) != 0 || len(archives) != 0 {
+		t.Errorf("files: ip.dat %v old %v backups %v archives %v", dat, old, backups, archives)
+	}
+}
+
+// TestLegacyImportReportsArchiveFailure: when the old file cannot be renamed
+// — held by another program — the import stands and the status says the
+// archive failed, so the user knows why ip_history.txt is still there and
+// that it will not be imported twice.
+func TestLegacyImportReportsArchiveFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ip_history.txt"), []byte(startupLegacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(filepath.Join(dir, "ip_history.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	app := New(dir, "test")
+	if len(app.profiles) != 2 {
+		t.Fatalf("startup: %+v", app.profiles)
+	}
+	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已从 ip_history.txt 导入 2 条历史配置，但归档原文件失败") || !strings.Contains(got, "不会重复导入") {
+		t.Errorf("status = %q", got)
+	}
+	if dat, old, backups, archives := legacyFiles(t, dir); len(dat) != 1 || len(old) != 1 || len(backups) != 1 || len(archives) != 0 {
+		t.Errorf("files: ip.dat %v old %v backups %v archives %v", dat, old, backups, archives)
+	}
+	// With ip.dat in place the next start does not import again.
+	app2 := New(dir, "test")
+	if len(app2.profiles) != 2 || app2.statusText() != "就绪" {
+		t.Errorf("second start: %+v status %q", app2.profiles, app2.statusText())
 	}
 }

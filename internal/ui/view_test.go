@@ -182,8 +182,15 @@ func TestPresetsDeleteProfile(t *testing.T) {
 	if err := app.saveProfile("待删除", "某地"); err != nil {
 		t.Fatal(err)
 	}
-	app.Pre.Name = "待删除"
+	// Select the saved profile in the list: 删除当前方案 acts on the selected
+	// saved profile, never on a name typed into the editor.
 	tt := ui.NewTester(app.PresetsView, 720, 520)
+	if err := tt.Click("待删除"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Pre.EditingOld != "待删除" {
+		t.Fatalf("clicking the row did not select the profile: %+v", app.Pre)
+	}
 	if err := tt.Click("删除当前方案"); err != nil {
 		t.Fatal(err)
 	}
