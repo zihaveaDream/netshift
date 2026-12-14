@@ -22,18 +22,19 @@ import (
 // reports afterwards: an adapter switch to DHCP releases the old address at once
 // but only gets a lease after a few seconds.
 const (
-	dhcpSampleDelay = 400 * time.Millisecond // first look after switching to DHCP
-	syncPollTimeout = 12 * time.Second       // how long a background wait follows an adapter
-	syncPollEvery   = 500 * time.Millisecond
 	enableStartWait = 500 * time.Millisecond // an adapter restarts after enable/MAC change
 	disablePollWait = 3 * time.Second
 	disablePollRate = 250 * time.Millisecond
 )
 
-// A static address shows up quickly; the limit is a variable so tests can
-// shorten the wait, and the DHCP wait uses it as the age from which a lease
-// equal to the released static address counts as a fresh one.
+// The waits' timings are variables so tests can shorten them: the first
+// look after switching to DHCP, the lease wait's polling and limit, and the
+// static wait's limit (also the age from which a lease equal to the released
+// static address counts as a fresh one).
 var (
+	dhcpSampleDelay = 400 * time.Millisecond
+	syncPollTimeout = 12 * time.Second // how long a background wait follows an adapter
+	syncPollEvery   = 500 * time.Millisecond
 	staticPollLimit = 2500 * time.Millisecond
 	staticPollEvery = 250 * time.Millisecond
 )
@@ -66,8 +67,15 @@ func (a *App) cancelAdapterSync() {
 // startAdapterSync cancels the previous wait, arms a new timeout and returns the
 // context together with the generation its updates must match.
 func (a *App) startAdapterSync(timeout time.Duration) (context.Context, context.CancelFunc, uint64) {
+	return a.armSync(context.Background(), timeout)
+}
+
+// armSync is startAdapterSync over a parent context: an apply task's own
+// context, so that ending the task ends its read-back too, while a newer
+// sync still cancels it through the registered cancel.
+func (a *App) armSync(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc, uint64) {
 	a.cancelAdapterSync()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	a.mu.Lock()
 	a.syncCancel = cancel
 	gen := a.syncGen
@@ -272,132 +280,6 @@ func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter
 	return added
 }
 
-// syncAdapterDHCP refreshes the state of an adapter that was just switched to
-// automatic addressing, and when the lease is still pending follows the
-// assignment in the background so the dropdown, the badge and the form stop
-// showing the address that was released. source names the switch for the
-// DHCP history (恢复DHCP, 应用方案, 快照回退…): the lease is recorded once it
-// is in, with that reason.
-//
-// It reports the status itself and must not hold the busy flag while waiting: the
-// user has to be able to press 刷新数据 at any time.
-func (a *App) syncAdapterDHCP(adapterName, prevStaticIP string, overwriteForm bool, source string) {
-	a.cancelAdapterSync()
-	time.Sleep(dhcpSampleDelay)
-	list, _ := netcfg.List()
-	host, _ := hostsys.Current()
-	ad, found := adapterByName(list, adapterName)
-	status := ""
-	pending := false
-	switch {
-	case !found:
-		status = "已切换为自动获取，未检测到网卡 [" + adapterName + "]"
-	case !ad.Up:
-		status = "已切换为自动获取（当前网卡未连接）"
-	case ad.DHCP && ad.HasUsableIPv4() && (prevStaticIP == "" || ad.UsableIPv4() != prevStaticIP):
-		status = fmt.Sprintf("✓ [%s] 已恢复自动获取，当前 IP：%s", adapterName, ad.UsableIPv4())
-	default:
-		// No address yet, an APIPA one, or the old static address still listed.
-		pending = true
-		status = "已切换为自动获取，正在等待 DHCP 分配 IP…"
-	}
-	if !pending {
-		// The lease is in: record it before the refresh shows it, so the
-		// passive recorder sees it as the adapter's latest and adds no twin.
-		show := func() {
-			if source != "" {
-				a.recordDHCPFromAdapters(list, source, adapterName)
-			}
-			a.applyRefreshedData(list, host, overwriteForm)
-		}
-		if a.main == nil {
-			show()
-			a.setStatus(status)
-			return
-		}
-		a.post(func() {
-			show()
-			a.RefreshTrayMenu()
-			a.setStatus(status)
-		})
-		return
-	}
-
-	// The first sample may still list the old static address with DHCP on:
-	// the passive recorder must not take it for a lease while the wait runs.
-	ctx, cancel, gen := a.startAdapterSync(syncPollTimeout)
-	a.markDHCPWait(adapterName, gen)
-	if a.main == nil {
-		a.applyRefreshedData(list, host, overwriteForm)
-		a.setStatus(status)
-		a.endDHCPWait(gen)
-		cancel()
-		return
-	}
-	a.post(func() {
-		a.applyRefreshedData(list, host, overwriteForm)
-		a.RefreshTrayMenu()
-		a.setStatus(status)
-	})
-
-	initialCleared := !found || !ad.DHCP || !ad.HasUsableIPv4() ||
-		(prevStaticIP != "" && ad.UsableIPv4() != prevStaticIP)
-	go func() {
-		defer cancel()
-		defer a.endDHCPWait(gen)
-		start := time.Now()
-		sawCleared := initialCleared
-		pred := func(ad netcfg.Adapter) bool {
-			if !ad.Up {
-				// The cable was pulled while waiting: stop instead of polling on.
-				return true
-			}
-			if !ad.DHCP || !ad.HasUsableIPv4() {
-				sawCleared = true
-				return false
-			}
-			if ip := ad.UsableIPv4(); prevStaticIP == "" || ip != prevStaticIP {
-				return true
-			}
-			// Still the address the adapter had as a static one: ready once it was
-			// released at some point, or once it is clear DHCP handed the same one back.
-			return sawCleared || time.Since(start) >= staticPollLimit
-		}
-		list, ad, ok := netcfg.AwaitAdapter(ctx, adapterName, syncPollEvery, pred,
-			func(list []netcfg.Adapter, _ netcfg.Adapter) {
-				a.postAdapterRefreshIf(gen, list, overwriteForm)
-			})
-		if !a.syncValid(gen) {
-			return
-		}
-		host, _ := hostsys.Current()
-		finalList, finalAd := list, ad
-		a.post(func() {
-			if !a.syncValid(gen) {
-				return
-			}
-			// The wait is over: the lease, if any, is recorded with the reason of
-			// the switch before the refresh, so the passive recorder adds no twin.
-			a.endDHCPWait(gen)
-			if ok && finalAd.HasUsableIPv4() && source != "" {
-				a.recordDHCPFromAdapters(finalList, source, adapterName)
-			}
-			a.applyRefreshedData(finalList, host, overwriteForm)
-			a.RefreshTrayMenu()
-			switch {
-			case !finalAd.Up:
-				a.setStatus("已切换为自动获取（当前网卡未连接）")
-			case ok && finalAd.HasUsableIPv4():
-				a.setStatus(fmt.Sprintf("✓ [%s] 已自动获取 IP：%s", adapterName, finalAd.UsableIPv4()))
-			case netcfg.IsAPIPA(finalAd.CurrentIP()):
-				a.setStatus("⚠ [" + adapterName + "] 已切换为自动获取，仅获取到自动专用地址（169.254.x.x），请检查 DHCP 服务或稍后点击「刷新数据」")
-			default:
-				a.setStatus("⚠ [" + adapterName + "] 已切换为自动获取，暂未获取到 IP，请检查网络或稍后点击「刷新数据」")
-			}
-		})
-	}()
-}
-
 // syncAdapterOnline refreshes the UI after an adapter was enabled or restarted
 // (MAC change) and keeps following it until it is up with a usable address, so
 // the dropdown, the badge and the form pick the new address up by themselves.
@@ -492,18 +374,19 @@ func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) sta
 	return staticWait{Result: res, gen: gen}
 }
 
-// staticReport is what the caller of waitAdapterStatic adds to its result:
-// the words the verified status line starts with, the log entry to write
-// once the read-back confirms the configuration ("" writes none), and what
-// to run on the UI thread once it is verified; an error from it is reported
-// on its own after the outcome.
-type staticReport struct {
+// applyReport is what the caller of an apply adds to its outcome: the
+// words the verified status line starts with, the log entry to write once
+// the read-back verifies the configuration ("" writes none), what to run
+// on the UI thread once it is verified (an error from it is reported on its
+// own after the outcome), and the DHCP history's reason word.
+type applyReport struct {
 	done       string       // "已应用方案 办公室"
 	log        string       // the network_config.log entry, written only when verified
 	onVerified func() error // on the UI thread, once verified: the use count of a profile
+	history    string       // the DHCP history's reason, for a switch to automatic addressing
 }
 
-// reportStatic shows a static write's outcome in the status bar and writes
+// reportStatic shows a read-back's outcome in the status bar and writes
 // its log entry only once the read-back verified the configuration: a write
 // the adapter does not report back, or only partly, is neither recorded as
 // applied nor counted as a use. The outcome is told apart as verified,
@@ -511,9 +394,10 @@ type staticReport struct {
 // (no fresh sample) or cancelled. The generation is checked when the report
 // runs on the UI thread, not only when it is queued: a newer adapter sync
 // that started in between owns the status bar and the count. It returns
-// "", nil: the status is its own, as the DHCP wait's is, so async must not
-// prefix a bare success over anything less than a verified write.
-func (a *App) reportStatic(w staticWait, r staticReport) (string, error) {
+// "", nil: the status is its own, so async must not prefix a bare success
+// over anything less than a verified write. The apply path reports through
+// applyOutcome; this is the read-back alone.
+func (a *App) reportStatic(w staticWait, r applyReport) (string, error) {
 	if w.Superseded || !a.syncValid(w.gen) {
 		return "", nil
 	}
@@ -529,7 +413,7 @@ func (a *App) reportStatic(w staticWait, r staticReport) (string, error) {
 // staticShow builds the UI-thread callback of reportStatic: it re-checks the
 // generation first, then logs, counts and sets the status, in that order,
 // each reported separately.
-func (a *App) staticShow(w staticWait, r staticReport) func() {
+func (a *App) staticShow(w staticWait, r applyReport) func() {
 	return func() {
 		if !a.syncValid(w.gen) {
 			return
@@ -547,27 +431,36 @@ func (a *App) staticShow(w staticWait, r staticReport) func() {
 	}
 }
 
+// logPart is the status line's word on the log entry: nothing for a caller
+// without one (a page-only write never logs), the failure otherwise.
+func logPart(r applyReport, logErr error) string {
+	switch {
+	case r.log == "":
+		return ""
+	case logErr != nil:
+		return "；" + store.LogFile + " 写入失败：" + logErr.Error()
+	default:
+		return "；" + store.LogFile + " 已记录"
+	}
+}
+
+// unloggedPart is the status line's word for a caller with a log entry
+// whose outcome did not earn one.
+func unloggedPart(r applyReport) string {
+	if r.log != "" {
+		return "；未记录日志"
+	}
+	return ""
+}
+
 // staticStatusLine is the status bar text of a static write's read-back.
 // Only a verified write gets the check mark and its log entry; a partially
 // verified or unverified one the warning, named with what could not be read,
 // a partial one the warning with what the adapter listed instead, a timed-
 // out, unconfirmed or unreadable one the cross.
-func staticStatusLine(res configsvc.Result, r staticReport, logErr, countErr error) string {
+func staticStatusLine(res configsvc.Result, r applyReport, logErr, countErr error) string {
 	name := res.AdapterName
-	var logPart string
-	switch {
-	case r.log == "":
-	case logErr != nil:
-		logPart = "；" + store.LogFile + " 写入失败：" + logErr.Error()
-	default:
-		logPart = "；" + store.LogFile + " 已记录"
-	}
-	// Only a caller with a log entry speaks of the log: a page-only write
-	// never writes one, confirmed or not.
-	unlogged := ""
-	if r.log != "" {
-		unlogged = "；未记录日志"
-	}
+	unlogged := unloggedPart(r)
 	switch res.Status {
 	case configsvc.StatusCanceled:
 		return "已取消 [" + name + "] 的回读等待"
@@ -576,7 +469,7 @@ func staticStatusLine(res configsvc.Result, r staticReport, logErr, countErr err
 		if res.Diff.Compared() > 0 {
 			s += "，" + res.Summary()
 		}
-		s += logPart
+		s += logPart(r, logErr)
 		if countErr != nil {
 			s += "；" + countErr.Error()
 		}
@@ -717,7 +610,9 @@ func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 }
 
 // rollbackSnapshot restores the adapter to the configuration captured right
-// before the last applied change.
+// before the last applied change: the restore entry of the in-memory
+// snapshot (2E keeps the interface and the storage). It is a confirmed plan
+// like any other, with the form reloaded from the restored state.
 func (a *App) rollbackSnapshot() {
 	snap, ok := a.currentSnapshot()
 	if !ok {
@@ -726,40 +621,43 @@ func (a *App) rollbackSnapshot() {
 	}
 	req := snap.Request
 	adapterName := req.Adapter
-	site := a.profileLocation()
-	sysName := a.Form.Computer
-	profile := model.Profile{
-		Name:     "回退快照",
-		Location: site,
-		Adapter:  adapterName,
-		DHCP:     req.DHCP,
-		IPv4:     append([]string(nil), req.IPv4...),
-		Masks:    append([]string(nil), req.Masks...),
-		Gateways: append([]model.Gateway(nil), req.Gateways...),
-		DNS:      append([]string(nil), req.DNS...),
-		Computer: sysName,
+	ad := a.currentAdapter()
+	if ad.Name != adapterName {
+		ad = netcfg.Adapter{Name: adapterName}
 	}
 	prevStatic := ""
 	if req.DHCP {
 		prevStatic = a.prevStaticIP(adapterName)
 	}
-	a.async(fmt.Sprintf("正在回退 [%s] 至 %s…", adapterName, snap.Summary), func() (string, error) {
-		if _, err := writeRequest(req); err != nil {
-			return "", err
-		}
-		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, profile)
-		if req.DHCP {
-			// The lease arrives seconds after netsh returns; the DHCP wait reports it.
-			_ = a.store.AppendLog(logEntry)
-			a.syncAdapterDHCP(adapterName, prevStatic, true, "快照回退")
-			return "", nil
-		}
-		res := a.waitAdapterStatic(configsvc.FullTarget(req), true)
-		return a.reportStatic(res, staticReport{
-			done: fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary),
-			log:  logEntry,
-		})
-	})
+	in := configsvc.Intent{
+		Source:     "回退快照",
+		Adapter:    ad,
+		Target:     configsvc.FullTarget(req),
+		Request:    req,
+		Write:      configsvc.WriteFull,
+		PrevStatic: prevStatic,
+		Profile: model.Profile{
+			Name:     "回退快照",
+			Location: a.profileLocation(),
+			Adapter:  adapterName,
+			DHCP:     req.DHCP,
+			IPv4:     append([]string(nil), req.IPv4...),
+			Masks:    append([]string(nil), req.Masks...),
+			Gateways: append([]model.Gateway(nil), req.Gateways...),
+			DNS:      append([]string(nil), req.DNS...),
+			Computer: a.Form.Computer,
+		},
+		Site:     a.profileLocation(),
+		Computer: a.Form.Computer,
+	}
+	job := applyJob{plan: configsvc.NewPlan(in, ad), overwriteForm: true, history: "快照回退",
+		done: fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary)}
+	if plan := job.plan; plan.NothingToDo {
+		// Already back where the snapshot was taken.
+		a.setStatus("✓ [" + adapterName + "] 已是回退快照的配置，未写入")
+		return
+	}
+	a.submitPlan(job)
 }
 
 // localMACSet returns all normalized MAC addresses belonging to this machine so
@@ -801,30 +699,33 @@ func (a *App) checkConflictOnly() {
 	})
 }
 
-// executeApplyReq performs the actual netsh apply (after snapshot capture).
+// executeApplyReq runs the form's configuration as a confirmed plan: the
+// entry applyNow's conflict dialog and the headless path both end here.
 func (a *App) executeApplyReq(req netcfg.Request, profile model.Profile) {
-	adapterName := req.Adapter
-	site, sysName := profile.Location, profile.Computer
+	ad := a.currentAdapter()
+	if ad.Name != req.Adapter {
+		ad = netcfg.Adapter{Name: req.Adapter}
+	}
 	prevStatic := ""
 	if req.DHCP {
-		prevStatic = a.prevStaticIP(adapterName)
+		prevStatic = a.prevStaticIP(req.Adapter)
 	}
-	a.captureSnapshot(adapterName)
-	a.async("正在应用配置到 ["+adapterName+"]…", func() (string, error) {
-		if _, err := writeRequest(req); err != nil {
-			return "", err
-		}
-		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, profile)
-		if req.DHCP {
-			// The lease arrives seconds after netsh returns: report and follow it
-			// instead of reading the adapter once and showing an empty address.
-			_ = a.store.AppendLog(logEntry)
-			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用配置")
-			return "", nil
-		}
-		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
-		return a.reportStatic(res, staticReport{done: "已应用配置到 [" + adapterName + "]", log: logEntry})
-	})
+	in := configsvc.Intent{
+		Source:     "表单",
+		Adapter:    ad,
+		Target:     configsvc.FullTarget(req),
+		Request:    req,
+		Write:      configsvc.WriteFull,
+		PrevStatic: prevStatic,
+		Profile:    profile,
+		Site:       profile.Location,
+		Computer:   profile.Computer,
+	}
+	history := ""
+	if req.DHCP {
+		history = "应用配置"
+	}
+	a.runPlan(applyJob{plan: configsvc.NewPlan(in, ad), history: history})
 }
 
 // runBasicDiag runs gateway, DNS and internet reachability checks concurrently.

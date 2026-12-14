@@ -56,10 +56,11 @@ func TestPresetApplyReadbackRoundTrip(t *testing.T) {
 			if tc.swapDNS {
 				dns[2], dns[3] = dns[3], dns[2]
 			}
-			// Windows 回读网关时允许重排，DNS 则必须按目标顺序。
+			// Windows 回读网关时允许重排，DNS 则必须按目标顺序。回读脚本先给出写入前的状态
+			// （执行计划的实时核对会先读一次），再给出写入后的样本。
 			ad := staticEth(p.IPv4, p.Masks, []string{p.Gateways[1].Addr, p.Gateways[0].Addr}, dns)
 			f := &fakeSystem{}
-			f.install(t, app, ad)
+			f.install(t, app, appliedEth(), ad)
 			app.applyEditor()
 			waitIdle(t, app)
 			if len(f.writes) != 1 {
