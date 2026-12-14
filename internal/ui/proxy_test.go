@@ -27,6 +27,8 @@ type proxyUIFake struct {
 	writeUserErr error
 	writeMachErr error
 	mismatch     bool
+	notifyErr    error
+	notifyCalls  int
 	reads        int
 	writesUser   []sysnet.ProxyEndpoint
 	writesMach   []sysnet.ProxyEndpoint
@@ -69,6 +71,10 @@ func (f *proxyUIFake) service() *sysnet.ProxyService {
 			}
 			f.winhttp = ep
 			return nil
+		},
+		NotifyWinINet: func() error {
+			f.notifyCalls++
+			return f.notifyErr
 		},
 	})
 	svc.SetNow(func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) })
@@ -300,23 +306,24 @@ func TestProxySchemeApplyRecentOriginalFailureAndRestore(t *testing.T) {
 	}
 	f.writeMachErr = nil
 
-	// Read-back mismatch is reported separately from the successful write and
-	// rolls both scopes back.
+	// Read-back mismatch with a third value is treated as an external change:
+	// WinINet is rolled back, the WinHTTP external value is preserved.
 	f.mismatch = true
 	app.SysNet.Proxy.Server = "10.2.2.2:8080"
 	app.saveProxy(app.SysNet.Proxy)
 	rep := app.SysNet.ProxyReport
-	if rep == nil || rep.OK || !rep.RolledBack || !strings.Contains(rep.Err, "回读不一致") {
+	if rep == nil || rep.OK || rep.RolledBack || !rep.ExternalPreserved || !strings.Contains(rep.Err, "回读不一致") {
 		t.Fatalf("mismatch report = %+v", rep)
 	}
-	if len(rep.Scopes) != 2 || !rep.Scopes[1].Written || !rep.Scopes[1].ReadbackOK || rep.Scopes[1].Matched {
+	if len(rep.Scopes) != 2 || !rep.Scopes[1].Written || !rep.Scopes[1].ReadbackOK || rep.Scopes[1].Matched ||
+		rep.Scopes[1].WriteErrorState != sysnet.ProxyWriteErrExternal {
 		t.Errorf("mismatch scope report = %+v", rep.Scopes)
 	}
-	if f.wininet.Server != beforeUserServer || f.winhttp.Server != beforeMachServer {
-		t.Errorf("mismatch rollback state = %+v / %+v", f.wininet, f.winhttp)
+	if f.wininet.Server != beforeUserServer || f.winhttp.Server != "9.9.9.9:1" {
+		t.Errorf("mismatch rollback/external state = %+v / %+v", f.wininet, f.winhttp)
 	}
 	tt.Frame()
-	if !tt.HasText("回读不一致") || !tt.HasText("已回滚") {
+	if !tt.HasText("回读不一致") || !tt.HasText("外部修改已保留") {
 		t.Errorf("mismatch UI = %v", tt.Texts())
 	}
 
@@ -471,5 +478,281 @@ func TestProxyCredentialsPACValidationAndOneClickClose(t *testing.T) {
 		if strings.Contains(string(raw), "user:pass") {
 			t.Errorf("settings.json contains credentials: %s", raw)
 		}
+	}
+}
+
+func TestProxyPreWriteOriginalStorageFailureAndSuccessCount(t *testing.T) {
+	f := &proxyUIFake{
+		account: proxyUITestAccount(),
+		wininet: sysnet.ProxyEndpoint{Enabled: false, Server: "old:1"},
+		winhttp: sysnet.ProxyEndpoint{Enabled: true, Server: "corp:1"},
+	}
+	app := newProxyUITestApp(t, f)
+	app.loadSysNetProxy()
+	app.SysNet.ProxySchemeName = "双栈方案"
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "10.0.0.9:8080"
+	app.SysNet.Proxy.PAC = ""
+	app.SysNet.ProxyScopeLabel = proxyScopeLabels[2]
+	app.saveProxyScheme()
+
+	// Storage failure of the original snapshot blocks the write before any
+	// system change and does not count the scheme as used.
+	clear := blockSettingsWrite(t, app)
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || app.SysNet.ProxyReport.OK ||
+		!strings.Contains(app.SysNet.ProxyReport.Err, "保存原值快照失败，未写入系统") {
+		t.Fatalf("storage failure report = %+v", app.SysNet.ProxyReport)
+	}
+	if len(f.writesUser) != 0 || len(f.writesMach) != 0 {
+		t.Fatalf("storage failure wrote the system: %d/%d", len(f.writesUser), len(f.writesMach))
+	}
+	if f.wininet.Server != "old:1" || f.winhttp.Server != "corp:1" {
+		t.Errorf("storage failure changed backend: %+v / %+v", f.wininet, f.winhttp)
+	}
+	prefs, _ := app.store.LoadProxyPreferences()
+	if prefs.Original != nil {
+		t.Errorf("failed storage left original: %+v", prefs.Original)
+	}
+	if s, ok := prefs.Find("双栈方案"); !ok || s.UseCount != 0 {
+		t.Errorf("blocked apply counted use: %+v", s)
+	}
+	clear()
+
+	// A write failure after persistence still has both pre-write endpoints
+	// recorded; rollback restores the system and no success is counted.
+	f.writeMachErr = errors.New("模拟 WinHTTP 写入失败")
+	app.saveProxy(app.SysNet.Proxy)
+	rep := app.SysNet.ProxyReport
+	if rep == nil || rep.OK || !rep.RolledBack {
+		t.Fatalf("write failure report = %+v", rep)
+	}
+	if f.wininet.Server != "old:1" || f.winhttp.Server != "corp:1" {
+		t.Errorf("rollback state = %+v / %+v", f.wininet, f.winhttp)
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if prefs.Original == nil || sysnet.NormalizeProxyScope(prefs.Original.Scope) != sysnet.ProxyScopeBoth ||
+		prefs.Original.WinINet.Server != "old:1" || !prefs.Original.WinHTTP.Enabled || prefs.Original.WinHTTP.Server != "corp:1" {
+		t.Errorf("pre-write original missing: %+v", prefs.Original)
+	}
+	if s, ok := prefs.Find("双栈方案"); !ok || s.UseCount != 0 {
+		t.Errorf("rolled-back apply counted use: %+v", s)
+	}
+	f.writeMachErr = nil
+
+	// Verified change counts once; a no-change repeat does not count again.
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || !app.SysNet.ProxyReport.OK || app.SysNet.ProxyReport.NoChange {
+		t.Fatalf("verified apply report = %+v", app.SysNet.ProxyReport)
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if s, ok := prefs.Find("双栈方案"); !ok || s.UseCount != 1 || s.LastUsedAt.IsZero() {
+		t.Errorf("verified apply use = %+v", s)
+	}
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || !app.SysNet.ProxyReport.OK || !app.SysNet.ProxyReport.NoChange {
+		t.Fatalf("repeat apply report = %+v", app.SysNet.ProxyReport)
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if s, _ := prefs.Find("双栈方案"); s.UseCount != 1 {
+		t.Errorf("no-change apply counted use: %+v", s)
+	}
+}
+
+func TestProxyOriginalMergeScopesAndRestoreFailureKeepsOriginal(t *testing.T) {
+	f := &proxyUIFake{
+		account: proxyUITestAccount(),
+		wininet: sysnet.ProxyEndpoint{Enabled: false, Server: "old:1"},
+		winhttp: sysnet.ProxyEndpoint{Enabled: true, Server: "corp:1"},
+	}
+	app := newProxyUITestApp(t, f)
+	app.loadSysNetProxy()
+	app.SysNet.ProxySchemeName = ""
+	// First apply only user WinINet.
+	app.SysNet.ProxyScopeLabel = proxyScopeLabels[0]
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "new1:1"
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || !app.SysNet.ProxyReport.OK {
+		t.Fatalf("user apply failed: %+v", app.SysNet.ProxyReport)
+	}
+	prefs, _ := app.store.LoadProxyPreferences()
+	if prefs.Original == nil || sysnet.NormalizeProxyScope(prefs.Original.Scope) != sysnet.ProxyScopeUser || prefs.Original.WinINet.Server != "old:1" {
+		t.Fatalf("initial original = %+v", prefs.Original)
+	}
+	// WinHTTP changes externally before the second (WinHTTP-scope) apply; the
+	// new scope's pre-write value must be recorded while the already-covered
+	// WinINet original is not overwritten.
+	f.winhttp = sysnet.ProxyEndpoint{Enabled: true, Server: "corp:2"}
+	app.loadSysNetProxy()
+	app.SysNet.ProxyScopeLabel = proxyScopeLabels[1]
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "new2:2"
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || !app.SysNet.ProxyReport.OK || len(f.writesMach) != 1 {
+		t.Fatalf("winhttp apply = %+v writes=%d", app.SysNet.ProxyReport, len(f.writesMach))
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if prefs.Original == nil || sysnet.NormalizeProxyScope(prefs.Original.Scope) != sysnet.ProxyScopeBoth ||
+		prefs.Original.WinINet.Server != "old:1" || prefs.Original.WinHTTP.Server != "corp:2" {
+		t.Fatalf("merged original = %+v", prefs.Original)
+	}
+	// Restore failure keeps the recorded original (only verified committed
+	// scopes are cleared).
+	f.writeMachErr = errors.New("模拟恢复 WinHTTP 失败")
+	app.restoreProxyOriginal()
+	if app.SysNet.ProxyReport == nil || app.SysNet.ProxyReport.OK {
+		t.Fatalf("restore failure report = %+v", app.SysNet.ProxyReport)
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if prefs.Original == nil || sysnet.NormalizeProxyScope(prefs.Original.Scope) != sysnet.ProxyScopeBoth {
+		t.Errorf("failed restore cleared original: %+v", prefs.Original)
+	}
+	if f.winhttp.Server != "new2:2" || f.wininet.Server != "new1:1" {
+		t.Errorf("failed restore rolled back state = %+v / %+v", f.wininet, f.winhttp)
+	}
+	f.writeMachErr = nil
+	app.restoreProxyOriginal()
+	if app.SysNet.ProxyReport == nil || !app.SysNet.ProxyReport.OK {
+		t.Fatalf("restore report = %+v", app.SysNet.ProxyReport)
+	}
+	if f.wininet.Enabled || f.wininet.Server != "old:1" || !f.winhttp.Enabled || f.winhttp.Server != "corp:2" {
+		t.Errorf("restored endpoints = %+v / %+v", f.wininet, f.winhttp)
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if prefs.Original != nil {
+		t.Errorf("verified restore did not clear original: %+v", prefs.Original)
+	}
+}
+
+func TestProxyDriftAfterPreviewBlocksUntilReRead(t *testing.T) {
+	f := &proxyUIFake{
+		account: proxyUITestAccount(),
+		wininet: sysnet.ProxyEndpoint{Enabled: false, Server: "old1"},
+		winhttp: sysnet.ProxyEndpoint{Enabled: true, Server: "corp1"},
+	}
+	app := newProxyUITestApp(t, f)
+	app.loadSysNetProxy()
+	app.SysNet.ProxyScopeLabel = proxyScopeLabels[0]
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "new1:1"
+	// External change after the preview snapshot was read.
+	f.wininet.Server = "external2"
+	app.saveProxy(app.SysNet.Proxy)
+	rep := app.SysNet.ProxyReport
+	if rep == nil || rep.OK || !strings.Contains(rep.Err, "预览后当前用户 WinINet 代理状态已变化") ||
+		!strings.Contains(rep.Err, "重新读取并预览") {
+		t.Fatalf("drift report = %+v", rep)
+	}
+	if len(f.writesUser) != 0 || len(f.writesMach) != 0 {
+		t.Fatalf("drift wrote system: %d/%d", len(f.writesUser), len(f.writesMach))
+	}
+	prefs, _ := app.store.LoadProxyPreferences()
+	if prefs.Original != nil {
+		t.Errorf("drift persisted original: %+v", prefs.Original)
+	}
+	if app.SysNet.ProxySnapshot.WinINet.Config.Endpoint().Server != "old1" {
+		t.Errorf("drift silently re-read snapshot: %+v", app.SysNet.ProxySnapshot.WinINet)
+	}
+	tt := ui.NewTester(app.SysNetView, 900, 900)
+	if !tt.HasText("预览后当前用户 WinINet 代理状态已变化") {
+		t.Errorf("drift not shown in UI: %v", tt.Texts())
+	}
+	// Re-reading shows the new state and a fresh preview; then apply succeeds
+	// and records the fresh pre-write value.
+	app.loadSysNetProxy()
+	if app.SysNet.ProxySnapshot.WinINet.Config.Endpoint().Server != "external2" {
+		t.Fatalf("refresh did not read external state: %+v", app.SysNet.ProxySnapshot.WinINet)
+	}
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "new1:1"
+	app.SysNet.ProxyScopeLabel = proxyScopeLabels[0]
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || !app.SysNet.ProxyReport.OK || len(f.writesUser) != 1 {
+		t.Fatalf("apply after re-preview = %+v writes=%d", app.SysNet.ProxyReport, len(f.writesUser))
+	}
+	prefs, _ = app.store.LoadProxyPreferences()
+	if prefs.Original == nil || prefs.Original.WinINet.Server != "external2" {
+		t.Errorf("fresh original after re-preview = %+v", prefs.Original)
+	}
+	// Account drift after refresh also blocks.
+	app.loadSysNetProxy()
+	other := proxyUITestAccount()
+	other.User, other.SID = `DOM\admin`, "S-2"
+	f.account = other
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "new3:3"
+	app.saveProxy(app.SysNet.Proxy)
+	if app.SysNet.ProxyReport == nil || app.SysNet.ProxyReport.OK || !strings.Contains(app.SysNet.ProxyReport.Err, "预览后操作账户已变化") ||
+		len(f.writesUser) != 1 {
+		t.Fatalf("account drift report = %+v writes=%d", app.SysNet.ProxyReport, len(f.writesUser))
+	}
+}
+
+func TestProxyNotifyFailureReportedIndependentlyInUI(t *testing.T) {
+	f := &proxyUIFake{
+		account:   proxyUITestAccount(),
+		wininet:   sysnet.ProxyEndpoint{Enabled: false, Server: "old1"},
+		winhttp:   sysnet.ProxyEndpoint{Enabled: true, Server: "corp1"},
+		notifyErr: errors.New("模拟系统通知失败"),
+	}
+	app := newProxyUITestApp(t, f)
+	app.loadSysNetProxy()
+	app.SysNet.ProxyScopeLabel = proxyScopeLabels[0]
+	app.SysNet.Proxy.Enabled = true
+	app.SysNet.Proxy.Server = "127.0.0.1:7890"
+	app.saveProxy(app.SysNet.Proxy)
+	rep := app.SysNet.ProxyReport
+	if rep == nil || !rep.OK || len(rep.Scopes) != 1 || rep.Scopes[0].NotifyErr == "" {
+		t.Fatalf("notify failure report = %+v", rep)
+	}
+	if f.wininet.Server != "127.0.0.1:7890" || f.notifyCalls == 0 {
+		t.Errorf("write/notify state = %+v calls=%d", f.wininet, f.notifyCalls)
+	}
+	if !strings.Contains(app.statusText(), "系统通知失败") {
+		t.Errorf("status missing notify failure: %q", app.statusText())
+	}
+	tt := ui.NewTester(app.SysNetView, 900, 900)
+	if !tt.HasText("系统通知失败") {
+		t.Errorf("UI missing notify failure: %v", tt.Texts())
+	}
+}
+
+func TestProxyClearOriginalOnlyVerifiedScopes(t *testing.T) {
+	orig := &sysnet.SavedOriginal{
+		Account: proxyUITestAccount(), Scope: sysnet.ProxyScopeBoth,
+		WinINet: sysnet.ProxyEndpoint{Enabled: false, Server: "old:1"},
+		WinHTTP: sysnet.ProxyEndpoint{Enabled: true, Server: "corp:1"},
+	}
+	// Only WinINet verified: WinHTTP original stays recorded.
+	rep := sysnet.ProxyApplyReport{OK: true, Scopes: []sysnet.ProxyScopeReport{
+		{Scope: sysnet.ProxyScopeUser, Written: true, ReadbackOK: true, Matched: true},
+	}}
+	rem := clearProxyOriginalScopes(orig, rep)
+	if rem == nil || sysnet.NormalizeProxyScope(rem.Scope) != sysnet.ProxyScopeWinHTTP ||
+		rem.WinHTTP.Server != "corp:1" || orig.Scope != sysnet.ProxyScopeBoth {
+		t.Errorf("partial clear = %+v (orig mutated? %+v)", rem, orig)
+	}
+	// Failed verification clears nothing.
+	failed := sysnet.ProxyApplyReport{OK: false, Scopes: []sysnet.ProxyScopeReport{
+		{Scope: sysnet.ProxyScopeUser, Written: true, ReadbackOK: true, Matched: true, RolledBack: true},
+	}}
+	if got := clearProxyOriginalScopes(orig, failed); got == nil || got.WinINet.Server != "old:1" || got.WinHTTP.Server != "corp:1" {
+		t.Errorf("failed report cleared original: %+v", got)
+	}
+	// Both verified committed: original cleared.
+	both := sysnet.ProxyApplyReport{OK: true, Scopes: []sysnet.ProxyScopeReport{
+		{Scope: sysnet.ProxyScopeUser, Written: true, ReadbackOK: true, Matched: true},
+		{Scope: sysnet.ProxyScopeWinHTTP, Written: true, ReadbackOK: true, Matched: true},
+	}}
+	if got := clearProxyOriginalScopes(orig, both); got != nil {
+		t.Errorf("both verified did not clear original: %+v", got)
+	}
+	// NoChange on the remaining scope is already at original and verified.
+	noChange := sysnet.ProxyApplyReport{OK: true, Scopes: []sysnet.ProxyScopeReport{
+		{Scope: sysnet.ProxyScopeWinHTTP, NoChange: true},
+	}}
+	if got := clearProxyOriginalScopes(orig, noChange); got == nil || sysnet.NormalizeProxyScope(got.Scope) != sysnet.ProxyScopeUser {
+		t.Errorf("nochange clear = %+v", got)
 	}
 }

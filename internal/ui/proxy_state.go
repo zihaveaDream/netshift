@@ -158,10 +158,74 @@ func (a *App) proxyPreview() (sysnet.ProxyPreview, bool) {
 	return a.proxyService().Preview(a.proxyDraftConfig(), a.SysNet.ProxySnapshot), true
 }
 
+// persistProxyOriginalBeforeWrite is the ApplyConfirmed beforeWrite hook: it
+// merges the pre-write snapshot into the account-bound original preferences
+// and persists them atomically before any system write. A store failure
+// returns an error, so the service aborts without touching the system.
+func (a *App) persistProxyOriginalBeforeWrite(snap sysnet.ProxySnapshot, scope sysnet.ProxyScope) error {
+	a.ensureProxyPrefs()
+	next := a.SysNet.ProxyPrefs.Clone()
+	merged, changed, err := sysnet.MergeOriginalBeforeWrite(next.Original, snap, scope)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	next.Original = merged
+	if !a.saveProxyPrefs(next, "") {
+		if a.SysNet.ProxyPrefsErr != "" {
+			return fmt.Errorf("%s", a.SysNet.ProxyPrefsErr)
+		}
+		return fmt.Errorf("代理偏好保存失败")
+	}
+	return nil
+}
+
+// clearProxyOriginalScopes removes only scopes verified and committed by a
+// successful restore report; unverified or failed scopes stay recorded.
+func clearProxyOriginalScopes(orig *sysnet.SavedOriginal, rep sysnet.ProxyApplyReport) *sysnet.SavedOriginal {
+	if orig == nil || !rep.OK {
+		return orig
+	}
+	clearedUser, clearedMach := false, false
+	for _, sr := range rep.Scopes {
+		verified := sr.NoChange || (sr.Written && sr.WriteErr == "" && sr.ReadbackOK && sr.Matched && !sr.RolledBack)
+		if !verified {
+			continue
+		}
+		switch sysnet.NormalizeProxyScope(sr.Scope) {
+		case sysnet.ProxyScopeUser:
+			clearedUser = true
+		case sysnet.ProxyScopeWinHTTP:
+			clearedMach = true
+		}
+	}
+	if !clearedUser && !clearedMach {
+		return orig
+	}
+	remaining := *orig
+	scope := sysnet.NormalizeProxyScope(remaining.Scope)
+	keepUser := scope.IncludesUser() && !clearedUser
+	keepMach := scope.IncludesWinHTTP() && !clearedMach
+	if !keepUser && !keepMach {
+		return nil
+	}
+	switch {
+	case keepUser && keepMach:
+		remaining.Scope = sysnet.ProxyScopeBoth
+	case keepMach:
+		remaining.Scope = sysnet.ProxyScopeWinHTTP
+	default:
+		remaining.Scope = sysnet.ProxyScopeUser
+	}
+	return &remaining
+}
+
 // applyProxyReport installs a service report, refreshes the in-memory
-// snapshot after an attempted write, and manages the account-bound original
-// snapshot and scheme recent-use stats. restored=true clears the original
-// snapshot after a successful restore.
+// snapshot after an attempted write, manages the account-bound original
+// snapshot clearing and scheme recent-use stats. restored=true clears only
+// the scopes verified and committed by a successful restore.
 func (a *App) applyProxyReport(rep sysnet.ProxyApplyReport, restored bool) {
 	a.SysNet.ProxyReport = &rep
 	scope := sysnet.NormalizeProxyScope(rep.Target.Scope)
@@ -188,15 +252,12 @@ func (a *App) applyProxyReport(rep sysnet.ProxyApplyReport, restored bool) {
 		touched := false
 		if restored {
 			if prefs.Original != nil {
-				prefs.Original = nil
+				prefs.Original = clearProxyOriginalScopes(prefs.Original, rep)
 				touched = true
 			}
-		} else if !rep.NoChange && prefs.Original == nil {
-			orig := sysnet.SaveOriginal(rep.Snapshot, scope)
-			prefs.Original = &orig
-			touched = true
-		}
-		if !restored {
+		} else if !rep.NoChange {
+			// Success is counted only for a verified real change (not a
+			// no-change apply, validation failure or rolled-back failure).
 			if name := strings.TrimSpace(a.SysNet.ProxySchemeName); name != "" {
 				if prefs.MarkUsed(name, time.Now()) {
 					touched = true
@@ -209,7 +270,7 @@ func (a *App) applyProxyReport(rep sysnet.ProxyApplyReport, restored bool) {
 			}
 		}
 		if restored {
-			statusText += "；已恢复原值快照并清除记录"
+			statusText += "；已恢复原值快照并清除已验证的原值范围"
 		}
 	}
 	a.setStatus(statusText)
@@ -277,6 +338,10 @@ func (a *App) captureProxyOriginal() {
 	a.ensureProxyPrefs()
 	if !a.SysNet.ProxySnapshotLoaded {
 		a.setStatus("✗ 尚未读取系统代理状态，不能记录原值快照")
+		return
+	}
+	if a.SysNet.ProxyPrefs.Original != nil {
+		a.setStatus("✗ 已有原值快照，不覆盖；请先恢复后再记录")
 		return
 	}
 	if !a.SysNet.ProxySnapshot.WinINet.OK && !a.SysNet.ProxySnapshot.WinHTTP.OK {
@@ -481,8 +546,12 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 						}
 						if sr.RolledBack {
 							line += "；已回滚"
-						} else if sr.RollbackErr != "" {
+						}
+						if sr.RollbackErr != "" {
 							line += "；" + sr.RollbackErr
+						}
+						if sr.NotifyErr != "" {
+							line += "；系统通知失败：" + sr.NotifyErr
 						}
 						ui.Text(c, line).FontSize(hintSize).TextColor(colTextMuted)
 					}

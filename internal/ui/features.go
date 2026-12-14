@@ -975,10 +975,14 @@ func (a *App) saveProxy(cfg sysnet.ProxyConfig) {
 		a.setStatus("⚠ 数据尚未加载完成，暂不能应用系统代理")
 		return
 	}
+	if !a.SysNet.ProxySnapshotLoaded {
+		a.setStatus("✗ 尚未读取并预览系统代理状态，请先点「刷新读取」")
+		return
+	}
 	svc := a.proxyService()
 	a.syncProxyDraftScope()
 	cfg.Scope = sysnet.ProxyScope(proxyScopeKeyOfLabel(a.SysNet.ProxyScopeLabel))
-	rep := svc.ApplyDraft(cfg)
+	rep := svc.ApplyConfirmed(cfg, a.SysNet.ProxySnapshot, a.persistProxyOriginalBeforeWrite)
 	a.applyProxyReport(rep, false)
 }
 
