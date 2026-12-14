@@ -449,6 +449,15 @@ func (a *App) syncAdapterDisabled(adapterName string) {
 	a.postAdapterRefreshIf(gen, list, false)
 }
 
+// staticWait is what waitAdapterStatic hands back: the read-back's verdict
+// and the adapter-sync generation it ran under. reportStatic checks that
+// generation again when its UI callback runs, so a report queued behind a
+// newer operation does not overwrite the status bar or count a use.
+type staticWait struct {
+	configsvc.Result
+	gen uint64
+}
+
 // waitAdapterStatic reads the adapter back until it matches target, within
 // the scope target says the write changed, refreshing the UI as the state
 // changes, and returns what the read-back learned. It reports nothing itself:
@@ -456,7 +465,7 @@ func (a *App) syncAdapterDisabled(adapterName string) {
 // write the adapter never reports back is never shown as a plain success.
 // A wait that a newer adapter sync superseded comes back marked Superseded;
 // its caller then says nothing, as the newer operation owns the status bar.
-func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) configsvc.Result {
+func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) staticWait {
 	ctx, cancel, gen := a.startAdapterSync(staticPollLimit)
 	defer cancel()
 	res := configsvc.Wait(ctx, target, readbackList, configsvc.Options{
@@ -467,40 +476,35 @@ func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) con
 		a.postAdapterRefreshIf(gen, res.List, overwriteForm)
 	}
 	res.Superseded = !a.syncValid(gen)
-	return res
+	return staticWait{Result: res, gen: gen}
 }
 
 // staticReport is what the caller of waitAdapterStatic adds to its result:
 // the words the verified status line starts with, the log entry to write
 // once the read-back confirms the configuration ("" writes none), and what
-// to run on the UI thread once it is verified.
+// to run on the UI thread once it is verified; an error from it is reported
+// on its own after the outcome.
 type staticReport struct {
-	done       string // "已应用方案 办公室"
-	log        string // the network_config.log entry, written only when verified
-	onVerified func() // on the UI thread, once verified: the use count of a profile
+	done       string       // "已应用方案 办公室"
+	log        string       // the network_config.log entry, written only when verified
+	onVerified func() error // on the UI thread, once verified: the use count of a profile
 }
 
 // reportStatic shows a static write's outcome in the status bar and writes
-// its log entry only once the read-back confirmed the configuration: a write
-// the adapter does not report back is neither recorded as applied nor
-// counted as a use. The outcome is told apart as verified, partial, not in
-// effect, unknown (no fresh sample) or cancelled. It returns "", nil: the
-// status is its own, as the DHCP wait's is, so async must not prefix a bare
-// success over a partial or an unconfirmed write.
-func (a *App) reportStatic(res configsvc.Result, r staticReport) (string, error) {
-	if res.Superseded {
+// its log entry only once the read-back verified the configuration: a write
+// the adapter does not report back, or only partly, is neither recorded as
+// applied nor counted as a use. The outcome is told apart as verified,
+// partially verified, unverified, timed out, partial, not in effect, unknown
+// (no fresh sample) or cancelled. The generation is checked when the report
+// runs on the UI thread, not only when it is queued: a newer adapter sync
+// that started in between owns the status bar and the count. It returns
+// "", nil: the status is its own, as the DHCP wait's is, so async must not
+// prefix a bare success over anything less than a verified write.
+func (a *App) reportStatic(w staticWait, r staticReport) (string, error) {
+	if w.Superseded || !a.syncValid(w.gen) {
 		return "", nil
 	}
-	var logErr error
-	if res.Status == configsvc.StatusVerified && r.log != "" {
-		logErr = a.store.AppendLog(r.log)
-	}
-	show := func() {
-		if res.Status == configsvc.StatusVerified && r.onVerified != nil {
-			r.onVerified()
-		}
-		a.setStatus(staticStatusLine(res, r, logErr))
-	}
+	show := a.staticShow(w, r)
 	if a.main == nil {
 		show()
 		return "", nil
@@ -509,11 +513,33 @@ func (a *App) reportStatic(res configsvc.Result, r staticReport) (string, error)
 	return "", nil
 }
 
+// staticShow builds the UI-thread callback of reportStatic: it re-checks the
+// generation first, then logs, counts and sets the status, in that order,
+// each reported separately.
+func (a *App) staticShow(w staticWait, r staticReport) func() {
+	return func() {
+		if !a.syncValid(w.gen) {
+			return
+		}
+		var logErr, countErr error
+		if w.Status.Success() {
+			if r.log != "" {
+				logErr = a.store.AppendLog(r.log)
+			}
+			if r.onVerified != nil {
+				countErr = r.onVerified()
+			}
+		}
+		a.setStatus(staticStatusLine(w.Result, r, logErr, countErr))
+	}
+}
+
 // staticStatusLine is the status bar text of a static write's read-back.
-// Only a verified write gets the check mark; a partial one the warning, an
-// unconfirmed or unreadable one the cross, each with what the adapter listed
-// instead, and none but the verified one a log entry.
-func staticStatusLine(res configsvc.Result, r staticReport, logErr error) string {
+// Only a verified write gets the check mark and its log entry; a partially
+// verified or unverified one the warning, named with what could not be read,
+// a partial one the warning with what the adapter listed instead, a timed-
+// out, unconfirmed or unreadable one the cross.
+func staticStatusLine(res configsvc.Result, r staticReport, logErr, countErr error) string {
 	name := res.AdapterName
 	var logPart string
 	switch {
@@ -534,20 +560,20 @@ func staticStatusLine(res configsvc.Result, r staticReport, logErr error) string
 		return "已取消 [" + name + "] 的回读等待"
 	case configsvc.StatusVerified:
 		s := "✓ " + r.done
-		switch {
-		case res.Diff.Compared() > 0:
+		if res.Diff.Compared() > 0 {
 			s += "，" + res.Summary()
-		case len(res.Unverified()) > 0:
-			s += "（未回读验证：" + strings.Join(res.Unverified(), "、") + "）"
-		default:
-			s += "（无回读项）"
 		}
-		return s + logPart
+		s += logPart
+		if countErr != nil {
+			s += "；" + countErr.Error()
+		}
+		return s
+	case configsvc.StatusPartialVerified, configsvc.StatusUnverified:
+		return "⚠ 已写入 [" + name + "]，" + res.Summary() + unlogged
+	case configsvc.StatusTimeout, configsvc.StatusUnknown:
+		return "✗ 已写入 [" + name + "]，" + res.Summary() + unlogged
 	default:
 		wait := fmt.Sprintf("等待 %.1f 秒", res.Elapsed.Seconds())
-		if res.Status == configsvc.StatusUnknown {
-			return "✗ 已写入 [" + name + "]，" + res.Summary() + unlogged
-		}
 		mark := "✗ "
 		if res.Status == configsvc.StatusPartial {
 			mark = "⚠ "
@@ -556,17 +582,29 @@ func staticStatusLine(res configsvc.Result, r staticReport, logErr error) string
 	}
 }
 
-// countProfileUse adds one use to the profile named name, keeps the list
-// sorted by use and saves it. It runs on the UI thread, as the list is the
-// UI's.
-func (a *App) countProfileUse(name string) {
-	for i := range a.profiles {
-		if a.profiles[i].Name == name {
-			a.profiles[i].Usage++
+// countProfileUse adds one use to the profile named name, sorts the list
+// and saves it, working on a copy: the app's list changes only once the file
+// holds the new count, and a failed save leaves it as it was and is returned
+// for the status bar. It runs on the UI thread, as the list is the UI's.
+func (a *App) countProfileUse(name string) error {
+	next := make([]model.Profile, len(a.profiles))
+	copy(next, a.profiles)
+	found := false
+	for i := range next {
+		if next[i].Name == name {
+			next[i].Usage++
+			found = true
 		}
 	}
-	model.SortProfiles(a.profiles)
-	_ = a.store.Save(a.profiles)
+	if !found {
+		return nil
+	}
+	model.SortProfiles(next)
+	if err := a.store.Save(next); err != nil {
+		return fmt.Errorf("方案 %s 的使用次数未能保存：%w", name, err)
+	}
+	a.profiles = next
+	return nil
 }
 
 // AdapterSnapshot captures an adapter's live IPv4 settings right before a

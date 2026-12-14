@@ -1255,20 +1255,22 @@ func (a *App) applyProfile(p model.Profile) {
 		})
 		if p.DHCP {
 			// The lease arrives seconds after netsh returns; the DHCP wait reports
-			// it. The switch itself is in effect, so the use is counted now.
+			// it. The switch itself is in effect, so the use is counted now; a
+			// failed save is not reported here, as the DHCP wait owns the status.
 			_ = a.store.AppendLog(logEntry)
-			a.post(func() { a.countProfileUse(p.Name) })
+			a.post(func() { _ = a.countProfileUse(p.Name) })
 			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用方案")
 			return "", nil
 		}
-		// A static profile counts as used once the read-back confirmed it.
+		// A static profile counts as used, and its use is saved, only once the
+		// read-back verified every field the write asked for.
 		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
 		return a.reportStatic(res, staticReport{
 			done: "已应用方案 " + p.Name,
 			log:  logEntry,
-			onVerified: func() {
-				a.countProfileUse(p.Name)
-				a.RefreshTrayMenu()
+			onVerified: func() error {
+				defer a.RefreshTrayMenu()
+				return a.countProfileUse(p.Name)
 			},
 		})
 	})

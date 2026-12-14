@@ -46,8 +46,18 @@ func TestTargetsFollowTheWriteScope(t *testing.T) {
 		t.Errorf("FullTarget(dhcp) = %+v", dhcp)
 	}
 	addr := AddressTarget(staticRequest())
-	if addr.Scope != ScopeMode|ScopeAddresses|ScopeGateways || len(addr.IPv4) != 2 || len(addr.Gateways) != 2 {
+	if addr.Scope != ScopeMode|ScopeAddresses|ScopeGateways || len(addr.IPv4) != 2 || len(addr.Gateways) != 2 || addr.DNSAuto {
 		t.Errorf("AddressTarget = %+v", addr)
+	}
+	// A static request without DNS servers: SetDNSCommands falls back to
+	// source=dhcp, so the DNS source is what the write asked for and the list
+	// cannot confirm, exactly as for the DNS page set to automatic.
+	noDNS := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}})
+	if noDNS.Scope != ScopeMode|ScopeAddresses|ScopeGateways|ScopeDNS || !noDNS.DNSAuto || noDNS.DHCP || len(noDNS.DNS) != 0 {
+		t.Errorf("FullTarget(static, no DNS) = %+v", noDNS)
+	}
+	if !noDNS.comparable() {
+		t.Error("a static request without DNS still has its mode and addresses to compare")
 	}
 	addrDHCP := AddressTarget(netcfg.Request{Adapter: "以太网", DHCP: true})
 	if addrDHCP.Scope != ScopeMode || !addrDHCP.DHCP || addrDHCP.DNSAuto {
@@ -251,7 +261,7 @@ func TestCompareModeAndUnverifiableFields(t *testing.T) {
 	if !d.AllMatch() || d.Compared() != 1 {
 		t.Errorf("dhcp: all=%v compared=%d items=%+v", d.AllMatch(), d.Compared(), d.Items)
 	}
-	src := itemByField(d, FielDDNSSource)
+	src := itemByField(d, FieldDNSSource)
 	if len(src) != 1 || src[0].State != StateUnknown || src[0].Target != "自动获取" || src[0].Actual != "223.5.5.5" {
 		t.Errorf("dns source item = %+v", src)
 	}
@@ -391,12 +401,12 @@ func TestWaitUnknownWhenTheAdapterIsNotInTheLatestSample(t *testing.T) {
 	// Listed with the old address at first, gone from the fresh list
 	// afterwards: the old sample is a picture, not a verdict, and must not
 	// pass for one. The picture still describes the old address (missing,
-	// and one extra) for the UI to show.
+	// and one extra) for the UI to show; the DNS source is not compared.
 	rb = &scriptedReadback{samples: []netcfg.Adapter{staticSample("192.168.1.20", "255.255.255.0", nil, nil), {Name: "WLAN", Up: true}}}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel2()
 	res = Wait(ctx2, target, rb.read, Options{Interval: 5 * time.Millisecond})
-	if res.Status != StatusUnknown || !res.Seen || res.Found || res.Samples < 2 || res.Diff.Compared() != 5 {
+	if res.Status != StatusUnknown || !res.Seen || res.Found || res.Samples < 2 || res.Diff.Compared() != 4 {
 		t.Errorf("listed then gone = %+v", res)
 	}
 	if s := res.Summary(); s != "回读未知：网卡 [以太网] 不在最新列表中" {
@@ -452,19 +462,20 @@ func TestWaitCanceledAndNothingToCompare(t *testing.T) {
 	}
 
 	// DNS back to automatic: the list cannot confirm the source, so one
-	// sample is taken and the outcome is Verified with the source listed as
-	// unverified (or Unknown without the adapter, or when the read fails).
+	// sample is taken and the outcome is Unverified with the source listed
+	// as what could not be checked (or Unknown without the adapter, or when
+	// the read fails). Nothing was verified, so nothing is a success.
 	auto := DNSTarget("以太网", nil)
 	rb = &scriptedReadback{samples: []netcfg.Adapter{liveAdapter("以太网", false, nil, nil, nil, []string{"223.5.5.5"})}}
 	res := Wait(context.Background(), auto, rb.read, Options{})
-	if res.Status != StatusVerified || res.Samples != 1 || rb.calls != 1 || res.Diff.Compared() != 0 || !res.Found {
+	if res.Status != StatusUnverified || res.Status.Success() || res.Samples != 1 || rb.calls != 1 || res.Diff.Compared() != 0 || !res.Found {
 		t.Errorf("dns auto = %+v calls=%d", res, rb.calls)
 	}
-	if s := res.Summary(); s != "没有可回读的字段；未验证：DNS 来源 自动获取" {
+	if s := res.Summary(); s != "未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）" {
 		t.Errorf("summary = %q", s)
 	}
-	if len(res.Unverified()) != 1 {
-		t.Errorf("unverified = %v", res.Unverified())
+	if len(res.Unverified()) != 1 || res.Status.String() != "未验证" {
+		t.Errorf("unverified = %v, name %q", res.Unverified(), res.Status.String())
 	}
 	rb = &scriptedReadback{samples: []netcfg.Adapter{{Name: "WLAN"}}}
 	res = Wait(context.Background(), auto, rb.read, Options{})
@@ -479,15 +490,15 @@ func TestWaitCanceledAndNothingToCompare(t *testing.T) {
 }
 
 func TestWaitFlagsADownAdapter(t *testing.T) {
-	target := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}})
-	down := staticSample("192.168.1.10", "255.255.255.0", nil, nil)
+	target := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, DNS: []string{"223.5.5.5"}})
+	down := staticSample("192.168.1.10", "255.255.255.0", nil, []string{"223.5.5.5"})
 	down.Up = false
 	rb := &scriptedReadback{samples: []netcfg.Adapter{down}}
 	res := Wait(context.Background(), target, rb.read, Options{})
 	if res.Status != StatusVerified {
 		t.Errorf("a down adapter holding the address still verifies the configuration: %+v", res)
 	}
-	if s := res.Summary(); s != "已验证：静态；地址 192.168.1.10/255.255.255.0；网卡未连接" {
+	if s := res.Summary(); s != "已验证：静态；地址 192.168.1.10/255.255.255.0；DNS 223.5.5.5；网卡未连接" {
 		t.Errorf("summary = %q", s)
 	}
 }
@@ -505,9 +516,186 @@ func TestWaitNeverJudgesTheOldSample(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	res := Wait(ctx, target, rb.read, Options{Interval: 5 * time.Millisecond})
-	m, df, _, _ := res.Diff.counts()
-	if res.Status != StatusUnknown || m != 3 || df != 1 || res.Found {
-		t.Errorf("result = %+v matched=%d differed=%d", res, m, df)
+	m, df, u, _ := res.Diff.counts()
+	if res.Status != StatusUnknown || m != 2 || df != 1 || u != 1 || res.Found {
+		t.Errorf("result = %+v matched=%d differed=%d unknown=%d", res, m, df, u)
+	}
+}
+
+// TestWaitSeparatesVerifiedFromPartiallyVerified pins the product rule that
+// only a write with nothing left unread is a success: what the adapter list
+// can show must match, and what it cannot show (the DNS source, a gateway
+// metric) keeps the outcome at partial verification, however briefly the
+// readable part settled.
+func TestWaitSeparatesVerifiedFromPartiallyVerified(t *testing.T) {
+	// Fully readable: static with DNS servers and a gateway without metric.
+	full := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
+		Gateways: []model.Gateway{{Addr: "192.168.1.1"}}, DNS: []string{"223.5.5.5", "114.114.114.114"}})
+	// Static without DNS servers: Windows falls back to source=dhcp, and
+	// the lease's servers (whatever they are) must not be compared with an
+	// empty list, nor must the source pass as confirmed.
+	noDNS := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
+		Gateways: []model.Gateway{{Addr: "192.168.1.1"}}})
+	// A gateway with a metric: the address is readable, the metric is not.
+	metric := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
+		Gateways: []model.Gateway{{Addr: "192.168.1.1", Metric: 5}}, DNS: []string{"223.5.5.5"}})
+	// The lease hands out servers the static request never asked for.
+	live := liveAdapter("以太网", false, []string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"},
+		[]string{"192.168.1.1", "114.114.114.114"})
+
+	verified := Wait(context.Background(), full, (&scriptedReadback{samples: []netcfg.Adapter{
+		staticSample("192.168.1.20", "255.255.255.0", nil, nil),
+		staticSample("192.168.1.10", "255.255.255.0", []string{"192.168.1.1"}, []string{"223.5.5.5", "114.114.114.114"}),
+	}}).read, Options{Interval: 5 * time.Millisecond})
+	if verified.Status != StatusVerified || !verified.Status.Success() || verified.Samples != 2 || len(verified.Unverified()) != 0 {
+		t.Errorf("fully readable = %+v", verified)
+	}
+	if s := verified.Summary(); s != "已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114" {
+		t.Errorf("summary = %q", s)
+	}
+
+	// Partially verified: settles on the first sample (nothing to wait for),
+	// and is not a success.
+	rb := &scriptedReadback{samples: []netcfg.Adapter{live}}
+	partial := Wait(context.Background(), noDNS, rb.read, Options{Interval: 5 * time.Millisecond})
+	if partial.Status != StatusPartialVerified || partial.Status.Success() || partial.Samples != 1 || rb.calls != 1 ||
+		partial.Diff.Compared() != 3 || strings.Join(partial.Unverified(), "|") != "DNS 来源 自动获取" {
+		t.Errorf("static without DNS = %+v calls=%d", partial, rb.calls)
+	}
+	if s := partial.Summary(); s != "部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）" {
+		t.Errorf("summary = %q", s)
+	}
+	// The lease's servers were not compared with the empty list: no DNS item
+	// carries them.
+	for _, it := range partial.Diff.Items {
+		if it.Field == FieldDNS && it.State == StateDiffer {
+			t.Errorf("the lease's DNS was compared with the empty target: %+v", it)
+		}
+	}
+
+	metricLive := staticSample("192.168.1.10", "255.255.255.0", []string{"192.168.1.1"}, []string{"223.5.5.5"})
+	rb = &scriptedReadback{samples: []netcfg.Adapter{metricLive}}
+	partial = Wait(context.Background(), metric, rb.read, Options{Interval: 5 * time.Millisecond})
+	if partial.Status != StatusPartialVerified || partial.Samples != 1 || partial.Diff.Compared() != 4 ||
+		strings.Join(partial.Unverified(), "|") != "网关跃点数 192.168.1.1|5" {
+		t.Errorf("gateway with metric = %+v", partial)
+	}
+	if s := partial.Summary(); s != "部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）" {
+		t.Errorf("summary = %q", s)
+	}
+
+	// Status names, for the reports.
+	if StatusPartialVerified.String() != "部分验证" || StatusTimeout.String() != "验证超时" || StatusVerified.Success() != true ||
+		StatusPartial.Success() || StatusMismatch.Success() || StatusUnknown.Success() || StatusCanceled.Success() || StatusTimeout.Success() {
+		t.Error("status names or Success changed")
+	}
+}
+
+// TestWaitCancellationIsControllable checks the context checks around every
+// read: a context already done takes no sample, one that ends during a read
+// keeps that read for diagnosis without judging it or reporting it, and the
+// wait never reports success after the context ended.
+func TestWaitCancellationIsControllable(t *testing.T) {
+	target := FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, DNS: []string{"223.5.5.5"}})
+	applied := staticSample("192.168.1.10", "255.255.255.0", nil, []string{"223.5.5.5"})
+
+	// Cancelled before the wait: no read at all, nothing to show.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rb := &scriptedReadback{samples: []netcfg.Adapter{applied}}
+	updates := 0
+	res := Wait(ctx, target, rb.read, Options{OnUpdate: func([]netcfg.Adapter) { updates++ }})
+	if res.Status != StatusCanceled || res.Samples != 0 || rb.calls != 0 || res.Found || res.Late || updates != 0 || res.Summary() != "已取消" {
+		t.Errorf("pre-cancelled = %+v calls=%d", res, rb.calls)
+	}
+
+	// Expired before the wait: likewise, and Unknown says no read was taken.
+	ctx2, cancel2 := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel2()
+	res = Wait(ctx2, target, rb.read, Options{})
+	if res.Status != StatusUnknown || res.Samples != 0 || rb.calls != 0 || res.Summary() != "回读未知：等待已结束，未读取网卡列表" {
+		t.Errorf("pre-expired = %+v calls=%d", res, rb.calls)
+	}
+	// The same for a target with nothing to compare.
+	res = Wait(ctx2, DNSTarget("以太网", nil), rb.read, Options{})
+	if res.Status != StatusTimeout || res.Samples != 0 || rb.calls != 0 || res.Summary() != "验证超时：等待已结束，未读取网卡列表" {
+		t.Errorf("pre-expired, nothing to compare = %+v calls=%d", res, rb.calls)
+	}
+
+	// Cancelled while the read is in flight: the read finishes and is kept
+	// for diagnosis (the adapter is there, the diff describes it), but it is
+	// late, so it is not a verdict, not a success, and reaches no callback.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	defer cancel3()
+	updates = 0
+	done := make(chan Result, 1)
+	go func() {
+		done <- Wait(ctx3, target, func() ([]netcfg.Adapter, error) {
+			close(entered)
+			<-release
+			return []netcfg.Adapter{applied}, nil
+		}, Options{Interval: 5 * time.Millisecond, OnUpdate: func([]netcfg.Adapter) { updates++ }})
+	}()
+	<-entered
+	cancel3()
+	close(release)
+	select {
+	case res = <-done:
+		if res.Status != StatusCanceled || res.Late != true || res.Samples != 1 || !res.Found || !res.LatestOK ||
+			res.Diff.Compared() != 4 || updates != 0 {
+			t.Errorf("cancelled during read = %+v updates=%d", res, updates)
+		}
+		if res.Status.Success() {
+			t.Error("a read that outlived a cancelled wait must not be a success")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wait did not return after the read was released")
+	}
+
+	// The deadline passes during the read and the read matches: kept as a
+	// diagnostic timeout, not a success.
+	ctx4, cancel4 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel4()
+	entered2 := make(chan struct{})
+	release2 := make(chan struct{})
+	done2 := make(chan Result, 1)
+	go func() {
+		done2 <- Wait(ctx4, target, func() ([]netcfg.Adapter, error) {
+			close(entered2)
+			<-release2
+			return []netcfg.Adapter{applied}, nil
+		}, Options{Interval: 5 * time.Millisecond})
+	}()
+	<-entered2
+	time.Sleep(30 * time.Millisecond) // let the deadline pass
+	close(release2)
+	select {
+	case res = <-done2:
+		if res.Status != StatusTimeout || !res.Late || res.Status.Success() || !res.Found || res.Diff.Compared() != 4 {
+			t.Errorf("deadline during read = %+v", res)
+		}
+		if s := res.Summary(); s != "验证超时：期限后返回的读取已符合目标（静态；地址 192.168.1.10/255.255.255.0；DNS 223.5.5.5）" {
+			t.Errorf("summary = %q", s)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wait did not return after the read was released")
+	}
+}
+
+// TestSampleOnceElapsedCoversTheRead checks that a single-sample outcome
+// reports the time the read took, not the time before it.
+func TestSampleOnceElapsedCoversTheRead(t *testing.T) {
+	ticks := 0
+	clock := func() time.Time { ticks++; return time.Unix(0, int64(ticks)*int64(7*time.Millisecond)) }
+	res := Wait(context.Background(), DNSTarget("以太网", nil),
+		func() ([]netcfg.Adapter, error) {
+			return []netcfg.Adapter{staticSample("192.168.1.10", "255.255.255.0", nil, nil)}, nil
+		},
+		Options{Now: clock})
+	if res.Elapsed != 7*time.Millisecond {
+		t.Errorf("elapsed = %v, want the 7ms between start and the end of the read", res.Elapsed)
 	}
 }
 

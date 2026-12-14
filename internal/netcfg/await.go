@@ -41,6 +41,7 @@ type AwaitResult struct {
 	Found    bool      // the latest read succeeded and listed the adapter
 	LatestOK bool      // the latest read succeeded
 	Sampled  bool      // at least one read succeeded
+	Late     bool      // the latest read came back after ctx ended: kept for diagnosis, not judged, not reported
 	LastErr  error     // the latest read's error; nil when the latest read succeeded
 	Samples  int       // reads taken
 	Failed   int       // reads that failed
@@ -59,7 +60,8 @@ type AwaitResult struct {
 // pred is only ever shown the adapter as the latest successful sample lists
 // it: a failed read or a list without the adapter says nothing about the state
 // now, so an earlier sample is never judged again in their place. Callers that
-// need to tell a stale sample from a fresh one use AwaitAdapterResult.
+// need to tell a stale sample from a fresh one use AwaitAdapterResult, which
+// also says when the context ended before or during a read.
 func awaitAdapterWith(ctx context.Context, name string, interval time.Duration, listFn func() ([]Adapter, error), pred func(Adapter) bool, onUpdate func([]Adapter, Adapter)) ([]Adapter, Adapter, bool) {
 	res := AwaitAdapterResult(ctx, name, interval, listFn, pred, onUpdate)
 	return res.List, res.Target, res.Met
@@ -68,6 +70,12 @@ func awaitAdapterWith(ctx context.Context, name string, interval time.Duration, 
 // AwaitAdapterResult is awaitAdapterWith with everything the wait learned.
 // It takes the list function as a parameter, so a caller can supply its own
 // read (a scripted one in tests) and needs no platform entry of its own.
+//
+// The context is checked before and after every read: a context that is
+// already done takes no sample at all, and one that ends while a read is in
+// flight keeps that read for diagnosis (Late) without judging it or passing
+// it to onUpdate, so a cancelled or expired wait never reports success nor
+// sends a callback the caller has moved on from.
 func AwaitAdapterResult(ctx context.Context, name string, interval time.Duration, listFn func() ([]Adapter, error), pred func(Adapter) bool, onUpdate func([]Adapter, Adapter)) AwaitResult {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
@@ -79,6 +87,10 @@ func AwaitAdapterResult(ctx context.Context, name string, interval time.Duration
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			res.Status = awaitStatusOf(err)
+			return res
+		}
 		list, err := listFn()
 		res.Samples++
 		res.LatestOK = err == nil
@@ -97,6 +109,13 @@ func AwaitAdapterResult(ctx context.Context, name string, interval time.Duration
 		} else {
 			res.Failed++
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The read outlived the wait: keep the sample, judge nothing,
+			// tell no one.
+			res.Late = true
+			res.Status = awaitStatusOf(ctxErr)
+			return res
+		}
 		if res.Found {
 			if pred != nil && pred(res.Target) {
 				res.Status, res.Met = AwaitMet, true
@@ -111,15 +130,19 @@ func AwaitAdapterResult(ctx context.Context, name string, interval time.Duration
 		}
 		select {
 		case <-ctx.Done():
-			if ctx.Err() == context.DeadlineExceeded {
-				res.Status = AwaitTimeout
-			} else {
-				res.Status = AwaitCanceled
-			}
+			res.Status = awaitStatusOf(ctx.Err())
 			return res
 		case <-ticker.C:
 		}
 	}
+}
+
+// awaitStatusOf names how a context ended.
+func awaitStatusOf(err error) AwaitStatus {
+	if err == context.DeadlineExceeded {
+		return AwaitTimeout
+	}
+	return AwaitCanceled
 }
 
 // adapterFingerprint is the state a caller showing an adapter cares about; a

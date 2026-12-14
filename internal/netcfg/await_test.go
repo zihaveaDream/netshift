@@ -123,12 +123,91 @@ func TestAwaitAdapterResultReportsSampleState(t *testing.T) {
 		t.Errorf("all-failed result = %+v", res)
 	}
 
-	// Cancelled before the deadline: Canceled, not Timeout.
+	// Cancelled before the wait starts: Canceled, not Timeout, and no read at
+	// all (the wait was over before it began).
 	ctx4, cancel4 := context.WithCancel(context.Background())
 	cancel4()
+	reads = 0
 	res = AwaitAdapterResult(ctx4, "以太网", 5*time.Millisecond,
-		func() ([]Adapter, error) { return []Adapter{eth}, nil }, nil, nil)
-	if res.Status != AwaitCanceled || res.Met || res.Samples != 1 || res.Status.String() != "canceled" {
-		t.Errorf("canceled result = %+v", res)
+		func() ([]Adapter, error) { reads++; return []Adapter{eth}, nil }, nil, nil)
+	if res.Status != AwaitCanceled || res.Met || res.Samples != 0 || reads != 0 || res.List != nil || res.Status.String() != "canceled" {
+		t.Errorf("pre-cancelled result = %+v reads=%d", res, reads)
+	}
+	// Expired before the wait starts: Timeout, likewise without a read.
+	ctx5, cancel5 := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel5()
+	res = AwaitAdapterResult(ctx5, "以太网", 5*time.Millisecond,
+		func() ([]Adapter, error) { reads++; return []Adapter{eth}, nil }, nil, nil)
+	if res.Status != AwaitTimeout || res.Samples != 0 || reads != 0 || res.Status.String() != "timeout" {
+		t.Errorf("pre-expired result = %+v reads=%d", res, reads)
+	}
+}
+
+// TestAwaitAdapterResultChecksContextAroundReads is the regression for a
+// wait that could still accept a sample, or pass one to onUpdate, after its
+// context ended: a read that straddles a cancel or a deadline is kept for
+// diagnosis (Late) and judged by nobody.
+func TestAwaitAdapterResultChecksContextAroundReads(t *testing.T) {
+	eth := Adapter{Name: "以太网", Up: true, DHCP: true, IPv4: []string{"192.168.1.10"}}
+	met := func(ad Adapter) bool { return ad.HasUsableIPv4() }
+
+	// Cancelled while the read is in flight: the sample is recorded (List,
+	// Target, Found), Late is set, pred is not consulted and onUpdate is not
+	// called.
+	ctx, cancel := context.WithCancel(context.Background())
+	entered, release := make(chan struct{}), make(chan struct{})
+	predCalls, updates := 0, 0
+	Done := make(chan AwaitResult, 1)
+	go func() {
+		Done <- AwaitAdapterResult(ctx, "以太网", 5*time.Millisecond, func() ([]Adapter, error) {
+			close(entered)
+			<-release
+			return []Adapter{eth}, nil
+		}, func(ad Adapter) bool { predCalls++; return met(ad) }, func([]Adapter, Adapter) { updates++ })
+	}()
+	<-entered
+	cancel()
+	close(release)
+	select {
+	case res := <-Done:
+		if res.Status != AwaitCanceled || res.Met || !res.Late || res.Samples != 1 || !res.Found || !res.LatestOK ||
+			res.Target.Name != "以太网" || len(res.List) != 1 || predCalls != 0 || updates != 0 {
+			t.Errorf("cancelled during read = %+v pred=%d updates=%d", res, predCalls, updates)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wait did not return once the read was released")
+	}
+
+	// The deadline passes during the read: the same, as Timeout.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	entered2, release2 := make(chan struct{}), make(chan struct{})
+	Done2 := make(chan AwaitResult, 1)
+	go func() {
+		Done2 <- AwaitAdapterResult(ctx2, "以太网", 5*time.Millisecond, func() ([]Adapter, error) {
+			close(entered2)
+			<-release2
+			return []Adapter{eth}, nil
+		}, func(ad Adapter) bool { predCalls++; return met(ad) }, func([]Adapter, Adapter) { updates++ })
+	}()
+	<-entered2
+	time.Sleep(30 * time.Millisecond)
+	close(release2)
+	select {
+	case res := <-Done2:
+		if res.Status != AwaitTimeout || res.Met || !res.Late || res.Samples != 1 || !res.Found || predCalls != 0 || updates != 0 {
+			t.Errorf("deadline during read = %+v pred=%d updates=%d", res, predCalls, updates)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wait did not return once the read was released")
+	}
+
+	// A read that finishes in time is judged and reported as before.
+	ctx3, cancel3 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel3()
+	res := AwaitAdapterResult(ctx3, "以太网", 5*time.Millisecond,
+		func() ([]Adapter, error) { return []Adapter{eth}, nil }, func(ad Adapter) bool { predCalls++; return met(ad) }, func([]Adapter, Adapter) { updates++ })
+	if res.Status != AwaitMet || !res.Met || res.Late || predCalls != 1 || updates != 0 {
+		t.Errorf("in-time read = %+v pred=%d updates=%d", res, predCalls, updates)
 	}
 }

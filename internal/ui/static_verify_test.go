@@ -3,6 +3,8 @@ package ui
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,9 @@ import (
 // These tests run the static apply paths against a simulated write and a
 // scripted read-back: nothing reaches netsh, nothing is read from the
 // machine, and the outcome the status bar shows is checked against what the
-// read-back said.
+// read-back said. Only a fully verified write is a success: it gets the check
+// mark, the log entry and the use count; a partially verified, unverified,
+// unconfirmed, timed-out or cancelled one gets neither.
 
 // fakeSystem replaces the write and the read-back boundaries for one test
 // and restores them at the end. write records every request it is given.
@@ -99,6 +103,9 @@ func TestWaitAdapterStaticReturnsTheVerdict(t *testing.T) {
 	if res.Diff.Compared() != 5 || !strings.Contains(res.Summary(), "部分生效（3/5 项符合）：地址 目标 192.168.1.10/255.255.255.0，当前 无；地址 目标 无，当前 192.168.1.20/255.255.255.0（多出 1 个地址）") {
 		t.Errorf("summary = %q compared=%d", res.Summary(), res.Diff.Compared())
 	}
+	if res.gen == 0 || app.syncGen != res.gen {
+		t.Errorf("the wait must carry the generation it ran under: gen=%d syncGen=%d", res.gen, app.syncGen)
+	}
 
 	// The state settles on the second sample: verified, and the UI holds the
 	// new sample.
@@ -129,7 +136,7 @@ func TestWaitAdapterStaticSuperseded(t *testing.T) {
 	useAdapters(app, []netcfg.Adapter{old})
 	app.setStatus("新操作的状态")
 
-	done := make(chan configsvc.Result, 1)
+	done := make(chan staticWait, 1)
 	go func() { done <- app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false) }()
 	time.Sleep(20 * time.Millisecond)
 	app.cancelAdapterSync()
@@ -149,6 +156,55 @@ func TestWaitAdapterStaticSuperseded(t *testing.T) {
 	}
 	if logExists(app) {
 		t.Error("a superseded wait wrote a log entry")
+	}
+}
+
+// TestReportStaticRechecksGenerationOnTheUIThread checks the guard that
+// matters after the report is queued: a newer sync started between the
+// verdict and the callback running leaves the status bar, the log and the
+// use count to that newer operation.
+func TestReportStaticRechecksGenerationOnTheUIThread(t *testing.T) {
+	app := newTestApp(t)
+	useAdapters(app, []netcfg.Adapter{appliedEth()})
+	app.profiles = []model.Profile{{Name: "办公室", Adapter: "以太网"}}
+	f := &fakeSystem{}
+	f.install(t, app, appliedEth())
+	app.setStatus("之前的状态")
+
+	res := app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false)
+	if res.Status != configsvc.StatusVerified || res.Superseded {
+		t.Fatalf("wait = %+v", res)
+	}
+	r := staticReport{done: "已应用方案 办公室", log: "log entry", onVerified: func() error { return app.countProfileUse("办公室") }}
+
+	// A newer sync before the callback runs: nothing happens.
+	app.cancelAdapterSync()
+	app.staticShow(res, r)()
+	if got := app.statusText(); got != "之前的状态" {
+		t.Errorf("a stale callback overwrote the status: %q", got)
+	}
+	if logExists(app) || app.profiles[0].Usage != 0 {
+		t.Errorf("a stale callback logged=%v or counted=%d", logExists(app), app.profiles[0].Usage)
+	}
+
+	// The same report under the current generation: status, log and count.
+	res = app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false)
+	app.staticShow(res, r)()
+	if got := app.statusText(); !strings.HasPrefix(got, "✓ 已应用方案 办公室，已验证：") || !strings.HasSuffix(got, "；network_config.log 已记录") {
+		t.Errorf("status = %q", got)
+	}
+	if !logExists(app) || app.profiles[0].Usage != 1 {
+		t.Errorf("logged=%v usage=%d", logExists(app), app.profiles[0].Usage)
+	}
+	// reportStatic itself does the first check; the callback it posts does
+	// the second, so a report built while current and run while stale does
+	// nothing either.
+	res = app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false)
+	show := app.staticShow(res, r)
+	app.cancelAdapterSync()
+	show()
+	if app.profiles[0].Usage != 1 {
+		t.Errorf("usage = %d, want 1 (the stale run counted again)", app.profiles[0].Usage)
 	}
 }
 
@@ -218,6 +274,33 @@ func TestExecuteApplyReqReportsWhatTheReadbackSaw(t *testing.T) {
 	}
 }
 
+// TestExecuteApplyReqStaticWithoutDNSIsOnlyPartiallyVerified checks the
+// static request with no DNS servers: netsh hands DNS to DHCP, which the
+// adapter list cannot confirm, so the addresses being in effect is reported
+// as a partial verification, not a success, and neither log nor anything
+// else follows.
+func TestExecuteApplyReqStaticWithoutDNSIsOnlyPartiallyVerified(t *testing.T) {
+	app := newTestApp(t)
+	useAdapters(app, []netcfg.Adapter{staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)})
+	app.Form = Form{Mode: 1, IP: "192.168.1.10", Mask: "255.255.255.0", Gateway: "192.168.1.1"}
+	req := netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, Gateways: []model.Gateway{{Addr: "192.168.1.1"}}}
+	profile := app.buildFullProfile("办公室", "北京")
+	// Windows lists the lease's servers on the static adapter; they must not
+	// be compared with the empty target, and the source stays unverified.
+	dhcpDNS := staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1", "114.114.114.114"})
+	f := &fakeSystem{}
+	f.install(t, app, dhcpDNS)
+	app.executeApplyReq(req, profile)
+	waitIdle(t, app)
+	want := "⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）；未记录日志"
+	if got := app.statusText(); got != want {
+		t.Errorf("status = %q\nwant     %q", got, want)
+	}
+	if logExists(app) {
+		t.Error("a partially verified write was logged")
+	}
+}
+
 // TestExecuteApplyReqReportsLogFailureSeparately checks that a verified
 // write whose log cannot be written is still reported as verified, with the
 // log failure named on its own.
@@ -258,6 +341,22 @@ func TestApplyProfileCountsUseOnlyWhenVerified(t *testing.T) {
 		t.Errorf("an unconfirmed profile counted as used: usage=%d log=%v", app.profiles[0].Usage, logExists(app))
 	}
 
+	// A profile without DNS servers only verifies in part: no count, no log.
+	app.profiles[0].DNS = nil
+	f = &fakeSystem{}
+	f.install(t, app, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1"}))
+	app.applyProfile(app.profiles[0])
+	waitIdle(t, app)
+	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取") ||
+		!strings.HasSuffix(got, "；未记录日志") {
+		t.Errorf("status = %q", got)
+	}
+	if app.profiles[0].Usage != 0 || logExists(app) {
+		t.Errorf("a partially verified profile counted as used: usage=%d log=%v", app.profiles[0].Usage, logExists(app))
+	}
+
+	// A fully readable profile: verified, counted and logged.
+	app.profiles[0].DNS = []string{"223.5.5.5", "114.114.114.114"}
 	f = &fakeSystem{}
 	f.install(t, app, appliedEth())
 	app.applyProfile(app.profiles[0])
@@ -271,12 +370,80 @@ func TestApplyProfileCountsUseOnlyWhenVerified(t *testing.T) {
 	if len(f.writes) != 1 || f.writes[0].DNS[0] != "223.5.5.5" || f.writes[0].IPv4[0] != "192.168.1.10" {
 		t.Errorf("write = %+v", f.writes)
 	}
+	// The count reached the file.
+	saved, err := app.store.Load()
+	if err != nil || len(saved) != 1 || saved[0].Usage != 1 {
+		t.Errorf("saved profiles = %+v, %v", saved, err)
+	}
+}
+
+// TestCountProfileUseSavesBeforeReplacing checks the use count's failure
+// protection: the app's list changes only once the file holds the new count,
+// a failed save leaves it as it was and is reported, and the status bar
+// shows that report next to a verified outcome.
+func TestCountProfileUseSavesBeforeReplacing(t *testing.T) {
+	app := newTestApp(t)
+	app.profiles = []model.Profile{{Name: "A", Usage: 0}, {Name: "B", Usage: 2}}
+	if err := app.store.Save(app.profiles); err != nil {
+		t.Fatal(err)
+	}
+	before := append([]model.Profile(nil), app.profiles...)
+
+	// A directory where the temporary file should be makes the save fail.
+	if err := os.MkdirAll(filepath.Join(app.store.Dir, store.ProfileFile+".tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := app.countProfileUse("A")
+	if err == nil || !strings.Contains(err.Error(), "方案 A 的使用次数未能保存") {
+		t.Errorf("save failure = %v", err)
+	}
+	if len(app.profiles) != 2 || !reflect.DeepEqual(app.profiles, before) {
+		t.Errorf("the list changed although the save failed: %+v", app.profiles)
+	}
+	loaded, _ := app.store.Load()
+	if len(loaded) != 2 || loaded[0].Name != "B" || loaded[0].Usage != 2 || loaded[1].Usage != 0 {
+		t.Errorf("file changed: %+v", loaded)
+	}
+	// The failure is reported on its own after a verified outcome.
+	line := staticStatusLine(configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Diff: configsvc.Compare(configsvc.FullTarget(targetReq()), appliedEth())},
+		staticReport{done: "已应用方案 A", log: "x"}, nil, err)
+	if !strings.HasPrefix(line, "✓ 已应用方案 A，已验证：") || !strings.HasSuffix(line, "；network_config.log 已记录；方案 A 的使用次数未能保存：") && !strings.Contains(line, "方案 A 的使用次数未能保存：") {
+		t.Errorf("line = %q", line)
+	}
+
+	// With the way clear the count goes to the file first, then to the app.
+	// (Save's own cleanup removed the blocking directory after its failure.)
+	_ = os.RemoveAll(filepath.Join(app.store.Dir, store.ProfileFile+".tmp"))
+	if err := app.countProfileUse("A"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = app.store.Load()
+	if err != nil || len(loaded) != 2 {
+		t.Fatalf("loaded = %+v, %v", loaded, err)
+	}
+	byName := map[string]int{}
+	for _, p := range loaded {
+		byName[p.Name] = p.Usage
+	}
+	if byName["A"] != 1 || byName["B"] != 2 {
+		t.Errorf("file = %v", byName)
+	}
+	for _, p := range app.profiles {
+		if p.Name == "A" && p.Usage != 1 {
+			t.Errorf("app list = %+v", app.profiles)
+		}
+	}
+	// An unknown profile is nothing to count, and no error either.
+	if err := app.countProfileUse("无"); err != nil || len(app.profiles) != 2 {
+		t.Errorf("unknown profile: %v %+v", err, app.profiles)
+	}
 }
 
 // TestApplyCurrentPageVerifiesEachPage checks the page-only writes: the IP
-// page reads back addresses and gateways, the gateway page the gateways, the
-// DNS page the servers in order, and the DNS page set to automatic says so
-// instead of pretending to have verified it.
+// page reads back addresses and gateways, the gateway page the gateways
+// (their metrics stay unverified), the DNS page the servers in order, and
+// the DNS page set to automatic says it cannot verify the source instead of
+// pretending to.
 func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 	app := newTestApp(t)
 	old := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"114.114.114.114", "223.5.5.5"})
@@ -305,7 +472,8 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 		t.Errorf("the IP page must not judge DNS: %q", got)
 	}
 
-	// Gateway page: the gateway lands.
+	// Gateway page: the gateway lands, its metric cannot be read, so the
+	// outcome is a partial verification and not a success.
 	app.Adv.Tab = 1
 	app.Adv.GWs = []AddressRow{{Value: "192.168.1.1", Metric: "5"}}
 	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"114.114.114.114", "223.5.5.5"}))
@@ -318,7 +486,14 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 	if ran != 1 {
 		t.Fatalf("gateway page wrote %d times", ran)
 	}
-	if got := app.statusText(); got != "✓ 已应用 1 个网关，已验证：网关 192.168.1.1；未验证：网关跃点数 192.168.1.1|5" {
+	if got := app.statusText(); got != "⚠ 已写入 [以太网]，部分验证：已确认 网关 192.168.1.1；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）" {
+		t.Errorf("gateway page status = %q", got)
+	}
+	// A gateway without metric is fully verifiable.
+	app.Adv.GWs = []AddressRow{{Value: "192.168.1.1"}}
+	app.applyCurrentPage(app.currentAdapter())
+	waitIdle(t, app)
+	if got := app.statusText(); got != "✓ 已应用 1 个网关，已验证：网关 192.168.1.1" {
 		t.Errorf("gateway page status = %q", got)
 	}
 
@@ -334,16 +509,18 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 	if ran != 1 {
 		t.Fatalf("dns page wrote %d times", ran)
 	}
-	if got := app.statusText(); !strings.HasPrefix(got, "✗ 已写入 [以太网]，未生效（0/1 项符合）：DNS 目标 223.5.5.5, 114.114.114.114，当前 114.114.114.114, 223.5.5.5（等待 ") ||
+	got = app.statusText()
+	if !strings.HasPrefix(got, "✗ 已写入 [以太网]，未生效（0/1 项符合）：DNS 目标 223.5.5.5, 114.114.114.114，当前 114.114.114.114, 223.5.5.5（等待 ") ||
 		!strings.HasSuffix(got, " 秒）") || strings.Contains(got, "日志") {
 		t.Errorf("dns page status = %q", got)
 	}
 
-	// DNS page back to automatic: nothing the list can confirm, said so.
+	// DNS page back to automatic: nothing the list can confirm, said so,
+	// and not a success.
 	app.Adv.DNS = nil
 	app.applyCurrentPage(app.currentAdapter())
 	waitIdle(t, app)
-	if got := app.statusText(); got != "✓ 已恢复自动获取 DNS（未回读验证：DNS 来源 自动获取）" {
+	if got := app.statusText(); got != "⚠ 已写入 [以太网]，未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）" {
 		t.Errorf("dns auto status = %q", got)
 	}
 }
@@ -380,51 +557,76 @@ func TestRollbackSnapshotVerifiesTheRestore(t *testing.T) {
 	}
 }
 
-// TestStaticStatusLine checks the line for every verdict and the log part.
+// TestStaticStatusLine checks the line for every verdict, the log part and
+// the separate report of a failed use-count save.
 func TestStaticStatusLine(t *testing.T) {
 	target := configsvc.FullTarget(targetReq())
 	live := appliedEth()
 	diff := configsvc.Compare(target, live)
+	partialDiff := configsvc.Compare(target, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"}))
+	metricDiff := configsvc.Compare(configsvc.FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
+		Gateways: []model.Gateway{{Addr: "192.168.1.1", Metric: 5}}, DNS: []string{"223.5.5.5"}}),
+		staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"223.5.5.5"}))
+	autoDiff := configsvc.Compare(configsvc.DNSTarget("以太网", nil), live)
 	cases := []struct {
-		name string
-		res  configsvc.Result
-		rep  staticReport
-		log  error
-		want string
+		name     string
+		res      configsvc.Result
+		rep      staticReport
+		logErr   error
+		countErr error
+		want     string
 	}{
 		{"verified with log", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Diff: diff},
-			staticReport{done: "已应用配置到 [以太网]", log: "x"}, nil,
+			staticReport{done: "已应用配置到 [以太网]", log: "x"}, nil, nil,
 			"✓ 已应用配置到 [以太网]，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 已记录"},
 		{"verified, log fails", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Diff: diff},
-			staticReport{done: "已应用配置到 [以太网]", log: "x"}, errors.New("拒绝访问"),
+			staticReport{done: "已应用配置到 [以太网]", log: "x"}, errors.New("拒绝访问"), nil,
 			"✓ 已应用配置到 [以太网]，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 写入失败：拒绝访问"},
-		{"verified, nothing to read back", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网",
-			Diff: configsvc.Compare(configsvc.DNSTarget("以太网", nil), live)},
-			staticReport{done: "已恢复自动获取 DNS"}, nil,
-			"✓ 已恢复自动获取 DNS（未回读验证：DNS 来源 自动获取）"},
-		{"verified, nothing at all", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网"},
-			staticReport{done: "完成"}, nil, "✓ 完成（无回读项）"},
+		{"verified, use count fails", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Diff: diff},
+			staticReport{done: "已应用方案 办公室", log: "x"}, nil, errors.New("方案 办公室 的使用次数未能保存：拒绝访问"),
+			"✓ 已应用方案 办公室，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 已记录；方案 办公室 的使用次数未能保存：拒绝访问"},
+		{"partially verified, static without DNS", configsvc.Result{Status: configsvc.StatusPartialVerified, AdapterName: "以太网", Diff: metricDiff},
+			staticReport{done: "x", log: "x"}, nil, nil,
+			"⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）；未记录日志"},
+		{"partially verified, page without a log entry", configsvc.Result{Status: configsvc.StatusPartialVerified, AdapterName: "以太网", Diff: metricDiff},
+			staticReport{done: "x"}, nil, nil,
+			"⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）"},
+		{"unverified, DNS back to automatic", configsvc.Result{Status: configsvc.StatusUnverified, AdapterName: "以太网", Diff: autoDiff},
+			staticReport{done: "已恢复自动获取 DNS"}, nil, nil,
+			"⚠ 已写入 [以太网]，未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）"},
+		{"timed out", configsvc.Result{Status: configsvc.StatusTimeout, AdapterName: "以太网", Seen: true, Found: true, LatestOK: true, Sampled: true, Samples: 1, Adapter: live, Late: true, Diff: diff, Elapsed: 2500 * time.Millisecond},
+			staticReport{done: "x", log: "x"}, nil, nil,
+			"✗ 已写入 [以太网]，验证超时：期限后返回的读取已符合目标（静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114）；未记录日志"},
 		{"canceled", configsvc.Result{Status: configsvc.StatusCanceled, AdapterName: "以太网"},
-			staticReport{done: "x", log: "x"}, nil, "已取消 [以太网] 的回读等待"},
-		{"unknown", configsvc.Result{Status: configsvc.StatusUnknown, AdapterName: "以太网", Seen: true, Found: false, LatestOK: true, Sampled: true},
-			staticReport{done: "x", log: "x"}, nil, "✗ 已写入 [以太网]，回读未知：网卡 [以太网] 不在最新列表中；未记录日志"},
+			staticReport{done: "x", log: "x"}, nil, nil, "已取消 [以太网] 的回读等待"},
+		{"unknown", configsvc.Result{Status: configsvc.StatusUnknown, AdapterName: "以太网", Seen: true, Found: false, LatestOK: true, Sampled: true, Samples: 1},
+			staticReport{done: "x", log: "x"}, nil, nil, "✗ 已写入 [以太网]，回读未知：网卡 [以太网] 不在最新列表中；未记录日志"},
 		{"partial", configsvc.Result{Status: configsvc.StatusPartial, AdapterName: "以太网", Found: true, Adapter: live,
-			Elapsed: 2500 * time.Millisecond,
-			Diff:    configsvc.Compare(target, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"}))},
-			staticReport{done: "x", log: "x"}, nil,
+			Elapsed: 2500 * time.Millisecond, Diff: partialDiff},
+			staticReport{done: "x", log: "x"}, nil, nil,
 			"⚠ 已写入 [以太网]，部分生效（3/4 项符合）：网关 目标 192.168.1.1，当前 192.168.1.254（等待 2.5 秒）；未记录日志"},
 		{"mismatch without a log entry", configsvc.Result{Status: configsvc.StatusMismatch, AdapterName: "以太网", Found: true, Adapter: live,
 			Elapsed: 200 * time.Millisecond,
 			Diff:    configsvc.Compare(configsvc.DNSTarget("以太网", []string{"223.5.5.5"}), staticEth(nil, nil, nil, []string{"114.114.114.114", "223.5.5.5"}))},
-			staticReport{done: "x"}, nil,
+			staticReport{done: "x"}, nil, nil,
 			"✗ 已写入 [以太网]，未生效（0/1 项符合）：DNS 目标 223.5.5.5，当前 114.114.114.114, 223.5.5.5（等待 0.2 秒）"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := staticStatusLine(tc.res, tc.rep, tc.log); got != tc.want {
+			if got := staticStatusLine(tc.res, tc.rep, tc.logErr, tc.countErr); got != tc.want {
 				t.Errorf("line = %q\nwant   %q", got, tc.want)
 			}
 		})
+	}
+	// Only the verified outcome counts as success; the marks follow.
+	for s, want := range map[configsvc.Status]bool{
+		configsvc.StatusVerified: true, configsvc.StatusPartialVerified: false, configsvc.StatusUnverified: false,
+		configsvc.StatusTimeout: false, configsvc.StatusPartial: false, configsvc.StatusMismatch: false,
+		configsvc.StatusUnknown: false, configsvc.StatusCanceled: false,
+	} {
+		if s.Success() != want {
+			t.Errorf("%v.Success() = %v, want %v", s, s.Success(), want)
+		}
 	}
 	// The DHCP lease path still hands the status to syncAdapterDHCP; the
 	// file name in the line is the one the app writes.

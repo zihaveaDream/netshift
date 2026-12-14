@@ -43,22 +43,22 @@ type Target struct {
 }
 
 // FullTarget is the read-back target of netcfg.Apply: the mode and, for a
-// static request, every address, gateway and DNS server. A DHCP request also
-// hands DNS back to DHCP, which the list cannot confirm, so it only compares
-// the mode and reports the DNS source as unverified.
+// static request, every address, gateway and DNS server. No DNS servers
+// means SetDNSCommands hands DNS back to DHCP (source=dhcp), for a DHCP
+// request as for a static one, and the list cannot confirm the source: the
+// mode and the addresses are compared, the DNS source is reported as
+// unverified.
 func FullTarget(r netcfg.Request) Target {
-	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode}
+	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode | ScopeDNS}
 	if r.DHCP {
-		// Commands hands DNS back to DHCP as well; the list cannot confirm
-		// the source, which Compare reports as unverified.
-		t.Scope |= ScopeDNS
 		t.DNSAuto = true
 		return t
 	}
-	t.Scope |= ScopeAddresses | ScopeGateways | ScopeDNS
+	t.Scope |= ScopeAddresses | ScopeGateways
 	t.IPv4, t.Masks = cleanAll(r.IPv4), cleanAll(r.Masks)
 	t.Gateways = append([]model.Gateway(nil), r.Gateways...)
 	t.DNS = cleanAll(r.DNS)
+	t.DNSAuto = len(t.DNS) == 0
 	return t
 }
 
@@ -82,9 +82,9 @@ func GatewayTarget(adapter string, gateways []model.Gateway) Target {
 	return Target{Adapter: adapter, Gateways: append([]model.Gateway(nil), gateways...), Scope: ScopeGateways}
 }
 
-// DNSTarget is the target of netcfg.ApplyDNS. No servers means automatic,
-// which the list cannot confirm: the comparison then has nothing to read
-// back, and says so.
+// DNSTarget is the target of netcfg.ApplyDNS. No servers means automatic
+// (SetDNSCommands falls back to source=dhcp), which the list cannot confirm:
+// the comparison then has nothing to read back, and says so.
 func DNSTarget(adapter string, servers []string) Target {
 	t := Target{Adapter: adapter, DNS: cleanAll(servers), Scope: ScopeDNS}
 	if len(t.DNS) == 0 {
@@ -129,7 +129,7 @@ const (
 	FieldAddress       Field = "地址"
 	FieldGateway       Field = "网关"
 	FieldGatewayMetric Field = "网关跃点数"
-	FielDDNSSource     Field = "DNS 来源"
+	FieldDNSSource     Field = "DNS 来源"
 	FieldDNS           Field = "DNS"
 )
 
@@ -223,6 +223,25 @@ func (d Diff) Unverified() []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// unverifiedDetail renders the same fields with why each cannot be read.
+func (d Diff) unverifiedDetail() string {
+	var parts []string
+	for _, it := range d.Items {
+		if it.State != StateUnknown {
+			continue
+		}
+		s := string(it.Field)
+		if it.Target != "" {
+			s += " " + it.Target
+		}
+		if it.Detail != "" {
+			s += "（" + it.Detail + "）"
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "、")
 }
 
 // differences renders the items that differ, for the status bar.
@@ -431,7 +450,7 @@ func Compare(target Target, live netcfg.Adapter) Diff {
 
 	if target.Scope&ScopeDNS != 0 {
 		if target.DNSAuto {
-			d.Items = append(d.Items, Item{Field: FielDDNSSource, Target: "自动获取", Actual: joinOr(live.DNS, "无"), State: StateUnknown,
+			d.Items = append(d.Items, Item{Field: FieldDNSSource, Target: "自动获取", Actual: joinOr(live.DNS, "无"), State: StateUnknown,
 				Detail: "网卡列表不提供 DNS 来源，无法确认已改为自动获取"})
 		} else {
 			want := make([]string, 0, len(target.DNS))
@@ -540,22 +559,37 @@ func firstMismatch(a, b []string) int {
 	return n + 1
 }
 
-// Status is the outcome of a read-back wait.
+// Status is the outcome of a read-back wait. Only StatusVerified is a
+// success: the UI counts it and logs it. Everything else is reported with
+// what the read-back did see.
 type Status int
 
 const (
-	StatusVerified Status = iota // a fresh sample matched every compared field
-	StatusPartial                // the wait ended with some compared fields matching and some not
-	StatusMismatch               // the wait ended with no compared field matching
-	StatusUnknown                // the wait ended without a fresh sample of the adapter
-	StatusCanceled               // the wait was canceled before any of the above
+	StatusVerified        Status = iota // 已验证：最新样本逐项符合，且没有要求验证却读不到的项
+	StatusPartialVerified               // 部分验证：能读到的项都符合，但有要求验证却读不到的项（DNS 来源、网关跃点数）
+	StatusUnverified                    // 未验证：没有任何能读到的项
+	StatusTimeout                       // 验证超时：期限之后读取才返回，样本符合但不算成功
+	StatusPartial                       // 部分生效：期限到了，能读到的项部分符合
+	StatusMismatch                      // 未生效：期限到了，能读到的项都不符合
+	StatusUnknown                       // 回读未知：没有最新样本
+	StatusCanceled                      // 已取消
 )
+
+// Success reports whether the outcome counts as applied: verified, and
+// nothing the write asked for is left unread.
+func (s Status) Success() bool { return s == StatusVerified }
 
 // String names the status the way the status bar shows it.
 func (s Status) String() string {
 	switch s {
 	case StatusVerified:
 		return "已验证"
+	case StatusPartialVerified:
+		return "部分验证"
+	case StatusUnverified:
+		return "未验证"
+	case StatusTimeout:
+		return "验证超时"
 	case StatusPartial:
 		return "部分生效"
 	case StatusMismatch:
@@ -579,6 +613,7 @@ type Result struct {
 	Found       bool             // the latest read succeeded and listed the adapter
 	LatestOK    bool             // the latest read succeeded
 	Sampled     bool             // at least one read succeeded
+	Late        bool             // the latest read came back after ctx ended: diagnosis, not a verdict
 	ReadErr     error            // the latest read's error
 	Samples     int
 	Failed      int // reads that failed
@@ -597,6 +632,8 @@ func (r Result) Summary() string {
 		return "已取消"
 	case StatusUnknown:
 		switch {
+		case r.Samples == 0:
+			return "回读未知：等待已结束，未读取网卡列表"
 		case !r.Sampled:
 			return "回读未知：读取网卡列表失败（" + errText(r.ReadErr) + "）"
 		case !r.LatestOK:
@@ -611,18 +648,34 @@ func (r Result) Summary() string {
 	var s string
 	switch r.Status {
 	case StatusVerified:
-		if m == 0 {
-			s = "没有可回读的字段"
+		s = "已验证：" + r.Diff.matched()
+	case StatusPartialVerified:
+		s = "部分验证：已确认 " + r.Diff.matched() + "；未验证：" + r.Diff.unverifiedDetail()
+	case StatusUnverified:
+		if u == 0 {
+			s = "未验证：没有可回读的字段"
 		} else {
-			s = "已验证：" + r.Diff.matched()
+			s = "未验证：" + r.Diff.unverifiedDetail()
+		}
+	case StatusTimeout:
+		switch {
+		case r.Samples == 0:
+			s = "验证超时：等待已结束，未读取网卡列表"
+		case r.Found && r.Diff.Compared() > 0:
+			s = "验证超时：期限后返回的读取已符合目标（" + r.Diff.matched() + "）"
+			if u > 0 {
+				s += "；未验证：" + r.Diff.unverifiedDetail()
+			}
+		default:
+			s = "验证超时：读取在等待结束后才返回，不作判定"
 		}
 	case StatusPartial:
 		s = fmt.Sprintf("部分生效（%d/%d 项符合）：%s", m, m+df, r.Diff.differences())
 	default:
 		s = fmt.Sprintf("未生效（0/%d 项符合）：%s", m+df, r.Diff.differences())
 	}
-	if u > 0 {
-		s += "；未验证：" + strings.Join(r.Diff.Unverified(), "、")
+	if r.Status == StatusVerified && u > 0 {
+		s += "；未验证：" + r.Diff.unverifiedDetail()
 	}
 	if r.Found && !r.Adapter.Up {
 		s += "；网卡未连接"
@@ -647,7 +700,12 @@ type Options struct {
 // Wait reads the adapter back until it matches target, ctx ends, or there is
 // nothing left to compare. The predicate only ever sees the adapter as the
 // latest read listed it (see netcfg.AwaitAdapterResult), so a failed read or
-// a list without the adapter never passes for success.
+// a list without the adapter never passes for success; a context that ends
+// before or during a read ends the wait without a verdict or a callback.
+// Only what the adapter list exposes is compared: a field the write asked
+// for that the list cannot show (the DNS source, a gateway metric) is kept
+// as an unverified item, which keeps the outcome short of success without
+// polling for something that will never come.
 func Wait(ctx context.Context, target Target, readback func() ([]netcfg.Adapter, error), opts Options) Result {
 	now := opts.Now
 	if now == nil {
@@ -656,7 +714,7 @@ func Wait(ctx context.Context, target Target, readback func() ([]netcfg.Adapter,
 	start := now()
 	if !target.comparable() {
 		// Nothing the list could tell: one sample is all there is to take.
-		return sampleOnce(target, readback, now().Sub(start))
+		return sampleOnce(ctx, target, readback, start, now)
 	}
 	aw := netcfg.AwaitAdapterResult(ctx, target.Adapter, opts.Interval, readback,
 		func(ad netcfg.Adapter) bool { return Compare(target, ad).AllMatch() },
@@ -672,6 +730,7 @@ func Wait(ctx context.Context, target Target, readback func() ([]netcfg.Adapter,
 		Found:       aw.Found,
 		LatestOK:    aw.LatestOK,
 		Sampled:     aw.Sampled,
+		Late:        aw.Late,
 		ReadErr:     aw.LastErr,
 		Samples:     aw.Samples,
 		Failed:      aw.Failed,
@@ -686,13 +745,19 @@ func Wait(ctx context.Context, target Target, readback func() ([]netcfg.Adapter,
 }
 
 // sampleOnce takes a single read for a target with nothing to compare: the
-// adapter is looked up for the refresh, and the outcome is Unknown without
-// it, Verified with it (nothing contradicts the target, and the Diff lists
-// what could not be checked).
-func sampleOnce(target Target, readback func() ([]netcfg.Adapter, error), elapsed time.Duration) Result {
-	res := Result{AdapterName: target.Adapter, Status: StatusUnknown, Samples: 1, Elapsed: elapsed}
+// adapter is looked up for the refresh, and the outcome is Unverified with
+// it (nothing was checked, and the Diff lists what could not be) or Unknown
+// without it. Elapsed covers the read itself.
+func sampleOnce(ctx context.Context, target Target, readback func() ([]netcfg.Adapter, error), start time.Time, now func() time.Time) Result {
+	res := Result{AdapterName: target.Adapter, Status: StatusUnknown}
+	if err := ctx.Err(); err != nil {
+		res.Status = statusOfCtx(err)
+		return res
+	}
 	list, err := readback()
+	res.Samples = 1
 	res.LatestOK, res.ReadErr, res.Sampled = err == nil, err, err == nil
+	res.Elapsed = now().Sub(start)
 	if err != nil {
 		return res
 	}
@@ -703,32 +768,56 @@ func sampleOnce(target Target, readback func() ([]netcfg.Adapter, error), elapse
 			break
 		}
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// The read outlived the wait: the sample stays for diagnosis only.
+		res.Late = true
+		res.Status = statusOfCtx(ctxErr)
+		if res.Found {
+			res.Diff = Compare(target, res.Adapter)
+		}
+		return res
+	}
 	if res.Found {
-		res.Status = StatusVerified
+		res.Status = StatusUnverified
 		res.Diff = Compare(target, res.Adapter)
 	}
 	return res
 }
 
+func statusOfCtx(err error) Status {
+	if err == context.DeadlineExceeded {
+		return StatusTimeout
+	}
+	return StatusCanceled
+}
+
 // statusOf turns how the wait ended and what the latest sample says into
-// one Status.
+// one Status. Only a wait that met its predicate on a fresh, in-time sample
+// with nothing left unverified is Verified; a sample that matched but came
+// after the deadline is a timeout, not a success.
 func statusOf(aw netcfg.AwaitResult, diff Diff) Status {
-	switch aw.Status {
-	case netcfg.AwaitMet:
-		return StatusVerified
-	case netcfg.AwaitCanceled:
+	if aw.Status == netcfg.AwaitCanceled {
 		return StatusCanceled
 	}
 	if !aw.Found {
 		// No fresh sample of the adapter: an older one is a picture, not a verdict.
 		return StatusUnknown
 	}
-	m, df, _, _ := diff.counts()
+	m, df, u, _ := diff.counts()
+	if df == 0 && m == 0 {
+		return StatusUnverified
+	}
+	if aw.Late {
+		// Matched, but only after the context ended: not a verdict.
+		return StatusTimeout
+	}
 	switch {
 	case df > 0 && m > 0:
 		return StatusPartial
 	case df > 0:
 		return StatusMismatch
+	case u > 0:
+		return StatusPartialVerified
 	default:
 		return StatusVerified
 	}
