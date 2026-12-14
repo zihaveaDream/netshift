@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"sync/atomic"
 
 	"netshift/internal/locale"
@@ -70,12 +69,6 @@ func (a *App) localeEnsureLoaded() {
 	a.Locale.Loaded = true
 	setUILanguage(applied)
 	a.applyLocaleWindowTitles()
-}
-
-// localeCurrent returns the applied language code, loading it if needed.
-func (a *App) localeCurrent() string {
-	a.localeEnsureLoaded()
-	return a.Locale.Applied
 }
 
 // localeSwitch persists and applies an interface language. The save goes
@@ -178,21 +171,4 @@ func (a *App) applyLocaleTray() {
 		a.tray.SetToolTip(a.trayTooltip())
 	}
 	a.RefreshTrayMenu()
-}
-
-// localeErrorText is the message shown under the language entry, including a
-// settings load error from an earlier read.
-func (a *App) localeErrorText() string {
-	if a.Locale.Err != "" {
-		return a.Locale.Err
-	}
-	if a.Overview.SettingsErr != "" {
-		return a.Overview.SettingsErr
-	}
-	return ""
-}
-
-// localeDebugState is used by tests to describe the active language.
-func (a *App) localeDebugState() string {
-	return fmt.Sprintf("applied=%s draft=%s ui=%s", a.Locale.Applied, a.Locale.Draft, currentUILanguage())
 }
