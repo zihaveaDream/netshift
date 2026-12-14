@@ -200,6 +200,8 @@ func TestIntegrationFinishSnapshotRecordsRealVerdicts(t *testing.T) {
 	after.GatewayMetrics = map[string]int{"192.0.2.1": 30}
 	foreign := after
 	foreign.GUID = "OTHER-GUID"
+	missingGUID := after
+	missingGUID.GUID = ""
 	cases := []struct {
 		name       string
 		out        configsvc.Outcome
@@ -209,6 +211,9 @@ func TestIntegrationFinishSnapshotRecordsRealVerdicts(t *testing.T) {
 		{"verified", configsvc.Outcome{Written: true, Changed: true,
 			Result: configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Found: true, Adapter: after, Samples: 1}},
 			"已验证", true},
+		{"verified late", configsvc.Outcome{Written: true, Changed: true,
+			Result: configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Found: true, Adapter: after, Late: true, Samples: 1}},
+			"未验证：回读样本迟到，不可作为完成依据", false},
 		{"partial verified", configsvc.Outcome{Written: true, Changed: true,
 			Result: configsvc.Result{Status: configsvc.StatusPartialVerified, AdapterName: "以太网", Found: true, Adapter: after, Samples: 1}},
 			"部分验证", true},
@@ -217,15 +222,18 @@ func TestIntegrationFinishSnapshotRecordsRealVerdicts(t *testing.T) {
 			"部分生效", true},
 		{"timeout", configsvc.Outcome{Written: true, Changed: true,
 			Result: configsvc.Result{Status: configsvc.StatusTimeout, AdapterName: "以太网", Found: true, Adapter: after, Late: true, Samples: 2}},
-			"验证超时", true},
+			"验证超时", false},
 		{"cancel", configsvc.Outcome{Written: true, Changed: true,
 			Result: configsvc.Result{Status: configsvc.StatusCanceled, AdapterName: "以太网", Found: true, Adapter: after, Samples: 1}},
-			"已取消", true},
+			"已取消", false},
 		{"write failure", configsvc.Outcome{Written: true, Changed: false, Err: errors.New("拒绝访问")},
 			"失败：拒绝访问", false},
 		{"foreign readback", configsvc.Outcome{Written: true, Changed: true,
 			Result: configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Found: true, Adapter: foreign, Samples: 1}},
-			"已验证", false},
+			"未验证：回读网卡身份不符（GUID 不同）", false},
+		{"missing guid readback", configsvc.Outcome{Written: true, Changed: true,
+			Result: configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Found: true, Adapter: missingGUID, Samples: 1}},
+			"未验证：回读网卡身份无法确认（缺少 GUID）", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,7 +346,8 @@ func TestIntegrationApplyRecordDrivesTemporaryCountdown(t *testing.T) {
 	app.Snap.now = func() time.Time { return now }
 	before := integrationAdapter("192.0.2.7")
 	after := integrationAdapter("192.0.2.10")
-	before.GatewayMetrics, after.GatewayMetrics = nil, nil
+	before.GatewayMetrics = map[string]int{"192.0.2.1": 0}
+	after.GatewayMetrics = map[string]int{"192.0.2.1": 0}
 	useAdapters(app, []netcfg.Adapter{before})
 	prof := integrationProfile()
 	app.profiles = []model.Profile{prof}

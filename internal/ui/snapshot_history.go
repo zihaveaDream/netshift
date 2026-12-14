@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -542,8 +543,13 @@ func (a *App) FinishSnapshot(id string, after netcfg.Adapter, result string) err
 	if !ok {
 		return fmt.Errorf("快照编号无效：%s", id)
 	}
-	if after.Name != "" && strings.TrimSpace(after.GUID) != "" && store.SnapshotKey(after.GUID) != key {
-		return fmt.Errorf("回读来自网卡 %s（%s），不是快照 %s 的网卡，历史未改动", after.Name, after.GUID, id)
+	if after.Name != "" {
+		if strings.TrimSpace(after.GUID) == "" {
+			return fmt.Errorf("回读来自网卡 %s（缺少 GUID），无法确认是快照 %s 的网卡，历史未改动", after.Name, id)
+		}
+		if store.SnapshotKey(after.GUID) != key {
+			return fmt.Errorf("回读来自网卡 %s（%s），不是快照 %s 的网卡，历史未改动", after.Name, after.GUID, id)
+		}
 	}
 	return a.transact(key, func(h *model.AdapterHistory) error {
 		rec, i := h.Find(id)
@@ -1008,8 +1014,10 @@ func (a *App) restoreRecord(rec *model.Snapshot, live netcfg.Adapter, source str
 	}
 	a.Snap.ConfirmID = ""
 	a.Snap.ConfirmWhy = nil
+	a.freezeRestorePlan(&plan)
 	a.executeRestorePlan(plan, source, func(outcome restoreOutcome) {
-		a.completeRestore(plan, source, outcome)
+		outcome.historyErr = a.completeRestore(plan, source, outcome)
+		a.showRestoreOutcome(plan, source, outcome)
 	})
 }
 
@@ -1028,12 +1036,17 @@ type restoreStep struct {
 type restorePlan struct {
 	rec      *model.Snapshot
 	live     netcfg.Adapter
+	identity configsvc.Identity // frozen at restore start: GUID, index and name
 	steps    []restoreStep
 	scope    model.Scope
 	target   configsvc.Target // the list's read-back over every list-verifiable step
 	will     []configsvc.Item
 	external []configsvc.Item
 	summary  string
+	// UI values frozen on the UI thread before the restore runs, so the
+	// worker never reads mutable form/preset fields.
+	site     string
+	computer string
 }
 
 // planRestore builds the restore of rec onto live: only the fields the
@@ -1051,7 +1064,7 @@ func planRestore(rec *model.Snapshot, live netcfg.Adapter) (restorePlan, error) 
 	}
 	before := rec.Before
 	adapter := live.Name
-	p := restorePlan{rec: rec, live: live, scope: scope, summary: before.Summary()}
+	p := restorePlan{rec: rec, live: live, identity: configsvc.IdentityOf(live), scope: scope, summary: before.Summary()}
 	if scope&model.ScopeMetric != 0 {
 		m := before.MetricSetting()
 		p.steps = append(p.steps, restoreStep{name: "跃点", req: netcfg.Request{Adapter: adapter, AddressMode: model.ModeKeep, DNSMode: model.ModeKeep, InterfaceMetric: m}, metric: &m})
@@ -1069,10 +1082,10 @@ func planRestore(rec *model.Snapshot, live netcfg.Adapter) (restorePlan, error) 
 			t.Scope |= configsvc.ScopeGateways
 			t.Gateways = req.Gateways
 		}
-		t.DNS, t.DNSAuto = req.DNS, req.DNSMode == model.ModeAuto
 		name := "地址"
 		if req.DNSMode != model.ModeKeep {
 			t.Scope |= configsvc.ScopeDNS
+			t.DNS, t.DNSAuto, t.DNSMode = req.DNS, req.DNSMode == model.ModeAuto, targetMode(req.DNSMode)
 			name = "地址与 DNS"
 		}
 		p.steps = append(p.steps, restoreStep{name: name, req: req, target: t})
@@ -1088,7 +1101,7 @@ func planRestore(rec *model.Snapshot, live netcfg.Adapter) (restorePlan, error) 
 			req.DNS = append([]string(nil), before.DNS...)
 		}
 		p.steps = append(p.steps, restoreStep{name: "DNS", req: req,
-			target: configsvc.Target{Adapter: adapter, DNS: req.DNS, DNSAuto: mode == model.ModeAuto, Scope: configsvc.ScopeDNS}})
+			target: configsvc.Target{Adapter: adapter, DNS: req.DNS, DNSAuto: mode == model.ModeAuto, DNSMode: targetMode(mode), Scope: configsvc.ScopeDNS}})
 	}
 	p.target = configsvc.Target{Adapter: adapter}
 	for _, step := range p.steps {
@@ -1101,7 +1114,7 @@ func planRestore(rec *model.Snapshot, live netcfg.Adapter) (restorePlan, error) 
 			p.target.Gateways = t.Gateways
 		}
 		if t.Scope&configsvc.ScopeDNS != 0 {
-			p.target.DNS, p.target.DNSAuto = t.DNS, t.DNSAuto
+			p.target.DNS, p.target.DNSAuto, p.target.DNSMode = t.DNS, t.DNSAuto, t.DNSMode
 		}
 	}
 	if p.target.Scope&configsvc.ScopeMode != 0 {
@@ -1141,8 +1154,23 @@ type restoreOutcome struct {
 	failed     string
 	err        error
 	unverified []string
+	mismatch   []string
 	result     *configsvc.Result
 	historyErr error
+}
+
+type verifyOutcome int
+
+const (
+	verifyMatched verifyOutcome = iota
+	verifyUnknown
+	verifyMismatch
+)
+
+type restoreWait struct {
+	staticWait
+	identityOK  bool
+	identityErr string
 }
 
 // executeRestorePlan is the one place a restore writes: the plan's steps
@@ -1150,7 +1178,16 @@ type restoreOutcome struct {
 // It runs under the app's busy count and the status line. The follow-up of
 // a DHCP lease after an automatic address is the plan's own hook, for the
 // unified pipeline to replace.
+func (a *App) freezeRestorePlan(plan *restorePlan) {
+	plan.site = a.profileLocation()
+	plan.computer = a.Form.Computer
+	if strings.TrimSpace(plan.identity.GUID) == "" {
+		plan.identity = configsvc.IdentityOf(plan.live)
+	}
+}
+
 func (a *App) executeRestorePlan(plan restorePlan, source string, done func(restoreOutcome)) bool {
+	a.freezeRestorePlan(&plan)
 	flightKey := plan.rec.ID
 	if flightKey == "" {
 		flightKey = plan.rec.Adapter.Name
@@ -1195,11 +1232,10 @@ func (a *App) executeRestorePlan(plan restorePlan, source string, done func(rest
 		label = fmt.Sprintf("正在回退 [%s] 至 %s…", adapterName, plan.summary)
 	}
 	a.async(label, func() (string, error) {
-		outcome := a.runRestoreSteps(plan)
+		outcome := a.runRestoreSteps(task.Context(), plan)
 		a.Snap.mu.Lock()
 		delete(a.Snap.restoring, flightKey)
 		a.Snap.mu.Unlock()
-		msg, err := a.restoreStatus(plan, source, outcome)
 		var released atomic.Bool
 		release := func() bool { return released.CompareAndSwap(false, true) }
 		finish := func() {
@@ -1226,7 +1262,7 @@ func (a *App) executeRestorePlan(plan restorePlan, source string, done func(rest
 			}
 			drop()
 		}()
-		return msg, err
+		return "", nil
 	})
 	return true
 }
@@ -1242,15 +1278,26 @@ func (a *App) onUIThread(fn func()) {
 }
 
 // runRestoreSteps writes the plan's steps in order and reads the result
-// back: the first write that fails stops the run; the list verifies every
-// step it can in one read-back, the metric through the executor's read.
-func (a *App) runRestoreSteps(plan restorePlan) restoreOutcome {
+// back: every write is guarded by the task context and the closed state,
+// the list and the extra readings are verified against the frozen identity,
+// and any mismatch, unknown reading or partial verification keeps the plan.
+func (a *App) runRestoreSteps(ctx context.Context, plan restorePlan) restoreOutcome {
 	a.Snap.mu.Lock()
 	exec := a.Snap.exec
 	a.Snap.mu.Unlock()
 	var out restoreOutcome
-	verified := true
+	stop := func(verdict string) restoreOutcome {
+		out.verified = false
+		out.verdict = verdict
+		return out
+	}
 	for i := range plan.steps {
+		if err := ctx.Err(); err != nil {
+			return stop("已取消")
+		}
+		if a.isClosed() {
+			return stop("程序已关闭，恢复未完成")
+		}
 		step := &plan.steps[i]
 		var err error
 		switch {
@@ -1273,81 +1320,345 @@ func (a *App) runRestoreSteps(plan restorePlan) restoreOutcome {
 			return out
 		}
 	}
-	if plan.target.Scope != 0 {
-		w := a.waitSnapshot(plan.target)
-		out.result = &w.Result
-		if w.Result.Found {
-			st := stateOf(w.Result.Adapter)
+	if err := ctx.Err(); err != nil {
+		return stop("已取消")
+	}
+	if a.isClosed() {
+		return stop("程序已关闭，恢复未完成")
+	}
+	var (
+		final      netcfg.Adapter
+		finalOK    bool
+		mismatches []string
+		unknowns   []string
+	)
+	needReadback := plan.target.Scope != 0 || plan.scope&model.ScopeMetric != 0
+	if needReadback {
+		w := a.waitSnapshot(plan, ctx)
+		if err := ctx.Err(); err != nil {
+			return stop("已取消")
+		}
+		if a.isClosed() {
+			return stop("程序已关闭，恢复未完成")
+		}
+		if plan.target.Scope != 0 {
+			out.result = &w.Result
+		}
+		if w.identityErr != "" {
+			out.verified = false
+			out.verdict = "身份失配"
+			out.err = fmt.Errorf("回读网卡身份失配或 GUID 丢失（%s），未采用该样本", w.identityErr)
+			return out
+		}
+		if w.Result.Status == configsvc.StatusCanceled {
+			return stop("已取消")
+		}
+		if w.Result.Late || w.Result.Status == configsvc.StatusTimeout {
+			out.verified = false
+			out.verdict = "验证超时"
+			return out
+		}
+		if w.Result.Found && w.identityOK {
+			final = w.Result.Adapter
+			finalOK = true
+			st := stateOf(final)
 			out.after = &st
 		}
-		switch w.Result.Status {
-		case configsvc.StatusVerified:
-		case configsvc.StatusPartialVerified:
-			out.unverified = append(out.unverified, w.Result.Unverified()...)
-		default:
-			verified = false
-			out.verdict = w.Result.Summary()
+		if plan.target.Scope != 0 {
+			if !finalOK {
+				out.verified = false
+				if w.Result.AdapterName != "" {
+					out.verdict = w.Result.Summary()
+				} else {
+					out.verdict = "回读未知"
+				}
+				return out
+			}
+			for _, it := range w.Result.Diff.Items {
+				if it.Field == configsvc.FieldDNSSource || it.Field == configsvc.FieldGatewayMetric {
+					continue
+				}
+				switch it.State {
+				case configsvc.StateDiffer:
+					mismatches = append(mismatches, restoreDiffNote(it))
+				case configsvc.StateUnknown:
+					unknowns = append(unknowns, restoreDiffNote(it))
+				}
+			}
+		} else if !finalOK {
+			return stop("回读未知：未取得可确认身份的网卡样本")
 		}
-	}
-	for i := range plan.steps {
-		if step := &plan.steps[i]; step.metric != nil {
-			if note := a.verifyMetric(plan.live, *step.metric, exec); note != "" {
-				out.unverified = append(out.unverified, note)
+		if plan.target.Scope&configsvc.ScopeDNS != 0 && plan.target.DNSMode != configsvc.ModeKeep {
+			switch state, note := verifyDNSReading(modelModeOf(plan.target.DNSMode), final, exec); state {
+			case verifyMismatch:
+				mismatches = append(mismatches, note)
+			case verifyUnknown:
+				unknowns = append(unknowns, note)
+			}
+		}
+		if plan.scope&model.ScopeGateways != 0 {
+			for _, g := range plan.target.Gateways {
+				addr := strings.TrimSpace(g.Addr)
+				if addr == "" {
+					continue
+				}
+				metric, known := final.GatewayMetrics[addr]
+				if !known {
+					unknowns = append(unknowns, fmt.Sprintf("网关跃点 %s：未读取，未验证", addr))
+					continue
+				}
+				if metric != g.Metric {
+					mismatches = append(mismatches, fmt.Sprintf("网关跃点 %s：目标 %d，当前 %d", addr, g.Metric, metric))
+				}
 			}
 		}
 	}
-	out.verified = verified
-	if verified {
-		out.verdict = "已验证"
-		if len(out.unverified) > 0 {
-			out.verdict = "部分验证"
+	if plan.scope&model.ScopeMetric != 0 {
+		want := plan.rec.Before.MetricSetting()
+		for i := range plan.steps {
+			if step := &plan.steps[i]; step.metric != nil {
+				want = *step.metric
+				break
+			}
 		}
+		if !finalOK {
+			return stop("回读未知：未取得可确认身份的网卡样本")
+		}
+		switch state, note := verifyMetricReading(want, final, plan.live, exec); state {
+		case verifyMismatch:
+			mismatches = append(mismatches, note)
+		case verifyUnknown:
+			unknowns = append(unknowns, note)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return stop("已取消")
+	}
+	if a.isClosed() {
+		return stop("程序已关闭，恢复未完成")
+	}
+	out.unverified = append(out.unverified, unknowns...)
+	out.mismatch = append(out.mismatch, mismatches...)
+	if len(mismatches) > 0 {
+		out.verified = false
+		out.verdict = "明确不符：" + strings.Join(mismatches, "；")
+		return out
+	}
+	if len(unknowns) > 0 {
+		out.verified = false
+		out.verdict = "部分验证"
+		return out
+	}
+	out.verified = true
+	out.verdict = "已验证"
+	if out.result != nil {
+		out.result.Status = configsvc.StatusVerified
 	}
 	return out
 }
 
-// verifyMetric reads the metric back when the executor can, and reports
-// what differs or could not be read; "" is a match.
+// verifyMetric keeps the old single-result helper shape; the restore path
+// uses verifyMetricReading so it can tell a mismatch from an unreadable value.
 func (a *App) verifyMetric(live netcfg.Adapter, want model.MetricSetting, exec restoreExecutor) string {
-	if exec.readMetric == nil {
-		return "跃点：没有读取途径，未验证"
+	state, note := verifyMetricReading(want, live, live, exec)
+	if state == verifyMatched {
+		return ""
 	}
-	got := exec.readMetric(live.Index)
+	return note
+}
+
+// verifyMetricReading prefers the adapter's own reading and falls back to
+// the injected reader, distinguishing an exact match from unknown and a
+// clear mismatch.
+func verifyMetricReading(want model.MetricSetting, final, live netcfg.Adapter, exec restoreExecutor) (verifyOutcome, string) {
+	got := final.InterfaceMetric
+	if !got.Read && exec.readMetric != nil {
+		idx := final.Index
+		if idx == 0 {
+			idx = live.Index
+		}
+		got = exec.readMetric(idx)
+	}
 	if !got.Read {
-		return "跃点：读取失败，未验证"
+		return verifyUnknown, "跃点：未读取，未验证"
 	}
 	switch want.Mode {
 	case model.ModeAuto:
 		if got.Automatic == netcfg.Yes {
-			return ""
+			return verifyMatched, ""
 		}
-		return fmt.Sprintf("跃点：目标自动，当前 %s", got.String())
+		if got.Automatic == netcfg.No {
+			return verifyMismatch, fmt.Sprintf("跃点：目标自动，当前 %s", got.String())
+		}
+		return verifyUnknown, fmt.Sprintf("跃点：模式未知（当前 %s），未验证", got.String())
 	case model.ModeManual:
 		if got.Automatic == netcfg.No && got.Value == want.Value {
-			return ""
+			return verifyMatched, ""
 		}
-		return fmt.Sprintf("跃点：目标 %d，当前 %s", want.Value, got.String())
+		if got.Automatic == netcfg.Yes || got.Automatic == netcfg.No {
+			return verifyMismatch, fmt.Sprintf("跃点：目标 %d（手动），当前 %s", want.Value, got.String())
+		}
+		return verifyUnknown, fmt.Sprintf("跃点：模式未知（当前 %s），目标 %d 未验证", got.String(), want.Value)
 	}
-	return ""
+	return verifyMatched, ""
 }
 
-// waitSnapshot reads the adapter back until it matches target, the way
-// waitAdapterStatic does, through the executor's read-back.
-func (a *App) waitSnapshot(target configsvc.Target) staticWait {
-	ctx, cancel, gen := a.startAdapterSync(staticPollLimit)
+func verifyDNSReading(want model.Mode, final netcfg.Adapter, exec restoreExecutor) (verifyOutcome, string) {
+	var got model.Mode
+	known := final.DNSMode.Known()
+	if known {
+		got = final.DNSMode.Mode
+	} else if exec.readDNS != nil && final.Name != "" {
+		if cfg := exec.readDNS(final.Name); cfg.Known() {
+			got, known = cfg.Mode, true
+		}
+	}
+	if !known {
+		return verifyUnknown, "DNS 来源：未读取，未验证"
+	}
+	if got == want {
+		return verifyMatched, ""
+	}
+	return verifyMismatch, fmt.Sprintf("DNS 来源：目标%s，当前%s", modeText(want), modeText(got))
+}
+
+func targetMode(m model.Mode) configsvc.Mode {
+	switch m {
+	case model.ModeAuto:
+		return configsvc.ModeAuto
+	case model.ModeManual:
+		return configsvc.ModeManual
+	default:
+		return configsvc.ModeKeep
+	}
+}
+
+func modelModeOf(m configsvc.Mode) model.Mode {
+	switch m {
+	case configsvc.ModeAuto:
+		return model.ModeAuto
+	case configsvc.ModeManual:
+		return model.ModeManual
+	default:
+		return model.ModeKeep
+	}
+}
+
+func modeText(m model.Mode) string {
+	switch m {
+	case model.ModeAuto:
+		return "自动获取"
+	case model.ModeManual:
+		return "手动"
+	default:
+		return "保持"
+	}
+}
+
+func restoreDiffNote(it configsvc.Item) string {
+	s := string(it.Field)
+	switch {
+	case it.Target != "" && it.Actual != "":
+		s += fmt.Sprintf("：目标 %s，当前 %s", it.Target, it.Actual)
+	case it.Target != "":
+		s += "：目标 " + it.Target
+	case it.Actual != "":
+		s += "：" + it.Actual
+	}
+	if it.Detail != "" {
+		s += "（" + it.Detail + "）"
+	}
+	return s
+}
+
+// waitSnapshot reads the adapter back until it matches target, checking
+// every sample against the restore's frozen identity and never handing a
+// replacement or GUID-less adapter to verification or the UI refresh.
+func (a *App) waitSnapshot(plan restorePlan, parent context.Context) restoreWait {
+	ctx, cancel, gen := a.armSync(parent, staticPollLimit)
 	defer cancel()
 	a.Snap.mu.Lock()
 	read := a.Snap.exec.readback
 	a.Snap.mu.Unlock()
-	res := configsvc.Wait(ctx, target, read, configsvc.Options{
+	identity := plan.identity
+	identityOK := false
+	identityErr := ""
+	wrapped := func() ([]netcfg.Adapter, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if a.isClosed() {
+			return nil, errors.New("程序已关闭")
+		}
+		if read == nil {
+			return nil, errors.New("没有网卡列表的读取途径")
+		}
+		list, err := read()
+		if err != nil {
+			identityOK = false
+			identityErr = ""
+			return nil, err
+		}
+		matched := -1
+		reason := ""
+		for i, ad := range list {
+			ok, why := identityMatchesFrozen(identity, ad)
+			if ok {
+				matched = i
+				break
+			}
+			if reason == "" && (ad.Name == identity.Name || (identity.GUID != "" && strings.EqualFold(strings.TrimSpace(ad.GUID), strings.TrimSpace(identity.GUID)))) {
+				reason = why
+			}
+		}
+		if matched < 0 {
+			identityOK = false
+			identityErr = reason
+			return nil, nil
+		}
+		identityOK = true
+		identityErr = ""
+		out := make([]netcfg.Adapter, 0, len(list))
+		for i, ad := range list {
+			if i != matched && ad.Name == identity.Name {
+				continue
+			}
+			out = append(out, ad)
+		}
+		return out, nil
+	}
+	res := configsvc.Wait(ctx, plan.target, wrapped, configsvc.Options{
 		Interval: staticPollEvery,
-		OnUpdate: func(list []netcfg.Adapter) { a.postAdapterRefreshIf(gen, list, true) },
+		OnUpdate: func(list []netcfg.Adapter) {
+			if identityOK && ctx.Err() == nil && !a.isClosed() {
+				a.postAdapterRefreshIf(gen, list, true)
+			}
+		},
 	})
-	if res.Showable() {
+	if res.Showable() && identityOK && !res.Late && res.Status != configsvc.StatusCanceled && ctx.Err() == nil && !a.isClosed() {
 		a.postAdapterRefreshIf(gen, res.List, true)
 	}
 	res.Superseded = !a.syncValid(gen)
-	return staticWait{Result: res, gen: gen}
+	return restoreWait{staticWait: staticWait{Result: res, gen: gen}, identityOK: identityOK, identityErr: identityErr}
+}
+
+func identityMatchesFrozen(id configsvc.Identity, ad netcfg.Adapter) (bool, string) {
+	if strings.TrimSpace(id.GUID) == "" {
+		return false, "恢复身份缺少 GUID"
+	}
+	if strings.TrimSpace(ad.GUID) == "" {
+		return false, "GUID 丢失"
+	}
+	if !strings.EqualFold(strings.TrimSpace(ad.GUID), strings.TrimSpace(id.GUID)) {
+		return false, "GUID 不同"
+	}
+	if id.Name != "" && ad.Name != id.Name {
+		return false, "连接名称不同"
+	}
+	if ad.Index != id.IfIndex {
+		return false, fmt.Sprintf("接口索引不同（%d → %d）", id.IfIndex, ad.Index)
+	}
+	return true, ""
 }
 
 // logEntry is the network_config.log entry of a verified restore.
@@ -1365,21 +1676,35 @@ func (p restorePlan) logEntry(now time.Time, site, computer string) string {
 func (a *App) restoreStatus(plan restorePlan, source string, out restoreOutcome) (string, error) {
 	adapterName := plan.live.Name
 	if !out.verified {
-		if out.err != nil {
-			return "", fmt.Errorf("恢复 [%s] 的%s失败，待恢复记录已保留，可在「配置历史」中重试：%w", adapterName, out.failed, out.err)
+		detail := out.verdict
+		if detail == "" {
+			detail = "未验证"
 		}
-		return fmt.Sprintf("⚠ 恢复 [%s] 至 %s 未通过回读（%s），待恢复记录已保留，可在「配置历史」中重试", adapterName, plan.summary, out.verdict), nil
+		if len(out.unverified) > 0 {
+			detail += "；未验证：" + strings.Join(out.unverified, "、")
+		}
+		if out.err != nil {
+			if out.failed != "" {
+				return "", fmt.Errorf("恢复 [%s] 的%s失败（%s），待恢复记录已保留，可在「配置历史」中重试：%w", adapterName, out.failed, detail, out.err)
+			}
+			return "", fmt.Errorf("恢复 [%s] 失败（%s），待恢复记录已保留，可在「配置历史」中重试：%w", adapterName, detail, out.err)
+		}
+		line := fmt.Sprintf("⚠ 恢复 [%s] 至 %s 未通过回读（%s），待恢复记录已保留，可在「配置历史」中重试", adapterName, plan.summary, detail)
+		if out.historyErr != nil {
+			line += "；配置历史保存失败：" + out.historyErr.Error()
+		}
+		return line, nil
 	}
 	done := fmt.Sprintf("已恢复 [%s] 至 %s", adapterName, plan.summary)
 	if source == snapshotSourceRollback {
 		done = fmt.Sprintf("已回退 [%s] 至 %s", adapterName, plan.summary)
 	}
-	var logErr error
-	report := applyReport{done: done}
-	if out.result != nil && out.result.Status.Success() {
-		report.log = plan.logEntry(time.Now(), a.profileLocation(), a.Form.Computer)
-		logErr = a.store.AppendLog(report.log)
+	if out.historyErr != nil {
+		return fmt.Sprintf("⚠ 恢复 [%s] 至 %s 已验证，但配置历史保存失败：%v，待恢复记录已保留", adapterName, plan.summary, out.historyErr), nil
 	}
+	report := applyReport{done: done}
+	report.log = plan.logEntry(time.Now(), plan.site, plan.computer)
+	logErr := a.store.AppendLog(report.log)
 	var line string
 	if out.result != nil {
 		line = staticStatusLine(*out.result, report, logErr, nil)
@@ -1387,26 +1712,40 @@ func (a *App) restoreStatus(plan restorePlan, source string, out restoreOutcome)
 		line = "✓ " + done + "，" + out.verdict
 		if logErr != nil {
 			line += "；" + store.LogFile + " 写入失败：" + logErr.Error()
-		}
-	}
-	for _, u := range out.unverified {
-		if !strings.Contains(line, u) {
-			line += "；未验证：" + u
+		} else {
+			line += "；" + store.LogFile + " 已记录"
 		}
 	}
 	return strings.TrimPrefix(line, "✓ "), nil
 }
 
-// completeRestore records the restore as a change of its own and settles
-// the record's plan: a verified restore clears it; a failed, cancelled or
-// unverified one keeps it, held with the reason for the user to retry. A
-// failure to persist goes into the outcome, so the status names it.
-func (a *App) completeRestore(plan restorePlan, source string, out restoreOutcome) {
-	out.historyErr = a.recordRestoreOutcome(plan, source, out)
-	a.releaseSnapshotTimer()
-	if out.historyErr != nil && out.verified {
-		a.setStatus(a.statusText() + "；配置历史保存失败：" + out.historyErr.Error())
+// showRestoreOutcome puts a restore's final status on the UI thread, never
+// prefixing a bare success over a pause, mismatch or history failure.
+func (a *App) showRestoreOutcome(plan restorePlan, source string, out restoreOutcome) {
+	msg, err := a.restoreStatus(plan, source, out)
+	if err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
 	}
+	if msg == "" {
+		return
+	}
+	if strings.HasPrefix(msg, "✓") || strings.HasPrefix(msg, "⚠") || strings.HasPrefix(msg, "✗") {
+		a.setStatus(msg)
+		return
+	}
+	a.setStatus("✓ " + msg)
+}
+
+// completeRestore records the restore as a change of its own and settles
+// the record's plan: a verified restore clears it; a failed, cancelled,
+// mismatched or unverified one keeps it, held with the reason for the user
+// to retry. The persistence error is returned so exitStep and the status
+// line can pause on it instead of showing a success.
+func (a *App) completeRestore(plan restorePlan, source string, out restoreOutcome) error {
+	err := a.recordRestoreOutcome(plan, source, out)
+	a.releaseSnapshotTimer()
+	return err
 }
 
 // recordRestoreOutcome is completeRestore's transaction.
@@ -1414,7 +1753,7 @@ func (a *App) recordRestoreOutcome(plan restorePlan, source string, out restoreO
 	live := plan.live
 	now := a.clock()
 	rec := &model.Snapshot{ID: model.NewSnapshotID(identityOf(live), now), Adapter: identityOf(live), At: now, Scope: plan.scope,
-		Source: source, Location: a.profileLocation(), Before: stateOf(live), After: out.after, DoneAt: now}
+		Source: source, Location: plan.site, Before: stateOf(live), After: out.after, DoneAt: now}
 	rec.Result = out.verdict
 	if out.err != nil {
 		rec.Result = "失败：" + out.err.Error()
@@ -1441,6 +1780,8 @@ func (a *App) recordRestoreOutcome(plan restorePlan, source string, out restoreO
 				reason := "回读" + out.verdict
 				if out.err != nil {
 					reason = "恢复失败：" + out.err.Error()
+				} else if len(out.unverified) > 0 {
+					reason += "（未验证：" + strings.Join(out.unverified, "、") + "）"
 				}
 				orig.Restore.Held = reason
 				orig.Restore.Confirm = nil
@@ -1590,15 +1931,19 @@ func (a *App) exitStep() {
 		a.exitDone(fmt.Sprintf("[%s] 在变更之后被外部修改（%s），需先在「配置历史」中逐项确认", rec.Adapter.Name, strings.Join(fieldNames(plan.external), "、")))
 		return
 	}
+	a.freezeRestorePlan(&plan)
 	if !a.executeRestorePlan(plan, snapshotSourceExit, func(out restoreOutcome) {
-		a.completeRestore(plan, snapshotSourceExit, out)
-		if !out.verified || out.historyErr != nil {
+		historyErr := a.completeRestore(plan, snapshotSourceExit, out)
+		if !out.verified || historyErr != nil {
 			reason := out.verdict
 			if out.err != nil {
 				reason = out.err.Error()
 			}
-			if out.historyErr != nil {
-				reason += "；配置历史保存失败：" + out.historyErr.Error()
+			if len(out.unverified) > 0 {
+				reason += "（未验证：" + strings.Join(out.unverified, "、") + "）"
+			}
+			if historyErr != nil {
+				reason += "；配置历史保存失败：" + historyErr.Error()
 			}
 			a.Snap.exitQueue = nil
 			a.exitDone(fmt.Sprintf("[%s] 的临时配置未成功恢复（%s），其余 %d 项未处理，请逐项确认后重试", rec.Adapter.Name, reason, len(a.PendingRestores())-1))

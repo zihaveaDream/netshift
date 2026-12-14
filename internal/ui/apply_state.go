@@ -491,29 +491,74 @@ func (a *App) finishApplySnapshot(out configsvc.Outcome) error {
 	if out.SnapshotID == "" {
 		return nil
 	}
-	after := snapshotAfterSample(out)
-	if after.Name != "" {
-		key, _, ok := splitSnapshotID(out.SnapshotID)
-		if !ok || store.SnapshotKey(after.GUID) == "" || store.SnapshotKey(after.GUID) != key {
-			after = netcfg.Adapter{}
+	after, exists, timely, why := snapshotOutcomeSample(out)
+	result := snapshotResultText(out)
+	key, _, idOK := splitSnapshotID(out.SnapshotID)
+	trusted := false
+	if exists && timely && idOK && store.SnapshotKey(after.GUID) != "" && store.SnapshotKey(after.GUID) == key {
+		trusted = true
+	}
+	if exists && timely && !trusted {
+		switch {
+		case !idOK || store.SnapshotKey(after.GUID) == "":
+			result = "未验证：回读网卡身份无法确认（缺少 GUID）"
+		default:
+			result = "未验证：回读网卡身份不符（GUID 不同）"
+		}
+	} else if exists && !timely {
+		if snapshotResultIsSuccess(result) {
+			result = "未验证：回读样本" + why + "，不可作为完成依据"
+		}
+	} else if !exists && snapshotResultIsSuccess(result) {
+		result = "未验证：没有可确认的回读样本"
+	}
+	if out.Result.Replaced || out.Lease.Replaced {
+		if snapshotResultIsSuccess(result) || result == "回读未知" {
+			result = "未验证：回读网卡身份已变化（名称相同但 GUID 不同）"
 		}
 	}
-	return a.FinishSnapshot(out.SnapshotID, after, snapshotResultText(out))
+	if !trusted {
+		after = netcfg.Adapter{}
+	}
+	return a.FinishSnapshot(out.SnapshotID, after, result)
 }
 
-// snapshotAfterSample is the final sample the execution actually read back
-// for the adapter, if its latest read found it.
-func snapshotAfterSample(out configsvc.Outcome) netcfg.Adapter {
+// snapshotOutcomeSample returns the execution's final read-back sample, whether
+// a sample exists at all, whether it is timely and not a cancelled/replaced
+// read, and why it is not usable as the record's After when it is not.
+func snapshotOutcomeSample(out configsvc.Outcome) (netcfg.Adapter, bool, bool, string) {
 	if out.Lease.Status != configsvc.LeaseNone {
-		if out.Lease.Found && strings.TrimSpace(out.Lease.Adapter.Name) != "" {
-			return out.Lease.Adapter
+		ad := out.Lease.Adapter
+		exists := strings.TrimSpace(ad.Name) != "" || out.Lease.Found || out.Lease.Seen
+		if out.Lease.Status == configsvc.LeaseCanceled {
+			return ad, exists, false, "已取消"
 		}
-		return netcfg.Adapter{}
+		if out.Lease.Late {
+			return ad, exists, false, "迟到"
+		}
+		if out.Lease.Replaced {
+			return ad, exists, false, "网卡身份已变化"
+		}
+		timely := out.Lease.Found && strings.TrimSpace(ad.Name) != ""
+		return ad, exists, timely, ""
 	}
-	if out.Result.Found && strings.TrimSpace(out.Result.Adapter.Name) != "" {
-		return out.Result.Adapter
+	ad := out.Result.Adapter
+	exists := strings.TrimSpace(ad.Name) != "" || out.Result.Found || out.Result.Seen
+	if out.Result.Status == configsvc.StatusCanceled {
+		return ad, exists, false, "已取消"
 	}
-	return netcfg.Adapter{}
+	if out.Result.Late {
+		return ad, exists, false, "迟到"
+	}
+	if out.Result.Replaced {
+		return ad, exists, false, "网卡身份已变化"
+	}
+	timely := out.Result.Found && strings.TrimSpace(ad.Name) != ""
+	return ad, exists, timely, ""
+}
+
+func snapshotResultIsSuccess(result string) bool {
+	return strings.HasPrefix(result, "已验证")
 }
 
 // snapshotResultText is the record's verdict for an execution's outcome.

@@ -42,6 +42,7 @@ func staticState(ip, dns string) netcfg.Adapter {
 	// shared staticEth helper carries the 2D test GUID for the apply tests.
 	ad.GUID = ""
 	ad.Index = 12
+	ad.GatewayMetrics = map[string]int{"192.168.1.1": 0}
 	return ad
 }
 
@@ -182,7 +183,7 @@ func TestSnapshotPipelinePersistsAndFinishes(t *testing.T) {
 		rec.After != nil || rec.Result != "" || rec.Adapter.GUID != guidEth || !rec.At.Equal(base) || !rec.Before.DNSKnown() {
 		t.Fatalf("record = %+v", rec)
 	}
-	after := manualDNS(staticState("192.168.1.20", "114.114.114.114"), "114.114.114.114")
+	after := manualDNS(guided(guidEth, staticState("192.168.1.20", "114.114.114.114")), "114.114.114.114")
 	if err := app.FinishSnapshot(id, after, "已验证"); err != nil {
 		t.Fatalf("FinishSnapshot: %v", err)
 	}
@@ -248,11 +249,20 @@ func TestSnapshotFinishRejectsReadbackOfAnotherAdapter(t *testing.T) {
 	if again == nil || again.Result != rec.Result || again.After == nil || !again.DoneAt.Equal(rec.DoneAt) {
 		t.Errorf("the record changed: %+v vs %+v", again, rec)
 	}
-	// A read-back that names no GUID is not mistaken for another adapter:
-	// it is recorded.
+	// A read-back that lost its GUID cannot vouch for the record's adapter:
+	// it is refused and the record stays as it was.
 	plain := staticState("192.168.1.20", "223.5.5.5")
+	if err := app.FinishSnapshot(id, plain, "部分验证"); err == nil || !strings.Contains(err.Error(), "缺少 GUID") {
+		t.Errorf("a GUID-less readback = %v, want it refused", err)
+	}
+	_, still := app.recordOf(id)
+	if still == nil || still.Result != rec.Result || still.After == nil || !still.DoneAt.Equal(rec.DoneAt) {
+		t.Errorf("a refused GUID-less readback changed the record: %+v vs %+v", still, rec)
+	}
+	// A read-back naming the record's own GUID is accepted.
+	plain = guided(guidEth, plain)
 	if err := app.FinishSnapshot(id, plain, "部分验证"); err != nil {
-		t.Errorf("a GUID-less readback = %v", err)
+		t.Errorf("a trusted readback = %v", err)
 	}
 }
 
@@ -495,8 +505,10 @@ func TestSnapshotRestoreScopePerField(t *testing.T) {
 	now := fakeClock(app, base)
 	before := manualDNS(metricRead(guided(guidEth, staticState("192.168.1.20", "223.5.5.5")), 20, netcfg.No), "223.5.5.5")
 	before.Gateways = []string{"192.168.1.254"}
+	before.GatewayMetrics = map[string]int{"192.168.1.254": 0}
 	after := before
 	after.Gateways = []string{"192.168.1.1"}
+	after.GatewayMetrics = map[string]int{"192.168.1.1": 0}
 	live, restored := []netcfg.Adapter{after}, []netcfg.Adapter{before}
 	f := &snapFake{}
 	installFake(t, app, f, &live, &restored)
@@ -519,8 +531,11 @@ func TestSnapshotRestoreScopePerField(t *testing.T) {
 	if r := f.writes[1]; r.InterfaceMetric != (model.MetricSetting{Mode: model.ModeManual, Value: 20}) || r.AddressMode != model.ModeKeep || r.DNSMode != model.ModeKeep {
 		t.Errorf("metric-only restore = %+v", r)
 	}
-	if !strings.Contains(app.statusText(), "部分验证") || !strings.Contains(app.statusText(), "跃点") {
+	if !strings.HasPrefix(app.statusText(), "✓ 已恢复 [以太网]") || !strings.Contains(app.statusText(), "已验证") {
 		t.Errorf("status = %q", app.statusText())
+	}
+	if len(app.PendingRestores()) != 0 {
+		t.Errorf("a verified metric restore left pending plans: %d", len(app.PendingRestores()))
 	}
 	// An address change whose gateways are out of scope: the static write
 	// carries no gateway, and a gateway changed since is not an external
@@ -528,7 +543,7 @@ func TestSnapshotRestoreScopePerField(t *testing.T) {
 	*now = base.Add(2 * time.Second)
 	f.okWrites = 0
 	id3, _ := app.SaveSnapshotBefore(before, model.ScopeAddresses, "地址", "", nil)
-	_ = app.FinishSnapshot(id3, manualDNS(staticState("192.168.1.20", "223.5.5.5"), "223.5.5.5"), "已验证")
+	_ = app.FinishSnapshot(id3, manualDNS(guided(guidEth, staticState("192.168.1.20", "223.5.5.5")), "223.5.5.5"), "已验证")
 	// The machine holds another address with another gateway: the restore
 	// writes the address and no gateway.
 	live = []netcfg.Adapter{guided(guidEth, manualDNS(staticState("192.168.1.10", "223.5.5.5"), "223.5.5.5"))}
@@ -933,7 +948,7 @@ func TestSnapshotExitRestoresSequentiallyOrStops(t *testing.T) {
 	wlanBefore.Name = "WLAN"
 	wlanAfter := wlanBefore
 	wlanAfter.IPv4 = []string{"10.0.0.10"}
-	ethChanged := manualDNS(staticState("192.168.1.10", "9.9.9.9"), "9.9.9.9")
+	ethChanged := manualDNS(guided(guidEth, staticState("192.168.1.10", "9.9.9.9")), "9.9.9.9")
 	live, restored := []netcfg.Adapter{ethAfter, wlanAfter}, []netcfg.Adapter{ethBefore, wlanBefore}
 	f := &snapFake{err: errors.New("simulated write failure")}
 	installFake(t, app, f, &live, &restored)
