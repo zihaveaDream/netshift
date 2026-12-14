@@ -1044,3 +1044,105 @@ func TestLegacyImportReportsArchiveFailure(t *testing.T) {
 		t.Errorf("second start: %+v status %q", app2.profiles, app2.statusText())
 	}
 }
+
+// TestLegacyImportReportsIssues: a startup import with skipped and
+// incomplete lines imports the profiles, archives the old file, and says so
+// as a warning that counts and names the lines — not as a clean success, and
+// without the lines' values.
+func TestLegacyImportReportsIssues(t *testing.T) {
+	dir := t.TempDir()
+	legacy := "北京-XX,办公,以太网,192.168.1.10,255.255.255.0,192.168.1.1,192.168.1.1,8.8.8.8\r\n" +
+		"坏网关,甲,以太网,10.0.0.1,255.255.255.0,gw-bad,1.1.1.1,\r\n" +
+		"没有地址,乙,以太网,,255.255.255.0,,,\r\n" +
+		"残缺,一行\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "ip_history.txt"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New(dir, "test")
+	if len(app.profiles) != 2 || app.profilesErr != "" {
+		t.Fatalf("startup: %+v, err %q", app.profiles, app.profilesErr)
+	}
+	status := app.statusText()
+	want := "⚠ 已从 ip_history.txt 导入 2 条历史配置（跳过 2 行（第 3 行：IP 为空、第 4 行：字段数 2 不是 7 或 8）；1 条不完整（第 2 行：网关不是地址，未导入该网关）），原文件已归档为 ip_history."
+	if !strings.HasPrefix(status, want) || !strings.HasSuffix(status, ".txt") {
+		t.Errorf("status = %q, want the warning naming the lines", status)
+	}
+	for _, raw := range []string{"gw-bad", "残缺", "✓"} {
+		if strings.Contains(status, raw) {
+			t.Errorf("the status shows %q", raw)
+		}
+	}
+	if dat, old, backups, archives := legacyFiles(t, dir); len(dat) != 1 || len(old) != 0 || len(backups) != 1 || len(archives) != 1 {
+		t.Errorf("files: ip.dat %v old %v backups %v archives %v", dat, old, backups, archives)
+	}
+	// The next start has nothing more to import and nothing to report.
+	if app2 := New(dir, "test"); len(app2.profiles) != 2 || app2.statusText() != "就绪" {
+		t.Errorf("second start: %+v status %q", app2.profiles, app2.statusText())
+	}
+}
+
+// TestLegacyImportWithDataButNoValidRecord: an old file with lines but no
+// importable record is left as it is, nothing is written, and the status
+// says there was nothing to import and why, line by line.
+func TestLegacyImportWithDataButNoValidRecord(t *testing.T) {
+	dir := t.TempDir()
+	legacy := "地点,系统名,网卡,,掩码,网关,首选DNS,备用DNS\n残缺,一行\n"
+	if err := os.WriteFile(filepath.Join(dir, "ip_history.txt"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New(dir, "test")
+	if len(app.profiles) != 0 || app.profilesErr != "" {
+		t.Errorf("startup: %+v, err %q", app.profiles, app.profilesErr)
+	}
+	want := "⚠ ip_history.txt 没有可导入的记录（跳过 2 行（第 1 行：IP 为空、第 2 行：字段数 2 不是 7 或 8）），原文件未改动"
+	if got := app.statusText(); got != want {
+		t.Errorf("status = %q, want %q", got, want)
+	}
+	if dat, old, backups, archives := legacyFiles(t, dir); len(dat) != 0 || len(old) != 1 || len(backups) != 0 || len(archives) != 0 {
+		t.Errorf("files: ip.dat %v old %v backups %v archives %v", dat, old, backups, archives)
+	}
+}
+
+// TestLegacyImportWriteFailureKeepsBackupAndReportsPath: when ip.dat cannot
+// be written at startup, nothing is imported, the old file is untouched, the
+// backup taken first stays, and the status names it. The next starts, still
+// blocked, reuse that backup; once the block is gone the import completes
+// on it.
+func TestLegacyImportWriteFailureKeepsBackupAndReportsPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ip_history.txt"), []byte(startupLegacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	block := filepath.Join(dir, store.ProfileFile+".tmp")
+	if err := os.Mkdir(block, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(block, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		app := New(dir, "test")
+		if len(app.profiles) != 0 {
+			t.Fatalf("start %d: a failed write still imported %+v", i, app.profiles)
+		}
+		status := app.statusText()
+		if !strings.HasPrefix(status, "✗ 写入 ip.dat 失败，未迁移；原文件未改动，备份已保留为 ") || !strings.Contains(status, dir) {
+			t.Errorf("start %d: status = %q, want the write failure naming the backup under the data directory", i, status)
+		}
+		if dat, old, backups, archives := legacyFiles(t, dir); len(dat) != 0 || len(old) != 1 || len(backups) != 1 || len(archives) != 0 {
+			t.Errorf("start %d: ip.dat %v old %v backups %v archives %v, want the old file kept, no ip.dat, one backup, no archive", i, dat, old, backups, archives)
+		} else if raw, err := os.ReadFile(filepath.Join(dir, backups[0])); err != nil || string(raw) != startupLegacy {
+			t.Errorf("start %d: the backup is not the original (%v)", i, err)
+		}
+	}
+	if err := os.RemoveAll(block); err != nil {
+		t.Fatal(err)
+	}
+	app := New(dir, "test")
+	if len(app.profiles) != 2 || !strings.HasPrefix(app.statusText(), "✓ 已从 ip_history.txt 导入 2 条历史配置，原文件已归档为 ") {
+		t.Errorf("start after the block: %+v status %q", app.profiles, app.statusText())
+	}
+	if dat, old, backups, archives := legacyFiles(t, dir); len(dat) != 1 || len(old) != 0 || len(backups) != 1 || len(archives) != 1 {
+		t.Errorf("files after the completed import: ip.dat %v old %v backups %v archives %v", dat, old, backups, archives)
+	}
+}
