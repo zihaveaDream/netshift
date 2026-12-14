@@ -10,23 +10,50 @@ import (
 	"netshift/internal/model"
 )
 
-// MainView draws the main window: the adapter, the computer, the MAC address
-// and the IPv4 settings, on one responsive Fluent grid with the status bar under it.
+// MainView draws the responsive main window: top/left real adapter truth,
+// common presets, drafts and recovery, right the IPv4/DNS form, with computer
+// and MAC folded into system settings and scrolling on narrow or short screens.
 func (a *App) MainView(c *ui.Context) {
 	useTheme(c)
+	width, height := c.Size()
+	m := workspaceMetricsFor(width)
+	a.recordFormUndoTick()
+	a.mainShortcuts(c)
+	a.work.Layout = m.layout
+	bodyH := height - statusH
+	if bodyH < 120 {
+		bodyH = 120
+	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
-		ui.Row(c).Grow(1).Padding(windowPad).Gap(colGap).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(520).Gap(colGap).Children(func() {
-				a.hardwarePanel(c)
-				a.computerPanel(c)
-				a.macPanel(c)
+		switch m.layout {
+		case layoutSingle:
+			ui.Scroll(c).Key("workspace-scroll-single").TrackScroll(&a.work.SingleScroll).
+				Height(bodyH).Padding(m.pad).Gap(m.gap).Children(func() {
+				a.workspacePanels(c, m, true)
 			})
-			ui.Column(c).Width(382).Gap(colGap).Children(func() {
-				a.ipv4Panel(c)
+		default:
+			ui.Row(c).Height(bodyH).Padding(m.pad).Gap(m.gap).AlignItems(ui.Stretch).Children(func() {
+				innerH := bodyH - 2*m.pad
+				if innerH < 80 {
+					innerH = 80
+				}
+				ui.Scroll(c).Key("workspace-scroll-left").TrackScroll(&a.work.LeftScroll).
+					Height(innerH).Grow(1).Gap(m.gap).Children(func() {
+					a.workspacePanels(c, m, false)
+				})
+				ui.Scroll(c).Key("workspace-scroll-right").TrackScroll(&a.work.RightScroll).
+					Width(m.rightWidth).Height(innerH).Children(func() {
+					ui.Column(c).Shrink(0).Gap(m.gap).Children(func() {
+						a.ipv4Panel(c)
+					})
+				})
 			})
-		})
+		}
 		a.mainStatusBar(c)
 	})
+	if a.paste.Open {
+		a.pasteDialog(c)
+	}
 	if a.ConfirmRestart {
 		res := ui.AlertDialog(c, &a.ConfirmRestart, "确认重启计算机",
 			"重启将在 5 秒后开始，请确保已保存正在编辑的工作。\n确定立即重启计算机吗？",
@@ -226,6 +253,14 @@ func (a *App) macPanel(c *ui.Context) {
 
 func (a *App) ipv4Panel(c *ui.Context) {
 	snap, hasSnap := a.currentSnapshot()
+	liveForm := Form{}
+	live, _, hasLive := a.currentLive()
+	if hasLive {
+		liveForm = live.Form
+	}
+	fieldChanged := func(cur, base string) bool {
+		return hasLive && normFormField(cur) != normFormField(base)
+	}
 	headerRight := func() {
 		btn := quickChip(c, "回退上次", !hasSnap || a.busyNow(), a.rollbackSnapshot)
 		if hasSnap {
@@ -262,14 +297,38 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		}).Row().Gap(colGap)
 		ui.Divider(c)
 		auto := a.Form.Mode != formAddressManual
-		field := func(label string, value *string, placeholder string) {
-			formRowW(c, label, labelWNarrow, func() {
-				monoField(c, value, 0).Grow(1).Disabled(auto).Placeholder(placeholder)
+		fieldRow := func(label string, changed, disabled bool, build func()) {
+			ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+				col := colLabel
+				if changed {
+					col = colAccent
+				}
+				ui.Text(c, label).Width(labelWNarrow).FontSize(bodySize).FontWeight(weightRegular).TextColor(col).SingleLine()
+				build()
 			})
 		}
-		field("IP 地址:", &a.Form.IP, "192.168.1.10")
-		field("子网掩码:", &a.Form.Mask, "255.255.255.0")
-		field("默认网关:", &a.Form.Gateway, "192.168.1.1")
+		fieldRow("IP 地址:", fieldChanged(a.Form.IP, liveForm.IP), auto, func() {
+			in := monoField(c, &a.Form.IP, 0).Grow(1).Disabled(auto).Placeholder("192.168.1.10")
+			if in.Changed() {
+				a.normalizeMainIPInput()
+			}
+		})
+		fieldRow("子网掩码:", fieldChanged(a.Form.Mask, liveForm.Mask), auto, func() {
+			in := monoField(c, &a.Form.Mask, 0).Grow(1).Disabled(auto).Placeholder("255.255.255.0")
+			if in.Changed() {
+				a.normalizeMainMaskInput()
+			}
+			if hint := maskPrefixText(a.Form.Mask); hint != "" {
+				ui.Text(c, hint).Width(34).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+			}
+		})
+		fieldRow("默认网关:", fieldChanged(a.Form.Gateway, liveForm.Gateway), auto, func() {
+			monoField(c, &a.Form.Gateway, 0).Grow(1).Disabled(auto).Placeholder("192.168.1.1")
+			quickChip(c, "清空网关", auto, func() {
+				a.Form.Gateway = ""
+				a.syncFormToAdvanced()
+			}).Tooltip("清空默认网关草稿（不立即写入系统）")
+		})
 		// The DNS servers are chosen apart from the address: DNS can be set
 		// by hand on a DHCP address, or left alone when only the address changes.
 		ui.RadioGroup(c, func() {
@@ -278,13 +337,18 @@ func (a *App) ipv4Panel(c *ui.Context) {
 			ui.Radio(c, &a.Form.DNSMode, model.ModeKeep, "DNS 保持不变").FontSize(bodySize)
 		}).Row().Gap(colGap)
 		dnsOff := a.Form.DNSChoice() != model.ModeManual
-		dnsField := func(label string, value *string, placeholder string) {
-			formRowW(c, label, labelWNarrow, func() {
+		dnsField := func(label string, value *string, placeholder, live string) {
+			ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+				col := colLabel
+				if fieldChanged(*value, live) {
+					col = colAccent
+				}
+				ui.Text(c, label).Width(labelWNarrow).FontSize(bodySize).FontWeight(weightRegular).TextColor(col).SingleLine()
 				monoField(c, value, 0).Grow(1).Disabled(dnsOff).Placeholder(placeholder)
 			})
 		}
-		dnsField("首选 DNS:", &a.Form.DNS1, "192.168.1.1")
-		dnsField("备用 DNS:", &a.Form.DNS2, "8.8.8.8")
+		dnsField("首选 DNS:", &a.Form.DNS1, "192.168.1.1", liveForm.DNS1)
+		dnsField("备用 DNS:", &a.Form.DNS2, "8.8.8.8", liveForm.DNS2)
 
 		// Quick preset chips for mask & popular DNS servers.
 		ui.Row(c).Height(24).Gap(5).AlignItems(ui.Center).Children(func() {

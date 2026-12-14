@@ -80,8 +80,8 @@ func main() {
 			Title:     appTitle,
 			Width:     width,
 			Height:    height,
-			MinWidth:  minInt(width, 920),
-			MinHeight: minInt(height, 580),
+			MinWidth:  minInt(width, 680),
+			MinHeight: minInt(height, 480),
 			Content:   ui.View(app.MainView),
 		})
 		_ = win.SetIcon(assets.IconPNG)
@@ -134,11 +134,13 @@ func windowSize(wantW, wantH int) (int, int) {
 	if maxH := h - 48; height > maxH {
 		height = maxH
 	}
-	if width < 780 {
-		width = 780
+	// The main view is responsive down to a single scrolling column; keep
+	// the window usable on small or highly scaled screens.
+	if width < 680 {
+		width = 680
 	}
-	if height < 520 {
-		height = 520
+	if height < 480 {
+		height = 480
 	}
 	if os.Getenv("NETSHIFT_NO_ELEVATE") != "" {
 		log.Printf("窗口 %dx%d DIP（理想 %dx%d）：可用工作区 %dx%d DIP（缩放 %v）", width, height, wantW, wantH, w, h, scale)
