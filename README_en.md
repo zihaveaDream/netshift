@@ -110,7 +110,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 
 - Save, rename in place, save as new, delete, reload, load into main form, or apply immediately; real-time search across profile name, site location, IP, gateway, and computer name.
 - **Site Inheritance**: Click **Inherit Same-Site Settings** to reuse the mask, gateway, and DNS from the most-used profile at the same site while keeping or editing your host IP.
-- **Legacy Import**: Automatically imports legacy `ip_history.txt` when `ip.dat` does not yet exist, preserving a timestamped backup.
+- **Legacy Import**: When `ip.dat` is absent, NetShift verifies a byte-for-byte backup of `ip_history.txt`, saves and reads back the profiles, then archives the original. A failed write leaves the original and backup intact. Retries reuse identical backups. Skipped or incomplete records are reported with counts, sample line numbers and reasons.
 
 ### Toolbox (7 Built-in Utilities)
 
