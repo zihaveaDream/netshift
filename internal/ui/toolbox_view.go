@@ -41,6 +41,7 @@ func (a *App) ToolboxView(c *ui.Context) {
 					toolCard("配置历史与恢复", "每次修改前的配置快照、对比、恢复与临时配置倒计时", a.openSnapshotHistory)
 					toolCard("网络环境", "多网卡组合环境：角色、IP/DNS/跃点、分流路由与系统代理，切换前预览差异并保存组合快照", a.openEnvironments)
 					toolCard("代理与 Hosts 管理", "一键开关 Windows 系统代理与快捷编辑 Hosts 映射", a.openSysNet)
+					toolCard("IPv6 地址与 DNS", "查看所选网卡 IPv6 地址/前缀、作用域、网关与 DNS；增删手动地址或改 DNS 前先预览，写后回读验证", a.openIPv6)
 					toolCard("外观与窗口", "主题、深色/跟随系统/高对比度、布局密度、字体与窗口位置记忆", a.openAppearance)
 					toolCard("备份与导入", "选择方案/偏好/历史/环境导出本地 JSON 备份；导入前校验、冲突预览与逐项处理", a.openTransfer)
 					toolCard("操作日志", "查看历史 IP 与分流路由变更记录", a.openLog)

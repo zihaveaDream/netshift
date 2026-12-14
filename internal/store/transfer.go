@@ -447,7 +447,7 @@ func (s *Store) isProtectedBackupTarget(target string) bool {
 			}
 		}
 	}
-	for _, sub := range []string{"snapshots", "logs", filepath.Join("backups", "before-migration")} {
+	for _, sub := range []string{SnapshotsDir, IPv6RestoreDir, "logs", filepath.Join("backups", "before-migration")} {
 		dir := clean(filepath.Join(s.Dir, sub))
 		if strings.HasPrefix(t, dir+string(os.PathSeparator)) {
 			return true

@@ -180,6 +180,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"appearance", 780, 720, app.AppearanceView},
 		{"quickfill", 720, 720, app.QuickFillView},
 		{"transfer", 860, 840, app.TransferView},
+		{"ipv6", 900, 720, app.IPv6View},
 		{"advanced-ip", advW, advH, app.AdvancedView},
 		{"advanced-gw", advW, advH, app.AdvancedView},
 		{"advanced-dns", advW, advH, app.AdvancedView},
@@ -251,6 +252,11 @@ func TestCaptureFrames(t *testing.T) {
 					{Name: "TCP 端口", Target: "192.168.1.1:80", OK: true, Detail: "端口开放（2 ms）"},
 					{Name: "TCP 端口", Target: "192.168.1.1:3389", OK: false, Detail: "连接失败（2001 ms）"},
 				}
+			case "ipv6":
+				app.IPv6.State = ipv6SampleState()
+				app.IPv6.GUID = app.IPv6.State.GUID
+				app.IPv6.AdapterName = app.IPv6.State.Name
+				app.IPv6.Loaded = true
 			case "sysnet-proxy":
 				app.SysNet.Tab = 0
 				f := &proxyUIFake{account: proxyUITestAccount()}

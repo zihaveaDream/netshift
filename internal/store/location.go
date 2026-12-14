@@ -147,30 +147,32 @@ func migrationFiles(src string) ([]string, error) {
 			return nil, err
 		}
 	}
-	dir := filepath.Join(src, SnapshotsDir)
-	info, err := os.Lstat(dir)
-	if os.IsNotExist(err) {
-		return files, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("快照目录类型异常")
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), snapshotSuffix) {
+	for _, folder := range []string{SnapshotsDir, IPv6RestoreDir} {
+		dir := filepath.Join(src, folder)
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
 			continue
 		}
-		if len(files) >= 4096 {
-			return nil, fmt.Errorf("迁移文件数量超过 4096")
-		}
-		if err := add(filepath.Join(SnapshotsDir, e.Name())); err != nil {
+		if err != nil {
 			return nil, err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("快照目录类型异常")
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), snapshotSuffix) {
+				continue
+			}
+			if len(files) >= 4096 {
+				return nil, fmt.Errorf("迁移文件数量超过 4096")
+			}
+			if err := add(filepath.Join(folder, e.Name())); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return files, nil
@@ -245,6 +247,7 @@ func migrateLocation(src, dst string) error {
 				_ = os.Remove(filepath.Join(dir, file))
 			}
 			_ = os.Remove(filepath.Join(dir, SnapshotsDir))
+			_ = os.Remove(filepath.Join(dir, IPv6RestoreDir))
 		}
 		_ = os.Remove(backup)
 		_ = os.Remove(filepath.Dir(backup))

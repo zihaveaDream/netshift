@@ -53,7 +53,8 @@ func TestDataLocationMigrationBackupAndResume(t *testing.T) {
 		DHCPHistoryFile:     []byte(`{"schema":2}`),
 		"environments.json": []byte(`{"version":1}`),
 		"settings.json":     []byte(`{"version":2,"other":{"keep":true}}`),
-		filepath.Join(SnapshotsDir, "NIC-1.json"): []byte("sample"),
+		filepath.Join(SnapshotsDir, "NIC-1.json"):    []byte("sample"),
+		filepath.Join(IPv6RestoreDir, "sample.json"): []byte("sample-v6"),
 	}
 	for name, data := range files {
 		locationSample(t, exe, name, data)
