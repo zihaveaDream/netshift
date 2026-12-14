@@ -431,7 +431,8 @@ func TestNetworkChangeRefreshesAndInvalidatesOnlyRelatedWindows(t *testing.T) {
 	if src.lists.Load() != lists+1 {
 		t.Errorf("lists %d after one change, want %d", src.lists.Load(), lists+1)
 	}
-	want := map[string]bool{"main": false, "route": false, "diag": false, "advanced": false}
+	// 配置历史比较当前网卡，DHCP 历史展示本次采集的新租约。
+	want := map[string]bool{"main": false, "route": false, "diag": false, "advanced": false, "snapshots": false, "dhcp-history": false}
 	invalidated := append([]string(nil), app.lastInvalidated...)
 	for _, k := range invalidated {
 		if _, ok := want[k]; !ok {

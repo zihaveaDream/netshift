@@ -133,6 +133,14 @@ func AwaitAdapterResult(ctx context.Context, name string, interval time.Duration
 			res.Status = awaitStatusOf(ctx.Err())
 			return res
 		case <-ticker.C:
+			// 刷新周期和截止计时器同时到期时，select 可能先选中 ticker。
+			// 首次读取始终执行；后续轮询临近截止时保留最后一个有效样本，
+			// 避免在剩余时间不足以读取网卡时再启动一次系统查询。
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= min(interval/2, 20*time.Millisecond) {
+				<-ctx.Done()
+				res.Status = awaitStatusOf(ctx.Err())
+				return res
+			}
 		}
 	}
 }

@@ -61,6 +61,19 @@ func TestAwaitAdapterWithNeverJudgesStaleSample(t *testing.T) {
 	}
 }
 
+func TestAwaitAvoidsPollOnDeadlineBoundary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Millisecond)
+	defer cancel()
+	calls := 0
+	result := AwaitAdapterResult(ctx, "eth", 45*time.Millisecond, func() ([]Adapter, error) {
+		calls++
+		return []Adapter{{Name: "eth", DHCP: true}}, nil
+	}, func(Adapter) bool { return false }, nil)
+	if calls != 1 || result.Status != AwaitTimeout || result.Late || !result.Found || !result.Target.DHCP {
+		t.Fatalf("unexpected final read: calls=%d result=%+v", calls, result)
+	}
+}
+
 // TestAwaitAdapterResultReportsSampleState checks the fields that tell a
 // caller whether the sample it got back is the latest read, whether that
 // read listed the adapter, and how the wait ended.

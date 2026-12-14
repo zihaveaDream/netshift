@@ -44,7 +44,7 @@ const (
 
 // adapterWindows are the child windows whose views read the adapter list;
 // a refresh invalidates them and the main window, and nothing else.
-var adapterWindows = []string{"route", "diag", "advanced"}
+var adapterWindows = []string{"route", "diag", "advanced", "snapshots", "dhcp-history"}
 
 // profileLoad is what reading the saved profiles produced: the profiles,
 // the error when the file could not be read, and the one-time import of the

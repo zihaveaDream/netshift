@@ -95,16 +95,14 @@ func (a *App) syncValid(gen uint64) bool {
 	return a.main == nil || !a.main.IsDestroyed()
 }
 
-// postAdapterRefresh re-reads the computer name and pushes a fresh adapter
-// sample to the main window and the tray menu.
+// 网卡刷新复用现有主机信息；仅完整刷新和主机信息变更需要重新读取。
 func (a *App) postAdapterRefresh(list []netcfg.Adapter, overwriteForm bool) {
-	host, _ := hostsys.Current()
 	if a.main == nil {
-		a.applyRefreshedData(list, host, overwriteForm)
+		a.applyRefreshedData(list, a.host, overwriteForm)
 		return
 	}
-	a.post(func() {
-		a.applyRefreshedData(list, host, overwriteForm)
+	a.postAffecting(adapterWindows, func() {
+		a.applyRefreshedData(list, a.host, overwriteForm)
 		a.RefreshTrayMenu()
 	})
 }
@@ -116,18 +114,17 @@ func (a *App) postAdapterRefreshIf(gen uint64, list []netcfg.Adapter, overwriteF
 	if !a.syncValid(gen) {
 		return
 	}
-	host, _ := hostsys.Current()
 	if a.main == nil {
 		if a.syncValid(gen) {
-			a.applyRefreshedData(list, host, overwriteForm)
+			a.applyRefreshedData(list, a.host, overwriteForm)
 		}
 		return
 	}
-	a.post(func() {
+	a.postAffecting(adapterWindows, func() {
 		if !a.syncValid(gen) {
 			return
 		}
-		a.applyRefreshedData(list, host, overwriteForm)
+		a.applyRefreshedData(list, a.host, overwriteForm)
 		a.RefreshTrayMenu()
 	})
 }
