@@ -25,12 +25,17 @@ func (a *App) SysNetView(c *ui.Context) {
 		if a.SysNet.Tab == 0 {
 			footerBar(c, func() {
 				button(c, "刷新读取", 100, func() {
-					a.loadSysNet()
-					a.setStatus("✓ 已重新读取系统代理状态")
-				})
+					a.loadSysNetProxy()
+					if a.SysNet.ProxyErr != "" {
+						a.setStatus("⚠ " + a.SysNet.ProxyErr + "（Hosts 草稿未改动）")
+						return
+					}
+					a.setStatus("✓ 已重新读取系统代理状态（Hosts 草稿未改动）")
+				}).Disabled(a.busyNow())
 				dangerButton(c, "一键关闭代理", 122, func() {
 					cfg := a.SysNet.Proxy
 					cfg.Enabled = false
+					cfg.PAC = ""
 					a.saveProxy(cfg)
 				}).Disabled(a.busyNow())
 				ui.Spacer(c).Grow(1)
@@ -43,7 +48,7 @@ func (a *App) SysNetView(c *ui.Context) {
 			footerBar(c, func() {
 				button(c, "重新读取", 100, a.refreshHostsAction).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
 				ui.Spacer(c).Grow(1)
-				primaryButton(c, "保存并刷新 DNS", 148, a.saveHosts).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
+				primaryButton(c, "保存并刷新 DNS", 148, a.saveHosts).Disabled(a.SysNet.Hosts == nil || a.busyNow() || a.SysNet.HostsRestoreConfirm)
 				button(c, "关闭", 80, func() { a.closeWindow("sysnet") })
 			})
 		}
@@ -52,44 +57,7 @@ func (a *App) SysNetView(c *ui.Context) {
 }
 
 func (a *App) proxyPanel(c *ui.Context) {
-	headerRight := func() {
-		if a.SysNet.Proxy.Enabled {
-			pill(c, "代理已启用", colSuccess, colSuccessBg, colSuccessBorder)
-		} else {
-			pill(c, "代理已关闭", colTextMuted, colSurfaceSubtle, colBorderSoft)
-		}
-	}
-	panelHeader(c, "Windows 系统代理（WinINet）", 0, headerRight, func() {
-		ui.Checkbox(c, &a.SysNet.Proxy.Enabled, "启用系统代理服务器（保存后立即通知浏览器与系统生效）").FontSize(bodySize)
-		ui.Divider(c)
-		formRow(c, "代理地址:", func() {
-			textField(c, &a.SysNet.Proxy.Server, 0).Grow(1).Placeholder("如 127.0.0.1:7890")
-		})
-		formRow(c, "忽略地址:", func() {
-			textField(c, &a.SysNet.Proxy.Override, 0).Grow(1).Placeholder("localhost;127.*;10.*;192.168.*;<local>")
-		})
-		ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "快捷填值:").FontSize(hintSize).TextColor(colLabel).SingleLine()
-			quickChip(c, "本地 :7890", false, func() {
-				a.SysNet.Proxy.Enabled = true
-				a.SysNet.Proxy.Server = "127.0.0.1:7890"
-				if a.SysNet.Proxy.Override == "" {
-					a.SysNet.Proxy.Override = "localhost;127.*;10.*;172.16.*;192.168.*;<local>"
-				}
-			})
-			quickChip(c, "本地 :10809", false, func() {
-				a.SysNet.Proxy.Enabled = true
-				a.SysNet.Proxy.Server = "127.0.0.1:10809"
-			})
-			quickChip(c, "补全内网忽略", false, func() {
-				a.SysNet.Proxy.Override = "localhost;127.*;10.*;172.16.*;192.168.*;<local>"
-			})
-		})
-		note(c, a.SysNet.ProxyErr)
-		ui.Divider(c)
-		hint(c, "排查内网断网或切换环境后浏览器打不开网页时，可点下方「一键关闭代理」快速复位。")
-		ui.Spacer(c).Grow(1)
-	}).Grow(1)
+	a.proxyPanelContent(c)
 }
 
 func (a *App) hostsPanel(c *ui.Context) {
@@ -238,7 +206,7 @@ func (a *App) hostsPanel(c *ui.Context) {
 			textField(c, &a.SysNet.NewHostIP, 148).Placeholder("新增 IP，如 127.0.0.1").Disabled(locked)
 			textField(c, &a.SysNet.NewHostDomain, 0).Grow(1).Placeholder("域名，如 api.local").Disabled(locked)
 			textField(c, &a.SysNet.NewHostNote, 120).Placeholder("备注（可选）").Disabled(locked)
-			button(c, "添加", 76, a.addHostEntry).Disabled(locked)
+			button(c, "添加", 76, a.addHostEntry).Disabled(locked || hf == nil)
 		})
 	}).Grow(1)
 	if a.SysNet.HostsRestoreConfirm {

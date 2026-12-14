@@ -2,6 +2,7 @@ package environment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
+	"netshift/internal/sysnet"
 )
 
 // Executor is the system boundary of the environment package. Production
@@ -700,60 +702,169 @@ func remainingUndo(rec *routing.UndoRecord, run *routing.Run) *routing.UndoRecor
 	return &out
 }
 
-// runProxy applies or restores the system proxy with a read-back.
+// envProxyWriteResult separates an independent notification failure from a
+// real write error returned by the proxy boundary.
+func envProxyWriteResult(err error) (notifyWarn string, writeErr error) {
+	if err == nil {
+		return "", nil
+	}
+	var ne *sysnet.ProxyNotifyError
+	if errors.As(err, &ne) {
+		if ne == nil || ne.Err == nil {
+			return "系统代理通知失败", nil
+		}
+		return "系统代理通知失败：" + ne.Err.Error(), nil
+	}
+	return "", err
+}
+
+// runProxy applies or restores the system proxy with a read-back. It reuses
+// sysnet's validation, scope, endpoint normalization and target matching.
 func (ex Executor) runProxy(op *ProxyOp) (outcome, detail string, changed bool) {
 	if ex.ReadProxy == nil || ex.WriteProxy == nil {
 		return OutNotApplied, "系统代理读写未配置", false
+	}
+	if err := sysnet.ValidateProxyConfig(op.Target); err != nil {
+		return OutNotApplied, "系统代理配置无效：" + err.Error(), false
 	}
 	cur, err := ex.ReadProxy()
 	if err != nil {
 		return OutNotApplied, "读取系统代理失败：" + err.Error(), false
 	}
-	if cur.Same(op.Target) {
+	scope := sysnet.NormalizeProxyScope(op.Target.Scope)
+	if cur.Account != nil {
+		if err := cur.Account.CheckWrite(scope); err != nil {
+			return OutNotApplied, "系统代理操作账户检查未通过：" + err.Error(), false
+		}
+	}
+	if sysnet.MatchesTarget(cur, op.Target) {
 		return OutNoChange, "", false
 	}
-	if !cur.Same(op.Before) {
+	if !sysnet.MatchesTarget(cur, op.Before) {
 		return OutNotApplied, "系统代理已被外部修改（当前 " + cur.Text() + "），未写入", false
 	}
-	if err := ex.WriteProxy(op.Target); err != nil {
-		return OutFailed, "写入系统代理失败：" + err.Error(), false
+	notifyWarn, writeErr := envProxyWriteResult(ex.WriteProxy(op.Target))
+	if writeErr != nil {
+		// A partial multi-scope write may have happened: let the failure path
+		// verify and compensate through the same read/restore path.
+		return OutFailed, "写入系统代理失败：" + writeErr.Error(), true
 	}
 	after, err := ex.ReadProxy()
 	if err != nil {
-		return OutNotApplied, "写入系统代理后回读失败：" + err.Error(), true
+		detail := "写入系统代理后回读失败：" + err.Error()
+		if notifyWarn != "" {
+			detail += "；" + notifyWarn
+		}
+		return OutNotApplied, detail, true
 	}
-	if !after.Same(op.Target) {
-		return OutNotApplied, "写入系统代理后回读不一致（当前 " + after.Text() + "）", true
+	if !sysnet.MatchesTarget(after, op.Target) {
+		detail := "写入系统代理后回读不一致（当前 " + after.Text() + "）"
+		if notifyWarn != "" {
+			detail += "；" + notifyWarn
+		}
+		return OutNotApplied, detail, true
 	}
-	return OutVerified, "", true
+	return OutVerified, notifyWarn, true
+}
+
+// proxyScopeEndpoint returns one scope's endpoint from a full config.
+func proxyScopeEndpoint(cfg ProxyConfig, scope sysnet.ProxyScope) sysnet.ProxyEndpoint {
+	if scope == sysnet.ProxyScopeWinHTTP {
+		return cfg.WinHTTPEndpoint()
+	}
+	return cfg.Endpoint()
+}
+
+// setProxyEndpoint returns cfg with one scope's endpoint replaced.
+func setProxyEndpoint(cfg ProxyConfig, scope sysnet.ProxyScope, ep sysnet.ProxyEndpoint) ProxyConfig {
+	out := sysnet.NormalizeConfig(cfg)
+	if scope == sysnet.ProxyScopeWinHTTP {
+		w := ep
+		if !w.Enabled {
+			w = sysnet.ProxyEndpoint{}
+		}
+		out.WinHTTP = &w
+		return out
+	}
+	out.Enabled, out.Server, out.Override, out.PAC = ep.Enabled, ep.Server, ep.Override, ep.PAC
+	return out
 }
 
 // compensateProxy puts the proxy back when it still holds what this run set.
+// Multi-scope writes are compensated per scope: a scope that still holds the
+// target is restored, a scope already back at its before value is skipped,
+// and an externally changed scope is kept and reported.
 func (ex Executor) compensateProxy(op *ProxyOp) (outcome, detail string) {
 	if ex.ReadProxy == nil || ex.WriteProxy == nil {
 		return OutUndoFailed, "系统代理读写未配置"
+	}
+	if err := sysnet.ValidateProxyConfig(op.Before); err != nil {
+		return OutUndoFailed, "系统代理原值无效：" + err.Error()
 	}
 	cur, err := ex.ReadProxy()
 	if err != nil {
 		return OutUndoFailed, "补偿前读取系统代理失败：" + err.Error()
 	}
-	if cur.Same(op.Before) {
+	scope := sysnet.NormalizeProxyScope(op.Before.Scope)
+	if cur.Account != nil {
+		if err := cur.Account.CheckWrite(scope); err != nil {
+			return OutUndoFailed, "系统代理操作账户检查未通过，未恢复：" + err.Error()
+		}
+		if op.Before.Account != nil && !cur.Account.SameAccount(*op.Before.Account) {
+			return OutUndoFailed, "操作账户已变化，拒绝恢复系统代理"
+		}
+	}
+	var toRestore []sysnet.ProxyScope
+	external := false
+	for _, sc := range sysnet.SortedScopes(scope) {
+		curEP := proxyScopeEndpoint(cur, sc)
+		beforeEP := proxyScopeEndpoint(op.Before, sc)
+		targetEP := proxyScopeEndpoint(op.Target, sc)
+		switch {
+		case sysnet.EndpointSame(curEP, beforeEP):
+		case sysnet.EndpointSame(curEP, targetEP):
+			toRestore = append(toRestore, sc)
+		default:
+			external = true
+		}
+	}
+	if len(toRestore) == 0 {
+		if external {
+			return OutExternal, "系统代理已被外部修改（当前 " + cur.Text() + "），保留"
+		}
 		return OutNoChange, "已回到原值"
 	}
-	if !cur.Same(op.Target) {
-		return OutExternal, "系统代理已被外部修改（当前 " + cur.Text() + "），保留"
-	}
-	if err := ex.WriteProxy(op.Before); err != nil {
-		return OutUndoFailed, "恢复系统代理失败：" + err.Error()
+	var notifyParts []string
+	for _, sc := range toRestore {
+		desired := setProxyEndpoint(cur, sc, proxyScopeEndpoint(op.Before, sc))
+		desired.Scope = sc
+		desired.Account = nil
+		warn, werr := envProxyWriteResult(ex.WriteProxy(desired))
+		if werr != nil {
+			return OutUndoFailed, "恢复系统代理（" + sc.Label() + "）失败：" + werr.Error()
+		}
+		if warn != "" {
+			notifyParts = append(notifyParts, warn)
+		}
+		cur = desired
 	}
 	after, err := ex.ReadProxy()
 	if err != nil {
 		return OutUndoFailed, "恢复系统代理后回读失败：" + err.Error()
 	}
-	if !after.Same(op.Before) {
-		return OutUndoFailed, "恢复系统代理后回读不一致（当前 " + after.Text() + "）"
+	for _, sc := range toRestore {
+		if !sysnet.EndpointSame(proxyScopeEndpoint(after, sc), proxyScopeEndpoint(op.Before, sc)) {
+			return OutUndoFailed, "恢复系统代理后回读不一致（" + sc.Label() + "）"
+		}
 	}
-	return OutCompensated, "已恢复为 " + op.Before.Text()
+	notifySuffix := ""
+	if len(notifyParts) > 0 {
+		notifySuffix = "；" + strings.Join(notifyParts, "；")
+	}
+	if external {
+		return OutExternal, "部分作用域已恢复原值，另有作用域被外部修改而保留（当前 " + after.Text() + "）" + notifySuffix
+	}
+	return OutCompensated, "已恢复为 " + op.Before.Text() + notifySuffix
 }
 
 // compensateRoutes undoes what an earlier successful route step changed.

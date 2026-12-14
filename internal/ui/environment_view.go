@@ -254,7 +254,8 @@ func (a *App) envDraftRoutesRow(c *ui.Context, d *envDraft) {
 	}
 }
 
-// envDraftProxyRow draws the optional system proxy fields.
+// envDraftProxyRow draws the optional system proxy fields. Scope selects
+// user WinINet, machine WinHTTP or both; PAC is configuration text only.
 func (a *App) envDraftProxyRow(c *ui.Context, d *envDraft) {
 	formRow(c, "系统代理:", func() {
 		ui.Select(c, &d.ProxyAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
@@ -262,15 +263,33 @@ func (a *App) envDraftProxyRow(c *ui.Context, d *envDraft) {
 		case environment.ActionKeep:
 			hint(c, "保持当前系统代理，不改动也不在退出时恢复")
 		case environment.ActionRestore:
-			hint(c, "恢复原值：把系统代理设回首用前记录的原值")
+			hint(c, "恢复原值：把系统代理设回首用前记录的原值（按当前账户校验）")
 		default:
+			if d.ProxyScope == "" || !stringInSlice(d.ProxyScope, envProxyScopeLabels) {
+				d.ProxyScope = envProxyScopeLabels[0]
+			}
+			ui.Select(c, &d.ProxyScope, envProxyScopeLabels).Width(190).Height(rowH - 2).FontSize(hintSize)
 			ui.Checkbox(c, &d.ProxyEnabled, "启用").FontSize(hintSize)
 			if d.ProxyEnabled {
-				textField(c, &d.ProxyServer, 200).Placeholder("代理服务器，如 127.0.0.1:7890")
+				textField(c, &d.ProxyServer, 190).Placeholder("代理服务器，如 127.0.0.1:7890（不含口令）")
 				textField(c, &d.ProxyOverride, 0).Grow(1).Placeholder("例外列表，如 localhost;127.*;<local>")
 			}
 		}
 	})
+	if envActionOfLabel(d.ProxyAction) == environment.ActionApply {
+		formRow(c, "代理 PAC:", func() {
+			textField(c, &d.ProxyPAC, 0).Grow(1).Placeholder("仅配置文本，不下载执行；WinHTTP 不支持 PAC，不能含口令或带凭据 URL")
+		})
+	}
+}
+
+func stringInSlice(s string, list []string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // envItemStatePill renders one preview state.

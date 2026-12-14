@@ -16,6 +16,7 @@ import (
 	"netshift/internal/environment"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
+	"netshift/internal/sysnet"
 )
 
 // Versioned single-document backup format (I2). The payload is compact JSON
@@ -279,6 +280,14 @@ func (s *Store) BuildBackup(opts BackupExportOptions) ([]byte, BackupSummary, er
 				return nil, BackupSummary{}, fmt.Errorf("命名环境含有空记录")
 			}
 			copyEnv := env.Clone()
+			// 保持和恢复不会使用编辑器残留地址，避免将这些内容带入归档。
+			if proxy := copyEnv.Proxy; proxy != nil {
+				if proxy.Action.Effective() != environment.ActionApply {
+					proxy.Server, proxy.Override, proxy.PAC = "", "", ""
+				} else if sysnet.ContainsProxyCredentials(proxy.Server) || sysnet.ContainsProxyCredentials(proxy.Override) || sysnet.ContainsProxyCredentials(proxy.PAC) {
+					return nil, BackupSummary{}, fmt.Errorf("环境「%s」的代理设置含身份验证信息，未导出", env.Name)
+				}
+			}
 			if err := copyEnv.Validate(); err != nil {
 				return nil, BackupSummary{}, fmt.Errorf("命名环境「%s」无效：%w", env.Name, err)
 			}

@@ -8,6 +8,7 @@ import (
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
+	"netshift/internal/sysnet"
 )
 
 // State is everything environments.json holds: the named environments, the
@@ -214,6 +215,8 @@ func (r *ExitRecord) Clone() *ExitRecord {
 	}
 	if r.Proxy != nil {
 		p := *r.Proxy
+		p.Before = sysnet.NormalizeConfig(p.Before)
+		p.Applied = sysnet.NormalizeConfig(p.Applied)
 		c.Proxy = &p
 	}
 	c.Pending = append([]string(nil), r.Pending...)
@@ -299,15 +302,15 @@ func (s *Snapshot) Clone() *Snapshot {
 	c.RoutesBefore = append([]RouteChange(nil), s.RoutesBefore...)
 	c.RoutesTargets = append([]RouteTarget(nil), s.RoutesTargets...)
 	if s.ProxyBefore != nil {
-		p := *s.ProxyBefore
+		p := sysnet.NormalizeConfig(*s.ProxyBefore)
 		c.ProxyBefore = &p
 	}
 	if s.ProxyTarget != nil {
-		p := *s.ProxyTarget
+		p := sysnet.NormalizeConfig(*s.ProxyTarget)
 		c.ProxyTarget = &p
 	}
 	if s.ProxyAfter != nil {
-		p := *s.ProxyAfter
+		p := sysnet.NormalizeConfig(*s.ProxyAfter)
 		c.ProxyAfter = &p
 	}
 	return &c

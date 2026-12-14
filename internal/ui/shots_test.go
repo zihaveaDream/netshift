@@ -253,6 +253,9 @@ func TestCaptureFrames(t *testing.T) {
 				}
 			case "sysnet-proxy":
 				app.SysNet.Tab = 0
+				f := &proxyUIFake{account: proxyUITestAccount()}
+				app.SysNet.ProxyService = f.service()
+				app.loadSysNetProxy()
 				app.SysNet.Proxy = sysnet.ProxyConfig{
 					Enabled:  true,
 					Server:   "127.0.0.1:7890",

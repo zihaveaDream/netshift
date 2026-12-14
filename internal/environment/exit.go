@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"netshift/internal/routing"
+	"netshift/internal/sysnet"
 )
 
 // RestoreExit puts back the original values recorded in rec — what an
@@ -192,33 +193,81 @@ func (ex Executor) undoExitRoutes(ctx context.Context, re *RouteExit) (outcome, 
 	}
 }
 
-// restoreExitProxy puts the system proxy back: only while it still holds
-// what the environment set; an external change is kept.
+// restoreExitProxy puts the system proxy back per scope: a scope whose live
+// value is still what the environment set is restored, one already at its
+// original value is skipped, and an externally changed scope is kept and
+// reported. The same validation, account guard and endpoint matching as the
+// proxy page are used.
 func (ex Executor) restoreExitProxy(pe *ProxyExit) (outcome, detail string) {
 	if ex.ReadProxy == nil || ex.WriteProxy == nil {
 		return OutUndoFailed, "系统代理读写未配置"
+	}
+	if err := sysnet.ValidateProxyConfig(pe.Before); err != nil {
+		return OutUndoFailed, "系统代理原值无效：" + err.Error()
 	}
 	cur, err := ex.ReadProxy()
 	if err != nil {
 		return OutUndoFailed, "读取系统代理失败：" + err.Error()
 	}
-	if cur.Same(pe.Before) {
+	scope := sysnet.NormalizeProxyScope(pe.Before.Scope)
+	if cur.Account != nil {
+		if err := cur.Account.CheckWrite(scope); err != nil {
+			return OutUndoFailed, "系统代理操作账户检查未通过，未恢复：" + err.Error()
+		}
+		if pe.Before.Account != nil && !cur.Account.SameAccount(*pe.Before.Account) {
+			return OutUndoFailed, "系统代理原值快照属于账户「" + pe.Before.Account.Display() + "」，当前操作账户「" + cur.Account.Display() + "」不一致，拒绝跨账户恢复"
+		}
+	}
+	var toRestore, external []sysnet.ProxyScope
+	for _, sc := range sysnet.SortedScopes(scope) {
+		curEP := proxyScopeEndpoint(cur, sc)
+		beforeEP := proxyScopeEndpoint(pe.Before, sc)
+		appliedEP := proxyScopeEndpoint(pe.Applied, sc)
+		switch {
+		case sysnet.EndpointSame(curEP, beforeEP):
+		case sysnet.EndpointSame(curEP, appliedEP):
+			toRestore = append(toRestore, sc)
+		default:
+			external = append(external, sc)
+		}
+	}
+	if len(toRestore) == 0 {
+		if len(external) > 0 {
+			return OutExternal, "系统代理已被外部修改（当前 " + cur.Text() + "），保留"
+		}
 		return OutNoChange, "已是原值"
 	}
-	if !cur.Same(pe.Applied) {
-		return OutExternal, "系统代理已被外部修改（当前 " + cur.Text() + "），保留"
-	}
-	if err := ex.WriteProxy(pe.Before); err != nil {
-		return OutUndoFailed, "恢复系统代理失败：" + err.Error()
+	var notifyParts []string
+	for _, sc := range toRestore {
+		desired := setProxyEndpoint(cur, sc, proxyScopeEndpoint(pe.Before, sc))
+		desired.Scope = sc
+		desired.Account = nil
+		warn, werr := envProxyWriteResult(ex.WriteProxy(desired))
+		if werr != nil {
+			return OutUndoFailed, "恢复系统代理（" + sc.Label() + "）失败：" + werr.Error()
+		}
+		if warn != "" {
+			notifyParts = append(notifyParts, warn)
+		}
+		cur = desired
 	}
 	after, err := ex.ReadProxy()
 	if err != nil {
 		return OutUndoFailed, "恢复系统代理后回读失败：" + err.Error()
 	}
-	if !after.Same(pe.Before) {
-		return OutUndoFailed, "恢复系统代理后回读不一致（当前 " + after.Text() + "）"
+	for _, sc := range toRestore {
+		if !sysnet.EndpointSame(proxyScopeEndpoint(after, sc), proxyScopeEndpoint(pe.Before, sc)) {
+			return OutUndoFailed, "恢复系统代理后回读不一致（" + sc.Label() + "）"
+		}
 	}
-	return OutCompensated, "已恢复为 " + pe.Before.Text()
+	notifySuffix := ""
+	if len(notifyParts) > 0 {
+		notifySuffix = "；" + strings.Join(notifyParts, "；")
+	}
+	if len(external) > 0 {
+		return OutCompensated, "已恢复部分作用域，外部修改保留（当前 " + after.Text() + "）" + notifySuffix
+	}
+	return OutCompensated, "已恢复为 " + pe.Before.Text() + notifySuffix
 }
 
 // ActiveRecords lists the environments whose original values are still owed

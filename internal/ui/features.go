@@ -635,6 +635,19 @@ type SysNetState struct {
 	NewHostIP                 string
 	NewHostDomain             string
 	NewHostNote               string
+
+	// Proxy section state (proxy*.go): injected service for tests, the last
+	// snapshot with separate WinINet/WinHTTP status and operation account,
+	// local schemes/recent/original preferences, and the last apply report.
+	ProxyService        *sysnet.ProxyService
+	ProxySnapshot       sysnet.ProxySnapshot
+	ProxySnapshotLoaded bool
+	ProxyScopeLabel     string
+	ProxySchemeName     string
+	ProxyPrefs          sysnet.ProxyPreferences
+	ProxyPrefsLoaded    bool
+	ProxyPrefsErr       string
+	ProxyReport         *sysnet.ProxyApplyReport
 }
 
 // captureSnapshot records the adapter's current configuration before a
@@ -955,34 +968,33 @@ func (a *App) deleteRouteEntry(e routing.RouteEntry) {
 	})
 }
 
-// loadSysNet refreshes both system proxy settings and the hosts file.
+// 打开管理窗口时读取两页；各页的刷新按钮只操作自己的数据。
 func (a *App) loadSysNet() {
-	if cfg, err := sysnet.GetProxy(); err != nil {
-		a.SysNet.ProxyErr = err.Error()
-	} else {
-		a.SysNet.Proxy = cfg
-		a.SysNet.ProxyLoaded = true
-		a.SysNet.ProxyErr = ""
-	}
+	a.loadSysNetProxy()
 	a.loadHostsOnly(false)
 }
 
+// saveProxy applies the proxy draft through the shared proxy service, which
+// validates, checks the operation account, writes the targeted scopes, reads
+// them back independently and rolls back on failure. The detailed report is
+// kept in SysNet.ProxyReport and summarised in the status bar.
 func (a *App) saveProxy(cfg sysnet.ProxyConfig) {
-	a.async("正在应用 Windows 系统代理设置…", func() (string, error) {
-		if err := sysnet.SetProxy(cfg); err != nil {
-			return "", err
-		}
-		fresh, _ := sysnet.GetProxy()
-		a.post(func() {
-			a.SysNet.Proxy = fresh
-			a.SysNet.ProxyLoaded = true
-			a.SysNet.ProxyErr = ""
-		})
-		if cfg.Enabled {
-			return "系统代理已启用：" + cfg.Server, nil
-		}
-		return "系统代理已关闭并立即生效", nil
-	})
+	if a.isClosed() {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能应用系统代理")
+		return
+	}
+	if !a.SysNet.ProxySnapshotLoaded {
+		a.setStatus("✗ 尚未读取并预览系统代理状态，请先点「刷新读取」")
+		return
+	}
+	svc := a.proxyService()
+	a.syncProxyDraftScope()
+	cfg.Scope = sysnet.ProxyScope(proxyScopeKeyOfLabel(a.SysNet.ProxyScopeLabel))
+	rep := svc.ApplyConfirmed(cfg, a.SysNet.ProxySnapshot, a.persistProxyOriginalBeforeWrite)
+	a.applyProxyReport(rep, false)
 }
 
 func (a *App) saveHosts() {
@@ -991,7 +1003,8 @@ func (a *App) saveHosts() {
 
 func (a *App) addHostEntry() {
 	if a.SysNet.Hosts == nil {
-		a.SysNet.Hosts = sysnet.ParseHosts(sysnet.DefaultHostsPath(), "")
+		a.setStatus("✗ 尚未读取 Hosts 原文件，请先重新读取。已保留输入内容")
+		return
 	}
 	if err := a.SysNet.Hosts.Add(a.SysNet.NewHostIP, a.SysNet.NewHostDomain, a.SysNet.NewHostNote); err != nil {
 		a.setStatus("✗ " + err.Error())
