@@ -436,6 +436,7 @@ func (a *App) Ready() bool {
 // a tray refresh — applies or writes afterwards. It is called when the main
 // window closes and when the tray's quit runs.
 func (a *App) Shutdown() {
+	a.shutdownAppearance()
 	a.mu.Lock()
 	a.closed = true
 	a.refreshGen++ // every refresh in flight is stale from here on

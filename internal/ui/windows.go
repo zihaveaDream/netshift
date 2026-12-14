@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netshift/internal/assets"
+	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
 	"netshift/internal/store"
@@ -40,18 +41,24 @@ func (a *App) openWindow(key, title string, wantW, wantH, minW, minH int, view f
 		w.Invalidate()
 		return w
 	}
-	width, height, mw, mh := fitToWorkArea(wantW, wantH, minW, minH)
+	a.appearanceEnsureLoaded()
+	geom := a.fitWindowFor(key, wantW, wantH, minW, minH)
+	a.rememberWindowPlacement(key, model.WindowPlacement{X: geom.X, Y: geom.Y, Width: geom.Width, Height: geom.Height, Maximized: geom.Maximized})
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:     title,
-		Width:     width,
-		Height:    height,
+		X:         geom.X,
+		Y:         geom.Y,
+		Width:     geom.Width,
+		Height:    geom.Height,
+		Maximized: geom.Maximized,
 		Parent:    a.main,
-		MinWidth:  mw,
-		MinHeight: mh,
+		MinWidth:  geom.MinWidth,
+		MinHeight: geom.MinHeight,
 		Content:   ui.View(view),
 	})
 	_ = w.SetIcon(assets.IconPNG)
 	a.wins[key] = w
+	a.hookWindow(key, w)
 	w.OnClosed(func() {
 		if key == "ping" {
 			a.stopPing()

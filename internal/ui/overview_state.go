@@ -136,19 +136,14 @@ func (a *App) overviewToggleFavorite(ad netcfg.Adapter) {
 		a.setStatus("✗ 无法保存收藏：存储未初始化")
 		return
 	}
-	a.overviewEnsureSettings()
-	next := a.Overview.Settings.Clone()
-	next.Normalize()
-	on := !next.IsFavorite(key)
-	next.SetFavorite(key, on)
-	if err := a.store.SaveSettings(next); err != nil {
-		a.Overview.SettingsErr = err.Error()
+	var on bool
+	if err := a.saveSettingsWith(func(next *model.Settings) {
+		on = !next.IsFavorite(key)
+		next.SetFavorite(key, on)
+	}); err != nil {
 		a.setStatus("✗ 收藏保存失败：" + err.Error())
 		return
 	}
-	a.Overview.Settings = next
-	a.Overview.SettingsLoaded = true
-	a.Overview.SettingsErr = ""
 	if on {
 		a.setStatus("✓ 已收藏网卡 [" + ad.Name + "]（按 GUID 保存）")
 	} else {

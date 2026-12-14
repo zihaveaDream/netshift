@@ -6,8 +6,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// High-contrast, crisp Windows 11 Fluent utility grid tokens, in DIPs.
-const (
+// Grid and type tokens, in DIPs. They are variables so the appearance
+// settings can switch between standard, compact and large-text modes without
+// changing the view files; applyAppearanceTokens writes them from one table.
+var (
 	unit         float32 = 4
 	windowPad    float32 = 14
 	colGap       float32 = 14
@@ -26,69 +28,78 @@ const (
 // High-legibility type scale tuned for Source Han Serif SC (思源宋体).
 // Strictly two weights across the entire app (500 Medium / 700 Bold) for
 // crisp stroke density and effortless long-session readability.
+var (
+	bodySize  float32 = 13.5
+	hintSize  float32 = 12
+	titleSize float32 = 14
+)
+
 const (
-	bodySize      float32 = 13.5
-	hintSize      float32 = 12
-	titleSize     float32 = 14
-	weightRegular         = 500
-	weightHeading         = 700
+	weightRegular = 500
+	weightHeading = 700
 )
 
 // High-contrast palette: crisp obsidian ink on pure white cards over a defined
-// cool-slate sheet; all text pairs exceed WCAG AA/AAA contrast ratios.
+// cool-slate sheet; all text pairs exceed WCAG AA/AAA contrast ratios. These
+// package variables are the active tokens every view reads; applyPalette in
+// appearance_tokens.go is the single place that changes them.
 var (
-	colBackground     = ui.Hex("#e8edf3")
-	colSurface        = ui.Hex("#ffffff")
-	colSurfaceSubtle  = ui.Hex("#f3f6fa")
-	colSurfaceHover   = ui.Hex("#e3effc")
-	colSurfacePressed = ui.Hex("#cfe4fa")
-	colBorder         = ui.Hex("#94a3b8")
-	colBorderSoft     = ui.Hex("#c4d0dd")
-	colText           = ui.Hex("#05080d") // near-black, ~20:1 on white
-	colLabel          = ui.Hex("#111827") // deep obsidian for form labels (~17.7:1)
-	colTextMuted      = ui.Hex("#334155") // high-contrast slate for hints (~10.4:1)
-	colAccent         = ui.Hex("#0052a8")
-	colAccentHover    = ui.Hex("#00438a")
-	colAccentPressed  = ui.Hex("#003570")
-	colAccentText     = ui.Hex("#ffffff")
-	colPanelHeader    = ui.Hex("#f4f7fb")
-	colStatusBar      = ui.Hex("#e4eaf1")
-	colShadow         = ui.RGBA(11, 15, 20, 0.08)
+	colBackground     ui.Color
+	colSurface        ui.Color
+	colSurfaceSubtle  ui.Color
+	colSurfaceHover   ui.Color
+	colSurfacePressed ui.Color
+	colBorder         ui.Color
+	colBorderSoft     ui.Color
+	colText           ui.Color
+	colLabel          ui.Color
+	colTextMuted      ui.Color
+	colAccent         ui.Color
+	colAccentHover    ui.Color
+	colAccentPressed  ui.Color
+	colAccentText     ui.Color
+	colPanelHeader    ui.Color
+	colStatusBar      ui.Color
+	colShadow         ui.Color
 
-	// High-contrast semantic colors + crisp pill backgrounds.
-	colSuccess       = ui.Hex("#0a6610")
-	colSuccessBg     = ui.Hex("#e3f5e6")
-	colSuccessBorder = ui.Hex("#93d19e")
-	colDanger        = ui.Hex("#b42318")
-	colDangerBg      = ui.Hex("#fde8e7")
-	colDangerBorder  = ui.Hex("#efa7a3")
-	colInfo          = ui.Hex("#0052a3")
-	colInfoBg        = ui.Hex("#e5f0fc")
-	colInfoBorder    = ui.Hex("#9ec5f0")
-	colWarn          = ui.Hex("#8a4b00")
-	colWarnBg        = ui.Hex("#fff1db")
-	colWarnBorder    = ui.Hex("#eab975")
+	// Semantic colors + crisp pill backgrounds.
+	colSuccess       ui.Color
+	colSuccessBg     ui.Color
+	colSuccessBorder ui.Color
+	colDanger        ui.Color
+	colDangerBg      ui.Color
+	colDangerBorder  ui.Color
+	colInfo          ui.Color
+	colInfoBg        ui.Color
+	colInfoBorder    ui.Color
+	colWarn          ui.Color
+	colWarnBg        ui.Color
+	colWarnBorder    ui.Color
 
-	// Ping grid cell colors (high contrast for quick scanning).
-	colOnline       = ui.Hex("#117a37")
-	colOnlineBorder = ui.Hex("#0b5c28")
-	colOffline      = ui.Hex("#e2e8f0")
-	colOfflineText  = ui.Hex("#334155")
-	colUnknown      = ui.Hex("#ffffff")
+	// Ping grid cell colors.
+	colOnline       ui.Color
+	colOnlineBorder ui.Color
+	colOffline      ui.Color
+	colOfflineText  ui.Color
+	colUnknown      ui.Color
 
-	// Terminal preview block colors.
-	colCodeBg    = ui.Hex("#11161d")
-	colCodeText  = ui.Hex("#f1f5f9")
-	colCodeMuted = ui.Hex("#94a3b8")
+	// Terminal preview block colors, kept distinct from the light sheet.
+	colCodeBg    ui.Color
+	colCodeText  ui.Color
+	colCodeMuted ui.Color
 )
 
 const monoFont = "Consolas, Courier New, monospace"
 
-// cachedTheme is initialized once to avoid per-frame theme allocations.
+// cachedTheme is rebuilt when the appearance tokens change.
 var cachedTheme = buildAppTheme()
 
 func buildAppTheme() *ui.Theme {
-	t := *ui.LightTheme()
+	base := ui.LightTheme()
+	if activePalette.Dark {
+		base = ui.DarkTheme()
+	}
+	t := *base
 	t.Background = colBackground
 	t.Surface = colSurface
 	t.SurfaceHover = colSurfaceHover
@@ -103,17 +114,17 @@ func buildAppTheme() *ui.Theme {
 	t.Danger = colDanger
 	t.Warning = colWarn
 	t.Success = colSuccess
-	t.Selection = ui.RGBA(0, 90, 181, 0.18)
-	t.Focus = ui.RGBA(0, 90, 181, 0.75)
-	t.Scrollbar = ui.RGBA(11, 15, 20, 0.34)
+	t.Selection = activePalette.Selection
+	t.Focus = activePalette.Focus
+	t.Scrollbar = activePalette.Scrollbar
 	t.Radius = ctrlRadius
 	t.Spacing = unit
 	t.FontSize = bodySize
-	t.Font = "Noto Serif SC, Source Han Serif SC, 思源宋体, SimSun, Microsoft YaHei UI, serif"
+	t.Font = activeFontFamily
 	return &t
 }
 
-// useTheme applies the cached Fluent theme to the current frame.
+// useTheme applies the active theme to the current frame.
 func useTheme(c *ui.Context) *ui.Theme {
 	c.SetTheme(cachedTheme)
 	return cachedTheme
@@ -248,7 +259,7 @@ func dangerButton(c *ui.Context, label string, width float32, onClick func()) ui
 // Vertical padding is zeroed so mygo's single-line editor centers glyphs precisely
 // along the input's vertical midline instead of pushing text toward the bottom border.
 func textField(c *ui.Context, value *string, width float32) ui.Element {
-	in := ui.TextInput(c, value).Height(rowH - 2).Padding(0, 10).FontSize(bodySize).FontWeight(weightRegular)
+	in := ui.TextInput(c, value).Height(rowH-2).Padding(0, 10).FontSize(bodySize).FontWeight(weightRegular)
 	if width > 0 {
 		in = in.Width(width)
 	}
@@ -266,7 +277,7 @@ func inlineField(c *ui.Context, value *string, width, height, fontSize float32) 
 
 // searchField is a single-line search input with centered icon and text.
 func searchField(c *ui.Context, query *string, placeholder string) ui.Element {
-	return ui.SearchField(c, query).Height(rowH - 2).Padding(0, 8).FontSize(bodySize).FontWeight(weightRegular).Placeholder(placeholder)
+	return ui.SearchField(c, query).Height(rowH-2).Padding(0, 8).FontSize(bodySize).FontWeight(weightRegular).Placeholder(placeholder)
 }
 
 // monoField uses the unified app font so IP/MAC inputs match every adjacent
@@ -294,7 +305,7 @@ func note(c *ui.Context, text string) {
 // footerBar is the unified action bar placed directly above statusBar on all
 // secondary windows, giving every dialog an identical bottom rhythm.
 func footerBar(c *ui.Context, fn func()) {
-	ui.Row(c).Height(buttonH + 12).PaddingX(windowPad).Gap(rowGap).AlignItems(ui.Center).
+	ui.Row(c).Height(buttonH+12).PaddingX(windowPad).Gap(rowGap).AlignItems(ui.Center).
 		Background(colSurface).BorderWidth(1, 0, 0, 0).BorderColor(colBorderSoft).Children(fn)
 }
 

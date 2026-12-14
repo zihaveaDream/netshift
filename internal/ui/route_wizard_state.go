@@ -272,19 +272,13 @@ func (a *App) wizardSaveCombo() {
 		RemoveDefault: a.Wizard.RemoveDefault,
 		UpdatedAt:     time.Now(),
 	}
-	next := a.Overview.Settings.Clone()
-	next.Normalize()
-	next.UpsertCombo(combo)
-	next.Normalize()
-	if err := a.store.SaveSettings(next); err != nil {
+	if err := a.saveSettingsWith(func(next *model.Settings) {
+		next.UpsertCombo(combo)
+	}); err != nil {
 		a.Wizard.Err = "保存命名组合失败：" + err.Error()
-		a.Overview.SettingsErr = err.Error()
 		a.setStatus("✗ " + a.Wizard.Err)
 		return
 	}
-	a.Overview.Settings = next
-	a.Overview.SettingsLoaded = true
-	a.Overview.SettingsErr = ""
 	a.Wizard.Err = ""
 	a.Wizard.ComboName = name
 	a.Wizard.SelectedCombo = name
