@@ -5,6 +5,7 @@
 package recommend
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net"
 	"sort"
@@ -84,8 +85,8 @@ func (e EnvironmentIdentity) Subnets() []string {
 	return out
 }
 
-// EnvironmentKey is the stable signature of a local environment: used to
-// store bindings and ignores and to detect that the environment changed.
+// EnvironmentKey 保留旧记录的匹配格式。新记录使用 StorageKey，避免把
+// 可选的本机 Wi-Fi 名称和 DNS 后缀原文拼进设置文件。
 func EnvironmentKey(e EnvironmentIdentity) string {
 	n := e.Normalized()
 	var parts []string
@@ -105,6 +106,24 @@ func EnvironmentKey(e EnvironmentIdentity) string {
 		parts = append(parts, "gw="+strings.Join(n.Gateways, ","))
 	}
 	return strings.Join(parts, ";")
+}
+
+func storageIdentity(e EnvironmentIdentity) EnvironmentIdentity {
+	n := e.Normalized()
+	digest := func(field, value string) string {
+		if value == "" {
+			return ""
+		}
+		return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(field+"\x00"+strings.ToLower(value))))
+	}
+	n.SSID = digest("ssid", n.SSID)
+	n.DNSSuffix = digest("dns", n.DNSSuffix)
+	return n
+}
+
+// StorageKey 用于用户明确保存的绑定与忽略记录。
+func StorageKey(e EnvironmentIdentity) string {
+	return EnvironmentKey(storageIdentity(e))
 }
 
 // Network returns the IPv4 network address in CIDR form for ip/mask, or ""
@@ -179,6 +198,8 @@ type Result struct {
 func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.ProfilePreferences, state model.RecommendationState, now time.Time) Result {
 	n := env.Normalized()
 	key := EnvironmentKey(n)
+	stored := storageIdentity(n)
+	storedKey := EnvironmentKey(stored)
 	envSubnets := n.Subnets()
 	envSubnetSet := map[string]bool{}
 	for _, s := range envSubnets {
@@ -199,7 +220,7 @@ func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.Prof
 			continue
 		}
 		seenProfile[name] = true
-		if state.IsIgnored(name, key) {
+		if state.IsIgnored(name, key) || (key != storedKey && state.IsIgnored(name, storedKey)) {
 			continue
 		}
 		pref := prefs.Pref(name)
@@ -212,15 +233,18 @@ func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.Prof
 			if strings.TrimSpace(b.ProfileName) != name {
 				continue
 			}
-			if strings.TrimSpace(b.EnvironmentKey) == key {
+			// 旧版原文和新版摘要均可匹配，未启用本机读取时两个值均为空。
+			ssidMatch := n.SSID != "" && (b.SSID == stored.SSID || strings.EqualFold(b.SSID, n.SSID))
+			dnsMatch := n.DNSSuffix != "" && (b.DNSSuffix == stored.DNSSuffix || strings.EqualFold(b.DNSSuffix, n.DNSSuffix))
+			if k := strings.TrimSpace(b.EnvironmentKey); k == key || k == storedKey {
 				bound = true
 				c.Score += 100
 				switch {
 				case b.GUID != "" && n.GUID != "" && model.NormalizeGUID(b.GUID) == n.GUID:
 					c.Reasons = append(c.Reasons, "绑定网卡 GUID "+n.GUID)
-				case b.SSID != "" && n.SSID != "" && strings.EqualFold(b.SSID, n.SSID):
+				case ssidMatch:
 					c.Reasons = append(c.Reasons, "绑定 SSID "+n.SSID)
-				case b.DNSSuffix != "" && n.DNSSuffix != "" && strings.EqualFold(b.DNSSuffix, n.DNSSuffix):
+				case dnsMatch:
 					c.Reasons = append(c.Reasons, "绑定 DNS 后缀 "+n.DNSSuffix)
 				default:
 					c.Reasons = append(c.Reasons, "已绑定当前环境")
@@ -235,12 +259,12 @@ func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.Prof
 					c.Score += 40
 					c.Reasons = append(c.Reasons, "绑定网卡 GUID "+n.GUID)
 				}
-			case b.SSID != "" && n.SSID != "" && strings.EqualFold(b.SSID, n.SSID):
+			case ssidMatch:
 				if !hasReason(c.Reasons, "绑定 SSID") {
 					c.Score += 35
 					c.Reasons = append(c.Reasons, "绑定 SSID "+n.SSID)
 				}
-			case b.DNSSuffix != "" && n.DNSSuffix != "" && strings.EqualFold(b.DNSSuffix, n.DNSSuffix):
+			case dnsMatch:
 				if !hasReason(c.Reasons, "绑定 DNS 后缀") {
 					c.Score += 20
 					c.Reasons = append(c.Reasons, "绑定 DNS 后缀 "+n.DNSSuffix)
@@ -319,7 +343,7 @@ func hasReason(reasons []string, prefix string) bool {
 // BindingFor builds the binding record of profile for env at time now, with
 // the primary identifiers filled in for display.
 func BindingFor(profile string, env EnvironmentIdentity, now time.Time) model.RecommendationBinding {
-	n := env.Normalized()
+	n := storageIdentity(env)
 	b := model.RecommendationBinding{
 		ProfileName:    strings.TrimSpace(profile),
 		EnvironmentKey: EnvironmentKey(n),

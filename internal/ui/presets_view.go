@@ -19,9 +19,15 @@ func (a *App) filteredProfiles() []model.Profile {
 	a.ensureProfilePrefs()
 	q := strings.ToLower(strings.TrimSpace(a.Pre.Query))
 	filter := strings.TrimSpace(a.Pre.TypeFilter)
+	adapterFilter := strings.TrimSpace(a.Pre.RecSources.AdapterTypeFilter)
 	var dups map[string][]string
 	if filter == "重复配置" {
 		dups = duplicateProfiles(a.profiles)
+	}
+	var adapterTypes map[string]string
+	needAdapterFilter := adapterFilter != "" && adapterFilter != profileAdapterTypeAll
+	if needAdapterFilter {
+		adapterTypes = a.profileAdapterTypes()
 	}
 	out := make([]model.Profile, 0, len(a.profiles))
 	for _, p := range a.profiles {
@@ -29,6 +35,9 @@ func (a *App) filteredProfiles() []model.Profile {
 			continue
 		}
 		if !a.profileMatchesType(p, filter, dups) {
+			continue
+		}
+		if needAdapterFilter && !profileMatchesAdapterType(adapterTypes[p.Name], adapterFilter) {
 			continue
 		}
 		pref := a.Pre.Prefs.Pref(p.Name)
@@ -76,6 +85,9 @@ func (a *App) PresetsView(c *ui.Context) {
 	a.ensureRecommendations()
 	if a.Pre.TypeFilter == "" {
 		a.Pre.TypeFilter = "全部类型"
+	}
+	if a.Pre.RecSources.AdapterTypeFilter == "" {
+		a.Pre.RecSources.AdapterTypeFilter = profileAdapterTypeAll
 	}
 	if a.Pre.SortLabel == "" {
 		a.Pre.SortLabel = profileSortLabel(a.Pre.Prefs.SortMode)
@@ -178,6 +190,9 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 	if a.Pre.TypeFilter == "" {
 		a.Pre.TypeFilter = "全部类型"
 	}
+	if a.Pre.RecSources.AdapterTypeFilter == "" {
+		a.Pre.RecSources.AdapterTypeFilter = profileAdapterTypeAll
+	}
 	if a.Pre.SortLabel == "" {
 		a.Pre.SortLabel = profileSortLabel(a.Pre.Prefs.SortMode)
 	}
@@ -191,6 +206,10 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 			ui.Select(c, &a.Pre.TypeFilter, profileTypeFilters).Width(104).Height(22).FontSize(hintSize)
 			ui.Checkbox(c, &a.Pre.OnlyFavorites, "只看收藏").FontSize(hintSize)
 			ui.Checkbox(c, &a.Pre.OnlyPinned, "只看置顶").FontSize(hintSize)
+		})
+		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Select(c, &a.Pre.RecSources.AdapterTypeFilter, profileAdapterTypeFilters).Width(132).Height(22).FontSize(hintSize)
+			hint(c, "按本地网卡关联")
 		})
 		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Checkbox(c, &a.Pre.GroupByLocation, "按地点分组").FontSize(hintSize)
@@ -232,7 +251,7 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 		ui.Scroll(c).Grow(1).Children(func() {
 			if len(list) == 0 {
 				ui.Column(c).PaddingY(16).Gap(4).Children(func() {
-					if strings.TrimSpace(a.Pre.Query) != "" || (a.Pre.TypeFilter != "" && a.Pre.TypeFilter != "全部类型") || a.Pre.OnlyFavorites || a.Pre.OnlyPinned {
+					if strings.TrimSpace(a.Pre.Query) != "" || (a.Pre.TypeFilter != "" && a.Pre.TypeFilter != "全部类型") || a.Pre.OnlyFavorites || a.Pre.OnlyPinned || (a.Pre.RecSources.AdapterTypeFilter != "" && a.Pre.RecSources.AdapterTypeFilter != profileAdapterTypeAll) {
 						hint(c, "没有匹配当前筛选条件的方案。")
 					} else {
 						hint(c, "还没有保存的方案。填好右侧配置后点「另存为新方案」。")

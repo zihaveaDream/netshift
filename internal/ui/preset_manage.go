@@ -113,7 +113,9 @@ func (a *App) profileMatchesSearch(p model.Profile, q string) bool {
 	return false
 }
 
-// profileMatchesType is the type filter: address mode, duplicate or all.
+// profileMatchesType is the address-mode/duplicate type filter; the adapter
+// type filter is applied separately against the local adapter association
+// (see profileAdapterTypes).
 func (a *App) profileMatchesType(p model.Profile, filter string, dups map[string][]string) bool {
 	switch strings.TrimSpace(filter) {
 	case "静态地址":

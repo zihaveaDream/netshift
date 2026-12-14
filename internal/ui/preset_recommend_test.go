@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,8 +81,8 @@ func TestRecommendationPanelReasonsBindIgnoreDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rec.Bindings) != 1 || rec.Bindings[0].ProfileName != "办公" ||
-		rec.Bindings[0].GUID != "{ETH-1}" || rec.Bindings[0].SSID != "OfficeWiFi" ||
-		rec.Bindings[0].DNSSuffix != "corp.local" || rec.Bindings[0].Subnet != "192.168.1.0/24" ||
+		rec.Bindings[0].GUID != "{ETH-1}" || rec.Bindings[0].SSID != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("ssid\x00officewifi"))) ||
+		rec.Bindings[0].DNSSuffix != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("dns\x00corp.local"))) || rec.Bindings[0].Subnet != "192.168.1.0/24" ||
 		rec.Bindings[0].Gateway != "192.168.1.1" {
 		t.Fatalf("binding = %+v", rec.Bindings)
 	}

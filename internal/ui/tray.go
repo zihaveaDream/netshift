@@ -143,11 +143,13 @@ func (a *App) trayFingerprint() string {
 			pref.Pinned, pref.LastUsedAt.UnixNano(), pref.UseCount)
 	}
 	for _, bind := range a.Pre.Rec.Bindings {
-		fmt.Fprintf(&b, "|b=%s|%s", bind.ProfileName, bind.EnvironmentKey)
+		fmt.Fprintf(&b, "|b=%s|%x", bind.ProfileName, hashLocalValue(bind.EnvironmentKey))
 	}
 	for _, ig := range a.Pre.Rec.Ignored {
-		fmt.Fprintf(&b, "|i=%s|%s", ig.ProfileName, ig.EnvironmentKey)
+		fmt.Fprintf(&b, "|i=%s|%x", ig.ProfileName, hashLocalValue(ig.EnvironmentKey))
 	}
+	b.WriteString("|")
+	b.WriteString(a.localSupplementFingerprint())
 	if !a.Loading {
 		envs, envErr := a.trayEnvironments()
 		fmt.Fprintf(&b, "|envErr=%s", envErr)

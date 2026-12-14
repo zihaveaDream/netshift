@@ -88,7 +88,7 @@ func (a *App) recommendationIgnore(profile string) {
 	}
 	a.ensureRecommendations()
 	next := a.Pre.Rec.Clone()
-	key := recommend.EnvironmentKey(env)
+	key := recommend.StorageKey(env)
 	if !next.Ignore(profile, key, time.Now()) {
 		a.setStatus("方案 " + profile + " 已忽略当前环境")
 		return
@@ -123,14 +123,14 @@ func (a *App) recommendationDeleteRecord(profile string) {
 	if !ok {
 		return
 	}
-	key := recommend.EnvironmentKey(env)
+	key, legacy := recommend.StorageKey(env), recommend.EnvironmentKey(env)
 	a.ensureRecommendations()
 	next := a.Pre.Rec.Clone()
-	if next.DeleteBinding(profile, key) {
+	if next.DeleteBinding(profile, key) || next.DeleteBinding(profile, legacy) {
 		a.saveRecommendations(next, "✓ 已删除方案 "+profile+" 的绑定")
 		return
 	}
-	if next.DeleteIgnore(profile, key) {
+	if next.DeleteIgnore(profile, key) || next.DeleteIgnore(profile, legacy) {
 		a.saveRecommendations(next, "✓ 已删除方案 "+profile+" 的忽略记录")
 		return
 	}
@@ -197,6 +197,7 @@ func (a *App) presetRecommendPanel(c *ui.Context) {
 		}
 		hint(c, "当前环境："+recommendationEnvSummary(a.Pre.RecEnv))
 		hint(c, "推荐只给出匹配依据；点「选择方案」只载入编辑器，应用仍走现有预览与确认，不会直接写系统。")
+		a.presetRecommendLocalPanel(c)
 
 		if len(res.Candidates) == 0 {
 			hint(c, "当前环境下没有匹配的推荐方案。")
@@ -236,7 +237,7 @@ func (a *App) presetRecommendPanel(c *ui.Context) {
 			for _, ig := range a.Pre.Rec.Ignored {
 				ig := ig
 				ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "已忽略："+ig.ProfileName+" · "+ig.EnvironmentKey).FontSize(hintSize).TextColor(colTextMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
+					ui.Text(c, "已忽略："+ig.ProfileName+" · "+ig.At.Local().Format("2006-01-02 15:04")).FontSize(hintSize).TextColor(colTextMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
 					quickChip(c, "删除忽略", a.busyNow(), func() { a.recommendationDeleteIgnore(ig.ProfileName, ig.EnvironmentKey) })
 				})
 			}
@@ -257,10 +258,10 @@ func bindingLine(bindingProfile, envKey, guid, ssid, suffix, subnet, gateway str
 		id = append(id, "GUID "+guid)
 	}
 	if ssid != "" {
-		id = append(id, "SSID "+ssid)
+		id = append(id, "Wi-Fi 名称")
 	}
 	if suffix != "" {
-		id = append(id, "DNS 后缀 "+suffix)
+		id = append(id, "DNS 后缀")
 	}
 	if subnet != "" {
 		id = append(id, "网段 "+subnet)
