@@ -214,6 +214,36 @@ type RouteState struct {
 	ShowRawOutput  bool
 	Err            string
 	Done           bool
+
+	// Steps is the plan checked against the routing table in Entries, and
+	// PlanStamp the fingerprint 执行 must find again; both are empty until a
+	// table was read, when the preview is the plan's plain commands and 执行
+	// asks for confirmation of the checked plan first. Pending is the plan
+	// after the table changed, shown for a second confirmation. Last is the
+	// last run's result, LastUndo the last undo's, LogErr a log write that
+	// failed, and Undo what the last run left for 撤销上次分流, behind
+	// ConfirmUndo. previewGen counts the previews: a result arriving from the
+	// background may only refresh the preview of the generation it left.
+	Steps       []routing.Step
+	PlanStamp   string
+	TableAt     time.Time
+	Pending     *routing.Assessment
+	Last        *routing.Run
+	LastUndo    *routing.Run
+	LogErr      error
+	Undo        *routing.UndoRecord
+	ConfirmUndo bool
+	previewGen  uint64
+
+	// run, readTable, local, ifIndex and liveAdapters are what the commands,
+	// the table reads, the address list, the netsh interface-index fallback
+	// and the pre-write adapter read go through; nil means the real ones.
+	// Tests stand in here.
+	run          routing.Runner
+	readTable    func() (string, error)
+	local        func() []routing.LocalAddress
+	ifIndex      func(netcfg.Adapter) int
+	liveAdapters func() ([]netcfg.Adapter, error)
 }
 
 // DHCPHistoryState is the DHCP lease history window's state.
@@ -1497,42 +1527,75 @@ func (a *App) onlineIPs() []string {
 	return out
 }
 
-// computeRoute refreshes the route preview from the selected target networks.
+// computeRoute refreshes the route preview from the selected target networks
+// and, when a routing table was read, checks the plan against it: the steps
+// then say what will be added, what exists already, what is direct and what
+// happens to the default route, and PlanStamp is what 执行 must find again.
+// A change here drops a plan that waited for confirmation.
 func (a *App) computeRoute() {
+	a.Route.Pending = nil
+	a.Route.previewGen++
 	ad := a.currentAdapter()
 	if ad.Name == "" {
-		a.Route.Err = "没有可用的网卡"
-		a.Route.Preview = nil
+		a.setRouteError("没有可用的网卡")
 		return
 	}
 	a.Route.Adapter = ad.Name
 	a.Route.Err = ""
 	plan, _ := a.buildRoutePlan(ad)
-	cmds, err := plan.Commands()
-	if err != nil {
-		a.Route.Err = err.Error()
-		a.Route.Preview = nil
+	if err := plan.Validate(); err != nil {
+		a.setRouteError(err.Error())
 		return
 	}
+	if len(a.Route.Entries) > 0 {
+		asm := routing.Assess(plan, a.Route.Entries, a.routeLocalAddresses())
+		a.Route.Steps = asm.Steps
+		if err := asm.Blocking(); err != nil {
+			a.setRouteError(err.Error())
+			return
+		}
+		a.Route.Preview = asm.Commands()
+		a.Route.PlanStamp = asm.Fingerprint()
+		return
+	}
+	cmds, err := plan.Commands()
+	if err != nil {
+		a.setRouteError(err.Error())
+		return
+	}
+	a.Route.Steps = nil
+	a.Route.PlanStamp = ""
 	a.Route.Preview = cmds
+}
+
+// setRouteError shows why the plan cannot run and clears the preview.
+func (a *App) setRouteError(msg string) {
+	a.Route.Err = msg
+	a.Route.Preview = nil
+	a.Route.Steps = nil
+	a.Route.PlanStamp = ""
 }
 
 // buildRoutePlan builds the split-route plan for ad from the selected target
 // networks, falling back to the single custom network field when nothing is
-// selected. Each target's Direct flag is computed again from the adapter's
-// current address, so it never goes stale after the adapter changed.
+// selected. Each target's Direct flag is computed again from all of the
+// adapter's current addresses, so it never goes stale after the adapter
+// changed, and a secondary address's network counts as direct too. The plan
+// names the interface by the address the gateway is reached through, the way
+// the routing table does.
 func (a *App) buildRoutePlan(ad netcfg.Adapter) (routing.Plan, []routing.Target) {
 	targets := append([]routing.Target(nil), a.Route.Targets...)
 	if len(targets) == 0 && strings.TrimSpace(a.Route.Net) != "" {
 		targets = []routing.Target{{Net: a.Route.Net, Mask: a.Route.Mask}}
 	}
-	ownIP, ownMask := ad.CurrentIP(), firstMask(ad.Masks)
 	for i := range targets {
-		targets[i].Direct = routing.IsDirect(ownIP, ownMask, targets[i].Net, targets[i].Mask)
+		targets[i].Direct = routing.IsDirectOn(ad.IPv4, ad.Masks, targets[i].Net, targets[i].Mask)
 	}
 	return routing.Plan{
 		Adapter:     ad.Name,
-		IfIndex:     adapterIndex(ad),
+		IfIndex:     a.routeAdapterIndex(ad),
+		InterfaceIP: routing.InterfaceIP(a.Route.Gateway, ad.IPv4, ad.Masks),
+		Identity:    routeIdentityOf(ad),
 		Targets:     targets,
 		Gateway:     a.Route.Gateway,
 		KeepDefault: a.Route.KeepDefault,
@@ -1547,68 +1610,50 @@ func firstMask(masks []string) string {
 	return masks[0]
 }
 
-// adapterIndex returns the adapter's IPv4 interface index, asking netsh when
-// the adapter list did not report one.
-func adapterIndex(ad netcfg.Adapter) int {
+// routeAdapterIndex returns the adapter's IPv4 interface index, asking netsh
+// when the adapter list did not report one.
+func (a *App) routeAdapterIndex(ad netcfg.Adapter) int {
 	if ad.Index > 0 {
 		return ad.Index
+	}
+	if a.Route.ifIndex != nil {
+		return a.Route.ifIndex(ad)
 	}
 	return routing.InterfaceIndex(ad.Name)
 }
 
-// loadRouteTable loads `route print -4` asynchronously and parses structured entries.
+// loadRouteTable loads `route print -4` asynchronously, parses structured
+// entries for the manager tab and re-checks the preview against them.
 func (a *App) loadRouteTable() {
+	if a.main == nil {
+		text, err := a.routeReader()()
+		if err != nil {
+			a.setStatus("✗ " + err.Error())
+			return
+		}
+		a.applyRouteTable(text)
+		a.Route.Tab = 1
+		a.setStatus(fmt.Sprintf("✓ 已读取 IPv4 路由表（共 %d 条路由）", len(a.Route.Entries)))
+		return
+	}
 	a.async("正在读取 IPv4 路由表…", func() (string, error) {
-		table, err := routing.Table()
+		text, err := a.routeReader()()
 		if err != nil {
 			return "", err
 		}
-		entries := routing.ParseTable(table)
+		entries := routing.ParseTable(text)
 		a.post(func() {
-			a.Route.Output = table
-			a.Route.Entries = entries
+			a.applyRouteTable(text)
 			a.Route.Tab = 1
 		})
 		return fmt.Sprintf("已读取 IPv4 路由表（共 %d 条路由）", len(entries)), nil
 	})
 }
 
-// applyRoute runs the split route plan.
-func (a *App) applyRoute() {
-	ad := a.currentAdapter()
-	if ad.Name == "" {
-		a.setStatus("✗ 没有可用的网卡")
-		return
-	}
-	plan, targets := a.buildRoutePlan(ad)
-	if err := plan.Validate(); err != nil {
-		a.setStatus("✗ " + err.Error())
-		return
-	}
-	site := a.profileLocation()
-	sysName := a.Form.Computer
-	note := routeApplyNote(targets)
-	a.async("正在配置内网分流路由…", func() (string, error) {
-		ran, output, err := routing.Apply(plan)
-		if err != nil {
-			return output, err
-		}
-		table, _ := routing.Table()
-		entries := routing.ParseTable(table)
-		logTargets := make([]store.RouteLogTarget, len(targets))
-		for i, t := range targets {
-			logTargets[i] = store.RouteLogTarget{Net: t.Net, Mask: t.Mask, Direct: t.Direct}
-		}
-		_ = a.store.AppendLog(store.LogRoutes(time.Now(), site, sysName, plan.Adapter, logTargets, plan.Gateway, note))
-		summary := "已执行：" + strings.Join(ran, "；")
-		a.post(func() {
-			a.Route.Output = output + "\n" + table
-			a.Route.Entries = entries
-			a.Route.Done = true
-		})
-		return summary, nil
-	})
-}
+// applyRoute runs the split route plan the user saw, through the executor
+// that checks the table, reads every step back and compensates a failure
+// (see route_apply.go).
+func (a *App) applyRoute() { a.applyRouteWith(false) }
 
 // routeApplyNote is the log note of an applied split route: the one line the
 // batch script wrote for a direct network, and a count when several networks

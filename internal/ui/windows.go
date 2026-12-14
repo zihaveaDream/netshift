@@ -187,8 +187,11 @@ func (a *App) openRoute() {
 }
 
 // seedRouteTargets prepares the split-routing state for the window: the
-// default selection the first time, the mask dropdown aligned with the mask
-// field, and a preview computed from the current adapter.
+// default selection the first time — the first candidate network, the
+// default route kept unless the user asks otherwise — the mask dropdown
+// aligned with the mask field, a preview computed from the current adapter
+// and, with a window, a table read that checks the preview against the live
+// table once it completes.
 func (a *App) seedRouteTargets() {
 	ad := a.currentAdapter()
 	if len(a.Route.Targets) == 0 && strings.TrimSpace(a.Route.Net) == "" {
@@ -202,6 +205,10 @@ func (a *App) seedRouteTargets() {
 		a.Route.MaskChoice = maskLabel(a.Route.Mask)
 		a.Route.NetChoice = "（手动填写）"
 		a.Route.Gateway = routing.GatewayFor(ad.Gateways, a.savedGatewayForLocation(), first)
+		// The default route stays unless the user unticks the box: the
+		// batch script's delete-everything default took the other adapter's
+		// default route down with it more than once.
+		a.Route.KeepDefault = true
 	} else {
 		if a.Route.Mask == "" {
 			a.Route.Mask = "255.255.255.0"
@@ -214,6 +221,9 @@ func (a *App) seedRouteTargets() {
 		}
 	}
 	a.computeRoute()
+	if a.main != nil {
+		a.refreshRoutePreview()
+	}
 }
 
 // openLog shows the operation log viewer.
