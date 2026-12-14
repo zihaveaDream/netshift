@@ -140,7 +140,7 @@ func TestCompareAddressesPairByPair(t *testing.T) {
 	if len(items) != 2 || items[1].State != StateDiffer || items[1].Actual != "" || items[1].Detail != "" {
 		t.Errorf("missing address item = %+v", items)
 	}
-	if got := d.differences(); !strings.Contains(got, "地址 目标 10.0.0.5/255.255.255.128，当前 无") {
+	if got := d.Differences(); !strings.Contains(got, "地址 目标 10.0.0.5/255.255.255.128，当前 无") {
 		t.Errorf("differences = %q", got)
 	}
 }

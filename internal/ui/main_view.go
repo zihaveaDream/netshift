@@ -42,19 +42,7 @@ func (a *App) MainView(c *ui.Context) {
 			a.showVirtualVPN()
 		}
 	}
-	if a.Conflict.DialogOpen {
-		detail := fmt.Sprintf("目标 IP %s 已被局域网内其他主机占用。", a.Conflict.Result.IP)
-		if a.Conflict.Result.MAC != "" {
-			detail += fmt.Sprintf("\n占用设备 MAC：%s（ARP 探测）", a.Conflict.Result.MAC)
-		} else {
-			detail += fmt.Sprintf("\n主机有 ICMP 应答（%d ms）", a.Conflict.Result.RTT.Milliseconds())
-		}
-		detail += "\n\n继续写入可能导致 IP 地址冲突，确定仍然应用吗？"
-		res := ui.AlertDialog(c, &a.Conflict.DialogOpen, "检测到 IP 地址冲突", detail, "取消修改", "仍然应用")
-		if res == 1 {
-			a.executeApplyReq(a.Conflict.PendingReq, a.Conflict.PendingProfile)
-		}
-	}
+	a.applyDialogs(c)
 }
 
 // virtualShowDialogText explains what showing the virtual and VPN adapters
