@@ -42,6 +42,13 @@ func Table() (string, error) {
 	return netcfg.Run(`route print -4`)
 }
 
+// liveRun and liveTable are what an Executor without injected functions
+// uses: the real commands.
+var (
+	liveRun   Runner                 = netcfg.Run
+	liveTable func() (string, error) = Table
+)
+
 // Delete removes the given route entry from the Windows routing table.
 func Delete(e RouteEntry) (string, error) {
 	cmd, err := DeleteCommand(e)

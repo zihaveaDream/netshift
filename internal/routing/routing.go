@@ -141,6 +141,7 @@ func ParseTarget(input, fallbackMask string) (Target, error) {
 type Plan struct {
 	Adapter     string
 	IfIndex     int
+	InterfaceIP string // the adapter's address the gateway is reached through; the routing table names an interface by it
 	Net         string
 	Mask        string
 	Direct      bool // the network is the adapter's own: reach it directly
