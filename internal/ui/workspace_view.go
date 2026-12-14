@@ -381,6 +381,7 @@ func (a *App) draftPanel(c *ui.Context) {
 			} else {
 				ui.Text(c, "尚未修改过，暂无手动回退快照").FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 			}
+			quickChip(c, "整组复制", false, func() { a.copyQuickFillGroup(c) }).Tooltip("复制地址/掩码（含附加地址）、全部网关与全部 DNS；智能粘贴可原样精确回填")
 			quickChip(c, "回退到上次快照", !hasSnap2 || a.busyNow(), a.rollbackSnapshot).Tooltip("把网卡恢复为上次修改前保存的快照")
 			quickChip(c, "查看配置历史", false, a.openSnapshotHistory).Tooltip("按网卡 GUID 的完整配置历史：对比、恢复与临时配置")
 		})

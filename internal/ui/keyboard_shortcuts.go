@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -17,12 +18,35 @@ type keyboardHooks struct {
 	save            func()
 }
 
+// 主窗只有两个 DNS 输入框，快填还会替换其余服务器，撤销时需一起恢复。
+type formUndo struct {
+	form     Form
+	extraDNS []AddressRow
+}
+
+func (a *App) undoSnapshot() formUndo {
+	var extra []AddressRow
+	if len(a.Adv.DNS) > 2 {
+		extra = a.Adv.DNS[2:]
+	}
+	return formUndo{form: a.Form, extraDNS: extra}
+}
+
+func (s formUndo) equal(other formUndo) bool {
+	return s.form == other.form && slices.Equal(s.extraDNS, other.extraDNS)
+}
+
+func (s formUndo) clone() formUndo {
+	s.extraDNS = slices.Clone(s.extraDNS)
+	return s
+}
+
 // keyboardState keeps the main form's undo history and the keyboard focus
 // state that shortcuts rely on. The history stores whole Form snapshots so
 // Ctrl+Z restores every field of the last edit in one step.
 type keyboardState struct {
-	undo        []Form
-	last        Form
+	undo        []formUndo
+	last        formUndo
 	initialized bool
 	suppress    bool // the next frame's programmatic change starts a new baseline
 	hooks       *keyboardHooks
@@ -34,7 +58,7 @@ type keyboardState struct {
 func (a *App) resetFormUndo() {
 	a.work.ipEditing, a.work.maskEditing = false, false
 	a.keys.undo = nil
-	a.keys.last = a.Form
+	a.keys.last = a.undoSnapshot().clone()
 	a.keys.initialized = true
 	a.keys.suppress = true
 }
@@ -43,30 +67,27 @@ func (a *App) resetFormUndo() {
 // that changed since the last frame (a text field, a radio or a chip) pushes
 // the previous form onto the undo stack.
 func (a *App) recordFormUndoTick() {
-	if !a.keys.initialized {
-		a.keys.last = a.Form
+	now := a.undoSnapshot()
+	if !a.keys.initialized || a.keys.suppress {
 		a.keys.initialized = true
-		return
-	}
-	if a.keys.suppress {
 		a.keys.suppress = false
-		a.keys.last = a.Form
+		a.keys.last = now.clone()
 		return
 	}
-	if a.Form != a.keys.last {
+	if !now.equal(a.keys.last) {
 		a.pushFormUndo(a.keys.last)
-		a.keys.last = a.Form
+		a.keys.last = now.clone()
 	}
 }
 
-func (a *App) pushFormUndo(f Form) {
+func (a *App) pushFormUndo(f formUndo) {
 	const limit = 50
-	if n := len(a.keys.undo); n > 0 && a.keys.undo[n-1] == f {
+	if n := len(a.keys.undo); n > 0 && a.keys.undo[n-1].equal(f) {
 		return
 	}
 	a.keys.undo = append(a.keys.undo, f)
 	if len(a.keys.undo) > limit {
-		a.keys.undo = append([]Form(nil), a.keys.undo[len(a.keys.undo)-limit:]...)
+		a.keys.undo = slices.Clone(a.keys.undo[len(a.keys.undo)-limit:])
 	}
 }
 
@@ -79,7 +100,8 @@ func (a *App) undoFormEdit() bool {
 	}
 	prev := a.keys.undo[n-1]
 	a.keys.undo = a.keys.undo[:n-1]
-	a.Form = prev
+	a.Form = prev.form
+	a.Adv.DNS = append(make([]AddressRow, 2), prev.extraDNS...)
 	a.keys.last = prev
 	a.keys.suppress = true
 	a.syncFormToAdvanced()

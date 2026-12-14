@@ -361,15 +361,9 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		dnsField("首选 DNS:", &a.Form.DNS1, "192.168.1.1", liveForm.DNS1)
 		dnsField("备用 DNS:", &a.Form.DNS2, "8.8.8.8", liveForm.DNS2)
 
-		// Quick preset chips for mask & popular DNS servers.
-		ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "快填:").FontSize(hintSize).TextColor(colLabel).SingleLine()
-			quickChip(c, "/24", auto, func() { a.Form.Mask = "255.255.255.0" })
-			quickChip(c, "/16", auto, func() { a.Form.Mask = "255.255.0.0" })
-			quickChip(c, "阿里DNS", dnsOff, func() { a.Form.DNS1 = "223.5.5.5"; a.Form.DNS2 = "223.6.6.6" })
-			quickChip(c, "114DNS", dnsOff, func() { a.Form.DNS1 = "114.114.114.114"; a.Form.DNS2 = "114.114.115.115" })
-			quickChip(c, "Google", dnsOff, func() { a.Form.DNS1 = "8.8.8.8"; a.Form.DNS2 = "8.8.4.4" })
-		})
+		// Quick preset chips: built-in masks/DNS stay first, followed by
+		// recent and custom quick fills and the management entry.
+		a.quickFillRow(c, auto, dnsOff)
 
 		// Conflict pre-check toggle, DHCP history & manual conflict check shortcuts.
 		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {

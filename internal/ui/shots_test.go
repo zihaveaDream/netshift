@@ -178,6 +178,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"route-wizard", 900, 720, app.RouteWizardView},
 		{"environments", 1020, 720, app.EnvironmentsView},
 		{"appearance", 780, 720, app.AppearanceView},
+		{"quickfill", 720, 720, app.QuickFillView},
 		{"advanced-ip", advW, advH, app.AdvancedView},
 		{"advanced-gw", advW, advH, app.AdvancedView},
 		{"advanced-dns", advW, advH, app.AdvancedView},

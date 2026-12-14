@@ -23,6 +23,7 @@ type workspaceState struct {
 	ipEditing    bool
 	maskEditing  bool
 	Layout       workspaceLayout
+	Quick        quickFillState
 	LeftScroll   ui.ScrollState
 	RightScroll  ui.ScrollState
 	SingleScroll ui.ScrollState
