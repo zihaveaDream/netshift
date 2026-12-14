@@ -320,6 +320,54 @@ func TestDHCPHistoryMergeKeepsOrderAndDNS(t *testing.T) {
 	}
 }
 
+// TestDHCPHistoryCountSurvivesLimitTrim checks the acquisition summary and
+// count stay cumulative when the limit cuts old records through the cached
+// fast path: the representative shifts with the cut, is not mistaken for a
+// dropped one, and the next forced record keeps counting from the stored
+// total.
+func TestDHCPHistoryCountSurvivesLimitTrim(t *testing.T) {
+	h := NewDHCPHistory()
+	base := time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)
+	e := guidLease("G-1", "以太网", "10.0.0.5", base)
+	for i := 0; i < 10; i++ {
+		e.At = base.Add(time.Duration(i) * time.Minute)
+		if !h.Record(e, true) {
+			t.Fatalf("record %d refused", i)
+		}
+	}
+	if err := h.SetLimit(5, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Entries) != 5 || h.Entries[0].EffectiveCount() != 10 || !h.Entries[0].EffectiveFirstAt().Equal(base) {
+		t.Fatalf("after trim: %d entries, top count %d first %v", len(h.Entries), h.Entries[0].EffectiveCount(), h.Entries[0].EffectiveFirstAt())
+	}
+	// Another forced acquisition: the count continues from 10, not 6 or 1.
+	e.At = base.Add(30 * time.Minute)
+	if !h.Record(e, true) {
+		t.Fatal("record after trim refused")
+	}
+	if len(h.Entries) != 5 || h.Entries[0].EffectiveCount() != 11 || !h.Entries[0].EffectiveFirstAt().Equal(base) {
+		t.Errorf("after the next record: %d entries, top count %d first %v", len(h.Entries), h.Entries[0].EffectiveCount(), h.Entries[0].EffectiveFirstAt())
+	}
+	// A different configuration trimmed away loses its summary, and coming
+	// back starts its own count from 1.
+	other := guidLease("G-2", "WLAN", "10.1.0.1", base)
+	h.Record(other, true)
+	third := guidLease("G-3", "以太网 2", "10.2.0.1", base.Add(time.Minute))
+	h.Record(third, true)
+	if err := h.SetLimit(1, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Entries) != 1 || h.Entries[0].GUID != "G-3" {
+		t.Fatalf("limit 1 kept %+v, want only G-3", h.Entries)
+	}
+	other.At = base.Add(time.Hour)
+	h.Record(other, true)
+	if top := h.Entries[0]; top.EffectiveCount() != 1 || !top.EffectiveFirstAt().Equal(base.Add(time.Hour)) {
+		t.Errorf("trimmed configuration resumed with count %d first %v, want 1 and its own time", top.EffectiveCount(), top.EffectiveFirstAt())
+	}
+}
+
 // TestDHCPHistoryForcedReacquisitionRaisesCount checks a forced record adds
 // its own audit record while raising the configuration's cumulative count
 // and keeping its first time, and a passive refresh does neither.

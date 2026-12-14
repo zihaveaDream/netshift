@@ -150,6 +150,52 @@ func TestLoadDHCPHistoryMigrationBackupFailureBlocksWrites(t *testing.T) {
 	}
 }
 
+// TestSaveDHCPHistoryOverOldFileMigratesFirst checks a first save from a
+// fresh store over an old-structure file also makes the verified exclusive
+// pre-migration backup before replacing it, and refuses to write when that
+// backup cannot be made.
+func TestSaveDHCPHistoryOverOldFileMigratesFirst(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir)
+	at := time.Date(2026, 12, 14, 10, 0, 0, 0, time.Local)
+	s.now = func() time.Time { return at }
+	raw := []byte(oldSchemaJSON)
+	if err := os.WriteFile(s.DHCPHistoryPath(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := model.NewDHCPHistory()
+	h.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "10.0.0.1", At: at, Source: "自动检测"}, true)
+	// Blocked backup: the old file is not overwritten.
+	blocked := migrationNames(s, at)
+	for _, name := range blocked {
+		if err := os.Mkdir(name, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveDHCPHistory(h); err == nil || !strings.Contains(err.Error(), "已阻止写入") {
+		t.Fatalf("save over old file without backup = %v, want refusal", err)
+	}
+	if got, err := os.ReadFile(s.DHCPHistoryPath()); err != nil || !bytes.Equal(got, raw) {
+		t.Errorf("the old file changed without a backup: %v", err)
+	}
+	for _, name := range blocked {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveDHCPHistory(h); err != nil {
+		t.Fatalf("save after unblocking: %v", err)
+	}
+	if got, err := os.ReadFile(s.dhcpMigrationBackupPath(at)); err != nil || !bytes.Equal(got, raw) {
+		t.Errorf("migration backup does not hold the old bytes: %v", err)
+	}
+	loaded, err := s.LoadDHCPHistory()
+	if err != nil || loaded.Schema != model.DHCPHistorySchema || len(loaded.Entries) != 1 {
+		t.Errorf("after migration: schema %d, %d entries, %v", loaded.Schema, len(loaded.Entries), err)
+	}
+}
+
+// of an old UTF-16 file is the file's own bytes, not the decoded text.
 // TestLoadDHCPHistoryUTF16MigrationBackupIsExact checks the migration backup
 // of an old UTF-16 file is the file's own bytes, not the decoded text.
 func TestLoadDHCPHistoryUTF16MigrationBackupIsExact(t *testing.T) {

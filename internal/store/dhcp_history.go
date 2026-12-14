@@ -285,6 +285,22 @@ func (s *Store) SaveDHCPHistory(h model.DHCPHistory) error {
 			s.saved = nil
 		}
 	}
+	// A first save over an old-structure file this store never loaded still
+	// migrates safely: the old bytes are backed up exclusively and verified
+	// before the new structure replaces them.
+	if s.saved == nil {
+		if raw, err := os.ReadFile(s.DHCPHistoryPath()); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			text := strings.TrimPrefix(netcfg.DecodeText(raw), "\ufeff")
+			var probe struct {
+				Schema int `json:"schema"`
+			}
+			if json.Unmarshal([]byte(text), &probe) == nil && probe.Schema < model.DHCPHistorySchema {
+				if err := s.backupDHCPMigration(raw); err != nil {
+					return fmt.Errorf("%s 结构迁移前的备份无法写入或核对失败（%v），已阻止写入以免覆盖原文件", DHCPHistoryFile, err)
+				}
+			}
+		}
+	}
 	h = h.NormalizedCopy()
 	if s.saved != nil && model.SameHistoryContent(s.saved.history(), h) && s.historyFileUnchanged() {
 		return nil

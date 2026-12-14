@@ -534,6 +534,7 @@ func (h *DHCPHistory) trim(validated bool) {
 	if h.idx != nil && !(validated || sameAdapters(h.Entries, h.idx.snap)) {
 		h.idx = nil
 	}
+	oldLen := len(h.Entries)
 	h.Entries = h.Entries[:lim]
 	if h.idx == nil {
 		return
@@ -541,8 +542,11 @@ func (h *DHCPHistory) trim(validated bool) {
 	// The caches were right for the entries; drop what the cut took: the
 	// latest leases beyond the new end, the texts beyond it, the adapters
 	// that lost their last entry and the last filter. A configuration
-	// summary whose representative was cut keeps its cumulative numbers.
+	// summary whose representative is still present shifts its offset from
+	// the end by the number cut; one whose representative was cut loses its
+	// summary (its newest record is gone, so all its records are gone).
 	idx := h.idx
+	excess := oldLen - lim
 	idx.snap = idx.snap[:lim]
 	for k, i := range idx.latest {
 		if i >= lim {
@@ -556,12 +560,13 @@ func (h *DHCPHistory) trim(validated bool) {
 	}
 	for k, st := range idx.configs {
 		if st.repFromEnd >= 0 {
-			i := len(h.Entries) - 1 - st.repFromEnd
-			if i >= 0 {
-				// The newest record of this configuration was cut, so all of
-				// its records were: drop the summary too.
+			oldIdx := oldLen - 1 - st.repFromEnd
+			if oldIdx < 0 || oldIdx >= lim {
 				delete(idx.configs, k)
+				continue
 			}
+			st.repFromEnd -= excess
+			idx.configs[k] = st
 		}
 	}
 	if idx.texts != nil {
@@ -785,7 +790,7 @@ func (h *DHCPHistory) prepend(entry DHCPHistoryEntry, idx *dhcpIndex) {
 		}
 		st.records++
 		st.rep = copied
-		st.repFromEnd = 0
+		st.repFromEnd = len(h.Entries) - 1
 		idx.configs[key] = st
 	}
 	if idx.texts != nil {

@@ -193,7 +193,10 @@ func (a *App) endDHCPWait(gen uint64) {
 }
 
 // dhcpHistoryEntry turns an adapter's current DHCP lease into a history
-// entry under source.
+// entry under source. The adapter's GUID is kept as its identity (a rename
+// keeps it); the DHCP server and lease expiry come from the isolated
+// read-only system reader and stay empty/zero when it cannot read them, so
+// the window says 未知 rather than guessing.
 func dhcpHistoryEntry(ad netcfg.Adapter, source string, at time.Time) model.DHCPHistoryEntry {
 	ip := ad.UsableIPv4()
 	mask := firstMask(ad.Masks)
@@ -203,6 +206,7 @@ func dhcpHistoryEntry(ad netcfg.Adapter, source string, at time.Time) model.DHCP
 			break
 		}
 	}
+	leaseInfo := dhcpLeaseDetailsFor(ad.GUID)
 	return model.DHCPHistoryEntry{
 		At:          at,
 		Adapter:     ad.Name,
@@ -213,6 +217,9 @@ func dhcpHistoryEntry(ad netcfg.Adapter, source string, at time.Time) model.DHCP
 		Gateway:     firstOr(ad.Gateways),
 		DNS:         append([]string(nil), ad.DNS...),
 		Source:      source,
+		GUID:        strings.TrimSpace(ad.GUID),
+		Server:      strings.TrimSpace(leaseInfo.Server),
+		ExpiresAt:   leaseInfo.ExpiresAt,
 	}
 }
 

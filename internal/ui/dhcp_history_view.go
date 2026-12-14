@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -22,10 +23,21 @@ const dhcpHistoryPageSize = 50
 // dhcpHistoryRow is one entry of the history with its index in the full list,
 // so a row's buttons act on the right entry whatever the filter shows. The
 // entry itself is the record's identity: a button drawn for it finds it again
-// by record, even when a refresh has moved it since.
+// by record, even when a refresh has moved it since. When 合并同配置展示 is on
+// a row is one configuration: entry is its newest record, firstAt/lastAt and
+// count carry the group's summary, and indices/entries list every record of
+// the group (newest first).
 type dhcpHistoryRow struct {
-	index int
-	entry model.DHCPHistoryEntry
+	index       int
+	entry       model.DHCPHistoryEntry
+	firstAt     time.Time
+	lastAt      time.Time
+	count       int
+	merged      bool
+	indices     []int
+	entries     []model.DHCPHistoryEntry
+	favorites   int
+	allFavorite bool
 }
 
 // loadDHCPHistory reads the history from disk into the app and seeds the
@@ -78,20 +90,64 @@ func (a *App) dhcpHistoryAdapterOptions() []string {
 	return append(out, adapters...)
 }
 
-// filteredDHCPHistory returns the entries the window shows: those of the
-// selected adapter whose search text (see model.DHCPHistoryEntry.SearchText)
-// contains the query, case-insensitively. The history answers from its index,
-// so a frame costs one lookup, not a scan; the rows carry the entry's index
-// in the full list.
-func (a *App) filteredDHCPHistory() []dhcpHistoryRow {
+// dhcpHistoryFilteredIndices returns the indices in the history that pass
+// the query, adapter and 只看收藏 filters, newest first.
+func (a *App) dhcpHistoryFilteredIndices() []int {
 	adapter := strings.TrimSpace(a.DHCPHist.AdapterFilter)
 	if adapter == dhcpAdapterFilterAll {
 		adapter = ""
 	}
 	idx := a.dhcpHistory.Filter(a.DHCPHist.Query, adapter)
-	out := make([]dhcpHistoryRow, len(idx))
-	for i, j := range idx {
-		out[i] = dhcpHistoryRow{index: j, entry: a.dhcpHistory.Entries[j]}
+	if !a.DHCPHist.FavoritesOnly {
+		return idx
+	}
+	out := make([]int, 0, len(idx))
+	for _, j := range idx {
+		if j >= 0 && j < len(a.dhcpHistory.Entries) && a.dhcpHistory.Entries[j].Favorite {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// filteredDHCPHistory returns the entries the window shows: those of the
+// selected adapter whose search text (see model.DHCPHistoryEntry.SearchText)
+// contains the query, case-insensitively, optionally only favorites, and when
+// 合并同配置展示 is on one row per configuration (see MergeConfigs). The
+// history answers from its index, so a frame costs one lookup, not a scan; the
+// rows carry the entry's index in the full list.
+func (a *App) filteredDHCPHistory() []dhcpHistoryRow {
+	indices := a.dhcpHistoryFilteredIndices()
+	if a.DHCPHist.MergeSameConfig {
+		groups := a.dhcpHistory.MergeConfigs(indices)
+		out := make([]dhcpHistoryRow, len(groups))
+		for i, g := range groups {
+			rep := g.Entry
+			rep.FirstAt, rep.LastAt, rep.Count = g.FirstAt, g.LastAt, g.Count
+			row := dhcpHistoryRow{entry: rep, firstAt: g.FirstAt, lastAt: g.LastAt, count: g.Count,
+				merged: true, indices: g.Indices, favorites: g.Favorites, allFavorite: g.AllFavorite}
+			if len(g.Indices) > 0 {
+				row.index = g.Indices[0]
+			}
+			row.entries = make([]model.DHCPHistoryEntry, 0, len(g.Indices))
+			for _, j := range g.Indices {
+				if j >= 0 && j < len(a.dhcpHistory.Entries) {
+					row.entries = append(row.entries, a.dhcpHistory.Entries[j])
+				}
+			}
+			out[i] = row
+		}
+		return out
+	}
+	out := make([]dhcpHistoryRow, len(indices))
+	for i, j := range indices {
+		e := a.dhcpHistory.Entries[j]
+		row := dhcpHistoryRow{index: j, entry: e, firstAt: e.EffectiveFirstAt(), lastAt: e.EffectiveLastAt(),
+			count: e.EffectiveCount(), indices: []int{j}, entries: []model.DHCPHistoryEntry{e}, allFavorite: e.Favorite}
+		if e.Favorite {
+			row.favorites = 1
+		}
+		out[i] = row
 	}
 	return out
 }
@@ -101,9 +157,10 @@ func (a *App) filteredDHCPHistory() []dhcpHistoryRow {
 // the first page; a list that shrank clamps the page to its last one.
 func (a *App) dhcpHistoryPage(total int) (start, end int) {
 	s := &a.DHCPHist
-	if s.Query != s.pageQuery || s.AdapterFilter != s.pageFilter {
+	if s.Query != s.pageQuery || s.AdapterFilter != s.pageFilter || s.MergeSameConfig != s.pageMerge || s.FavoritesOnly != s.pageFav {
 		s.Page = 0
 		s.pageQuery, s.pageFilter = s.Query, s.AdapterFilter
+		s.pageMerge, s.pageFav = s.MergeSameConfig, s.FavoritesOnly
 	}
 	pages := (total + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize
 	if pages < 1 {
@@ -141,6 +198,9 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				panelHeader(c, "记录上限与筛选", 0, func() {
 					pill(c, a.dhcpHistoryCountLabel(), colInfo, colInfoBg, colInfoBorder)
+					if favs := a.dhcpHistoryFavoriteCount(); favs > 0 {
+						pill(c, fmt.Sprintf("收藏 %d 条（不参与裁剪）", favs), colWarn, colWarnBg, colWarnBorder)
+					}
 				}, func() {
 					formRow(c, "保留上限:", func() {
 						inlineField(c, &a.DHCPHist.LimitText, 84, rowH-2, bodySize).Disabled(a.DHCPHist.Unlimited || a.busyNow())
@@ -156,10 +216,14 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 						primaryButton(c, "保存上限", 92, a.saveDHCPHistoryLimit).Disabled(a.busyNow())
 					})
 					formRow(c, "筛选记录:", func() {
-						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC 或来源筛选").Grow(1)
+						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC、GUID、服务器或备注筛选").Grow(1)
 						ui.Select(c, &a.DHCPHist.AdapterFilter, options).Width(200).Height(rowH - 2).FontSize(bodySize)
 					})
-					hint(c, "上限为任意正整数（如 100、1000、10000），勾选「无限制」则永不裁剪；快捷值立即生效。")
+					formRow(c, "显示选项:", func() {
+						ui.Checkbox(c, &a.DHCPHist.MergeSameConfig, "合并同配置展示").FontSize(bodySize)
+						ui.Checkbox(c, &a.DHCPHist.FavoritesOnly, "只看收藏").FontSize(bodySize)
+					})
+					hint(c, "上限为任意正整数（如 100、1000、10000），勾选「无限制」则永不裁剪；快捷值立即生效。收藏的记录永不裁剪；首次/最近时间与获取次数按同一网卡同一配置累计，被动刷新不会增加次数。")
 					note(c, a.dhcpHistoryErr)
 				})
 				a.dhcpHistoryListPanel(c, rows)
@@ -182,6 +246,24 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 			a.clearDHCPHistory()
 		}
 	}
+	if a.DHCPHist.ConfirmExport {
+		path := a.DHCPHist.PendingExport
+		res := ui.AlertDialog(c, &a.DHCPHist.ConfirmExport, "确认覆盖导出文件",
+			fmt.Sprintf("文件已存在：\n%s\n\n覆盖后该文件原有内容将被替换，确定覆盖吗？", path),
+			"取消", "确认覆盖")
+		switch res {
+		case 1:
+			a.DHCPHist.PendingExport = ""
+			a.writeDHCPExport(path, a.dhcpFilteredEntries())
+		case 0:
+			a.DHCPHist.PendingExport = ""
+			a.setStatus("已取消导出，原文件保持不变")
+		default:
+			if !a.DHCPHist.ConfirmExport {
+				a.DHCPHist.PendingExport = ""
+			}
+		}
+	}
 }
 
 // dhcpHistoryListPanel draws the entries: a header row with the filter's
@@ -198,13 +280,24 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 	)
 	start, end := a.dhcpHistoryPage(len(rows))
 	headerRight := func() {
-		filtered := strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll
-		if filtered && len(a.dhcpHistory.Entries) > 0 {
+		rawCount := len(a.dhcpHistoryFilteredIndices())
+		filtered := strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll || a.DHCPHist.FavoritesOnly
+		if a.DHCPHist.MergeSameConfig && len(a.dhcpHistory.Entries) > 0 {
+			pill(c, fmt.Sprintf("筛选出 %d 条 · 合并为 %d 组", rawCount, len(rows)), colWarn, colWarnBg, colWarnBorder)
+		} else if filtered && len(a.dhcpHistory.Entries) > 0 {
 			pill(c, fmt.Sprintf("筛选出 %d 条", len(rows)), colWarn, colWarnBg, colWarnBorder)
-			quickChip(c, "复制筛选", false, func() { a.copyFilteredDHCPHistory(c, rows) })
+		}
+		if len(a.dhcpHistory.Entries) > 0 {
+			if filtered {
+				quickChip(c, "复制筛选", false, func() { a.copyFilteredDHCPHistory(c, rows) })
+			}
+			quickChip(c, "导出筛选", false, a.startDHCPExport)
+		}
+		if filtered && len(a.dhcpHistory.Entries) > 0 {
 			quickChip(c, "清除筛选", false, func() {
 				a.DHCPHist.Query = ""
 				a.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
+				a.DHCPHist.FavoritesOnly = false
 			})
 		}
 		if pages := (len(rows) + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize; pages > 1 {
@@ -248,34 +341,73 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 	}).Grow(1)
 }
 
-// dhcpHistoryRow draws one entry as a two-line card on the table columns.
+// dhcpHistoryRow draws one entry (or one merged configuration) as a card:
+// the table columns on top, then the acquisition summary, DHCP server and
+// expiry (未知 shown explicitly), GUID and note, then the row's actions. The
+// top line keeps the original columns and buttons so the layout grid stays
+// the same.
 func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, colIP, colGw, colAction float32) {
 	e := row.entry
-	ui.Row(c.Key("dhcp:"+e.Key())).Height(44).PaddingX(6).Gap(6).
-		AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-		ui.Column(c).Width(colTime).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, e.At.Format("2006-01-02 15:04:05")).FontSize(hintSize).TextColor(colText).
-				SingleLine().Ellipsis("…").MinWidth(0)
-			ui.Text(c, emptyDash(e.Source)).FontSize(hintSize).TextColor(colTextMuted).
-				SingleLine().Ellipsis("…").MinWidth(0).Tooltip("来源：" + e.Source)
+	ui.Column(c.Key("dhcp:"+e.Key())).PaddingX(6).Gap(3).
+		Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+		ui.Row(c).Height(40).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Width(colTime).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, e.At.Format("2006-01-02 15:04:05")).FontSize(hintSize).TextColor(colText).
+					SingleLine().Ellipsis("…").MinWidth(0)
+				ui.Text(c, emptyDash(e.Source)).FontSize(hintSize).TextColor(colTextMuted).
+					SingleLine().Ellipsis("…").MinWidth(0).Tooltip("来源：" + e.Source)
+			})
+			ui.Column(c).Width(colIf).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, e.Adapter).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
+				ui.Text(c, e.AdapterType).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+			})
+			ui.Column(c).Width(colIP).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, e.IP).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
+				ui.Text(c, dhcpMaskLabel(e.Mask)).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+			})
+			ui.Text(c, emptyDash(e.Gateway)).Width(colGw).FontSize(hintSize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
+			ui.Text(c, emptyDash(strings.Join(e.DNS, ", "))).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colText).
+				SingleLine().Ellipsis("…").MinWidth(0).Tooltip("DNS（按顺序）：" + strings.Join(e.DNS, ", "))
+			ui.Row(c).Width(colAction).Gap(4).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+				quickChip(c, "填入静态", a.busyNow(), func() { a.fillStaticFromDHCP(e) }).
+					Tooltip("将该记录的 IP / 掩码 / 网关 / 全部 DNS 填入主界面并切为「使用以下地址」")
+				quickChip(c, "复制", false, func() { a.copyDHCPEntry(c, e) })
+				if row.merged && len(row.entries) > 1 {
+					dangerChip(c, "删除", a.busyNow(), func() { a.deleteDHCPRows(row) })
+				} else {
+					dangerChip(c, "删除", a.busyNow(), func() { a.deleteDHCPEntry(e) })
+				}
+			})
 		})
-		ui.Column(c).Width(colIf).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, e.Adapter).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
-			ui.Text(c, e.AdapterType).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+		// Acquisition summary, DHCP server and lease expiry, with 未知 shown
+		// explicitly when the lease does not carry them.
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, dhcpSummaryText(row)).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
+				SingleLine().Ellipsis("…").Tooltip(dhcpSummaryText(row))
+			ui.Text(c, dhcpLeaseInfoText(e)).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
+				SingleLine().Ellipsis("…").Tooltip(dhcpLeaseInfoText(e))
+			ui.Spacer(c).Grow(1)
+			if row.allFavorite {
+				quickChip(c, "取消收藏", a.busyNow(), func() { a.toggleDHCPFavorite(row) }).Tooltip("收藏的记录不参与上限裁剪")
+			} else {
+				quickChip(c, "收藏", a.busyNow(), func() { a.toggleDHCPFavorite(row) }).Tooltip("收藏的记录不参与上限裁剪")
+			}
+			quickChip(c, "备注", a.busyNow(), func() { a.startDHCPNoteEdit(row) })
+			quickChip(c, "存为方案", a.busyNow(), func() { a.saveDHCPAsProfile(row, false) })
 		})
-		ui.Column(c).Width(colIP).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, e.IP).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
-			ui.Text(c, dhcpMaskLabel(e.Mask)).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			meta := "GUID: " + dhcpGUIDText(e) + " · 备注: " + emptyDash(e.Note)
+			ui.Text(c, meta).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colTextMuted).
+				SingleLine().Ellipsis("…").Tooltip(meta)
 		})
-		ui.Text(c, emptyDash(e.Gateway)).Width(colGw).FontSize(hintSize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
-		ui.Text(c, emptyDash(strings.Join(e.DNS, ", "))).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colText).
-			SingleLine().Ellipsis("…").MinWidth(0).Tooltip("DNS：" + strings.Join(e.DNS, ", "))
-		ui.Row(c).Width(colAction).Gap(4).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-			quickChip(c, "填入静态", a.busyNow(), func() { a.fillStaticFromDHCP(e) }).
-				Tooltip("将该记录的 IP / 掩码 / 网关 / DNS 填入主界面并切为「使用以下地址」")
-			quickChip(c, "复制", false, func() { a.copyDHCPEntry(c, e) })
-			dangerChip(c, "删除", a.busyNow(), func() { a.deleteDHCPEntry(e) })
-		})
+		if a.DHCPHist.NoteEditKey == e.Key() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "备注:").FontSize(hintSize).TextColor(colLabel)
+				inlineField(c, &a.DHCPHist.NoteText, 320, rowH-4, bodySize).Grow(1)
+				primaryButton(c, "保存备注", 84, func() { a.saveDHCPNote(row) }).Disabled(a.busyNow())
+				button(c, "取消", 64, func() { a.cancelDHCPNoteEdit() })
+			})
+		}
 	})
 }
 
@@ -343,7 +475,10 @@ func (a *App) saveDHCPHistoryLimit() {
 }
 
 // fillStaticFromDHCP puts a record's lease into the main window as a static
-// configuration, ready to apply.
+// configuration, ready to apply: address, mask, gateway and every DNS server
+// in the recorded order. The status says the lease is a historical snapshot
+// (how old it is, whether its recorded expiry has passed, or that the expiry
+// is unknown) so the user checks the address is still assigned.
 func (a *App) fillStaticFromDHCP(e model.DHCPHistoryEntry) {
 	if a.isLoading() {
 		a.setStatus("⚠ 数据尚未加载完成，暂不能填入主界面")
@@ -354,17 +489,29 @@ func (a *App) fillStaticFromDHCP(e model.DHCPHistoryEntry) {
 	a.Form.Mask = strings.TrimSpace(e.Mask)
 	a.Form.Gateway = strings.TrimSpace(e.Gateway)
 	a.Form.DNS1, a.Form.DNS2 = "", ""
-	if len(e.DNS) > 0 {
-		a.Form.DNS1 = e.DNS[0]
+	dns := make([]string, 0, len(e.DNS))
+	for _, d := range e.DNS {
+		if d = strings.TrimSpace(d); d != "" {
+			dns = append(dns, d)
+		}
 	}
-	if len(e.DNS) > 1 {
-		a.Form.DNS2 = e.DNS[1]
+	if len(dns) > 0 {
+		a.Form.DNS1 = dns[0]
+	}
+	if len(dns) > 1 {
+		a.Form.DNS2 = dns[1]
 	}
 	a.loadAdvancedFromForm()
+	// Keep the third and later servers in order: the advanced DNS table is
+	// what the request and profile builders read, not only the two form slots.
+	for _, d := range dns[minInt(2, len(dns)):] {
+		a.Adv.DNS = append(a.Adv.DNS, AddressRow{Value: d})
+	}
 	msg := fmt.Sprintf("✓ 已将 %s 填入主界面静态 IP，确认后点「应用配置」", a.Form.IP)
 	if ad, ok := a.currentAdapterOK(); ok && e.Adapter != "" && e.Adapter != ad.Name {
 		msg += fmt.Sprintf("（记录来自网卡 %s，当前网卡为 %s）", e.Adapter, ad.Name)
 	}
+	msg += dhcpLeaseAgeText(e, time.Now())
 	a.setStatus(msg)
 }
 
@@ -383,6 +530,23 @@ func dhcpHistoryEntryText(e model.DHCPHistoryEntry) string {
 	fmt.Fprintf(&b, "DNS：%s\n", emptyDash(strings.Join(e.DNS, ", ")))
 	fmt.Fprintf(&b, "MAC：%s\n", emptyDash(macaddr.Format(e.MAC)))
 	fmt.Fprintf(&b, "来源：%s", emptyDash(e.Source))
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "GUID：%s\n", dhcpGUIDText(e))
+	fmt.Fprintf(&b, "首次获取：%s\n", dhcpTimeText(e.EffectiveFirstAt()))
+	fmt.Fprintf(&b, "最近获取：%s\n", dhcpTimeText(e.EffectiveLastAt()))
+	fmt.Fprintf(&b, "获取次数：%d\n", e.EffectiveCount())
+	server := strings.TrimSpace(e.Server)
+	if server == "" {
+		server = "未知"
+	}
+	expiry := "未知"
+	if !e.ExpiresAt.IsZero() {
+		expiry = e.ExpiresAt.Format("2006-01-02 15:04:05")
+	}
+	fmt.Fprintf(&b, "DHCP 服务器：%s\n", server)
+	fmt.Fprintf(&b, "租约到期：%s\n", expiry)
+	fmt.Fprintf(&b, "备注：%s\n", emptyDash(e.Note))
+	fmt.Fprintf(&b, "收藏：%s", map[bool]string{true: "是", false: "否"}[e.Favorite])
 	return b.String()
 }
 
