@@ -6,11 +6,16 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"netshift/internal/netcfg"
 )
+
+// logReadMu serializes tail reads: background log reads from different
+// generations must not race on the remembered tail or the read budget.
+var logReadMu sync.Mutex
 
 // The knobs of a tail read, variables so tests can shrink them.
 var (
@@ -50,6 +55,8 @@ type LogTail struct {
 // are cut with a marker. A missing file is not an error and yields no lines.
 // The result is remembered for LastLogTail.
 func (s *Store) ReadLogTail(maxLines int) (LogTail, error) {
+	logReadMu.Lock()
+	defer logReadMu.Unlock()
 	tail := LogTail{TotalLines: -1}
 	f, err := os.Open(s.LogPath())
 	if err != nil {
@@ -389,6 +396,8 @@ func sizeText(n int64) string {
 // and the trailing line breaks dropped, for exporting it. A file larger than
 // logWholeMaxBytes is refused: the error says so. A missing file is "".
 func (s *Store) ReadWholeLog() (string, error) {
+	logReadMu.Lock()
+	defer logReadMu.Unlock()
 	f, err := os.Open(s.LogPath())
 	if err != nil {
 		if os.IsNotExist(err) {
