@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,7 +34,9 @@ func hostsBackupPath(path string, version int) string {
 	return fmt.Sprintf("%s-%d", hostsBackupBase(path), version)
 }
 
-// ListHostsBackups lists versioned backups next to path, newest version first.
+// ListHostsBackups lists regular versioned backup files next to path,
+// newest version first. Directories, symlinks and unrelated files are not
+// listed, so a restore target can never be a non-regular or foreign file.
 func ListHostsBackups(path string) ([]HostsBackup, error) {
 	if path == "" {
 		path = DefaultHostsPath()
@@ -49,7 +52,7 @@ func ListHostsBackups(path string) ([]HostsBackup, error) {
 	}
 	var out []HostsBackup
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		name := e.Name()
@@ -67,7 +70,7 @@ func ListHostsBackups(path string) ([]HostsBackup, error) {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		out = append(out, HostsBackup{
@@ -80,6 +83,42 @@ func ListHostsBackups(path string) ([]HostsBackup, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Version > out[j].Version })
 	return out, nil
+}
+
+func sameHostsBackupPath(a, b string) bool {
+	as, err1 := filepath.Abs(filepath.Clean(a))
+	bs, err2 := filepath.Abs(filepath.Clean(b))
+	if err1 == nil {
+		a = as
+	}
+	if err2 == nil {
+		b = bs
+	}
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
+}
+
+// CheckHostsBackup verifies that backup is the regular versioned backup file
+// corresponding to path and version, and returns its frozen content
+// fingerprint.
+func CheckHostsBackup(path string, backup HostsBackup) (HostsFingerprint, error) {
+	if path == "" {
+		path = DefaultHostsPath()
+	}
+	if backup.Version < 1 {
+		return HostsFingerprint{}, fmt.Errorf("备份版本无效：v%d", backup.Version)
+	}
+	expected := hostsBackupPath(path, backup.Version)
+	if !sameHostsBackupPath(backup.Path, expected) {
+		return HostsFingerprint{}, fmt.Errorf("所选备份 %s 不是 hosts 的 v%d 版本备份文件", backup.Path, backup.Version)
+	}
+	_, fp, err := inspectHostsFile(backup.Path)
+	if err != nil {
+		return HostsFingerprint{}, err
+	}
+	if !fp.Exists || !fp.Regular {
+		return HostsFingerprint{}, fmt.Errorf("所选备份 %s 不是常规版本文件", backup.Path)
+	}
+	return fp, nil
 }
 
 func maxHostsBackupVersion(path string) int {
@@ -142,11 +181,23 @@ func writeExclusiveVerifiedHosts(path string, raw []byte, perm os.FileMode) erro
 	return nil
 }
 
-// writeHostsBytesAtomic writes want into a temporary file in the same
-// directory, verifies the read-back bytes, preserves perm and replaces path
-// atomically. On any failure the temporary file is removed and the original
-// target is untouched.
-func writeHostsBytesAtomic(path string, want []byte, perm os.FileMode) error {
+// Test injection points for publish/read-back failures; production uses the
+// real file operations.
+var (
+	hostsBeforePublishHook func(tmpPath string)
+	hostsReadAfterPublish  = os.ReadFile
+)
+
+// writeHostsBytesAtomic writes want into an exclusive temporary file in the
+// same directory, verifies its read-back bytes, runs beforePublish (the last
+// external-change check), then publishes it with platform-native semantics:
+// existing targets are replaced through ReplaceFileW on Windows (preserving
+// the original DACL/attributes and reporting ACL merge errors), while a new
+// target is created exclusively without replacing anything that appeared.
+// Pre-publish failures leave the original target untouched; a post-publish
+// read-back failure returns ErrHostsPublishedVerify because the target was
+// already replaced.
+func writeHostsBytesAtomic(path string, want []byte, perm os.FileMode, existed bool, beforePublish func() error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".netshift-hosts-*.tmp")
 	if err != nil {
@@ -180,57 +231,110 @@ func writeHostsBytesAtomic(path string, want []byte, perm os.FileMode) error {
 	if !bytes.Equal(back, want) {
 		return fmt.Errorf("hosts 临时文件回读校验失败，原文件未改动")
 	}
-	if err := os.Chmod(tmpName, perm); err != nil {
-		return fmt.Errorf("设置 hosts 权限失败，原文件未改动：%w", err)
+	if hook := hostsBeforePublishHook; hook != nil {
+		hook(tmpName)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if beforePublish != nil {
+		if err := beforePublish(); err != nil {
+			return err
+		}
+	}
+	if err := publishHostsTemp(tmpName, path, existed, perm); err != nil {
 		return fmt.Errorf("替换 hosts 文件失败，原文件未改动：%w", err)
 	}
 	committed = true
-	back, err = os.ReadFile(path)
+	back, err = hostsReadAfterPublish(path)
 	if err != nil {
-		return fmt.Errorf("回读 hosts 文件失败：%w", err)
+		return fmt.Errorf("%w：%v", ErrHostsPublishedVerify, err)
 	}
 	if !bytes.Equal(back, want) {
-		return fmt.Errorf("hosts 文件回读校验不一致")
+		return fmt.Errorf("%w：回读内容与写入不一致", ErrHostsPublishedVerify)
 	}
 	return nil
 }
 
-// RestoreHostsBackup restores the raw bytes of a versioned backup. Before
-// replacing the current file it creates a fresh versioned backup of the
-// current bytes; any backup/write/verification failure leaves the current
-// hosts file whole.
+// RestoreHostsBackup restores the raw bytes of a versioned backup. It freezes
+// the current target and selected backup fingerprints at call time and runs
+// the same pre-publish final re-check as the checked UI flow.
 func RestoreHostsBackup(path string, backup HostsBackup) error {
 	if path == "" {
 		path = DefaultHostsPath()
 	}
-	raw, err := os.ReadFile(backup.Path)
+	targetFP, err := FingerprintHostsFile(path)
+	if err != nil {
+		return fmt.Errorf("读取当前 hosts 指纹失败，未恢复：%w", err)
+	}
+	backupFP, err := CheckHostsBackup(path, backup)
+	if err != nil {
+		return err
+	}
+	return RestoreHostsBackupChecked(path, backup, targetFP, backupFP)
+}
+
+// RestoreHostsBackupChecked restores backup only if it is still the regular
+// versioned file with expectedBackup fingerprint and the current target still
+// matches expectedTarget, re-checking both immediately before publishing.
+func RestoreHostsBackupChecked(path string, backup HostsBackup, expectedTarget, expectedBackup HostsFingerprint) error {
+	if path == "" {
+		path = DefaultHostsPath()
+	}
+	if backup.Version < 1 {
+		return fmt.Errorf("备份版本无效：v%d", backup.Version)
+	}
+	if !sameHostsBackupPath(backup.Path, hostsBackupPath(path, backup.Version)) {
+		return fmt.Errorf("所选备份 %s 不是 hosts 的 v%d 版本备份文件", backup.Path, backup.Version)
+	}
+	raw, backupNow, err := inspectHostsFile(backup.Path)
 	if err != nil {
 		return fmt.Errorf("读取 hosts 备份失败，当前文件未改动：%w", err)
 	}
+	if !backupNow.Exists || !backupNow.Regular {
+		return fmt.Errorf("所选备份 %s 不是常规版本文件，当前文件未改动", backup.Path)
+	}
+	if !backupNow.Equal(expectedBackup) {
+		return fmt.Errorf("%w（备份 v%d，当前文件未改动）", ErrHostsBackupChanged, backup.Version)
+	}
+	currentRaw, targetNow, err := inspectHostsFile(path)
+	if err != nil {
+		return fmt.Errorf("读取当前 hosts 失败，未恢复：%w", err)
+	}
+	if targetNow.Exists && !targetNow.Regular {
+		return fmt.Errorf("%s 不是常规 hosts 文件，不能恢复", path)
+	}
+	if !targetNow.Equal(expectedTarget) {
+		return fmt.Errorf("%w（确认后当前文件发生变化，未恢复）", ErrHostsChanged)
+	}
 	perm := os.FileMode(0o644)
-	if st, err := os.Stat(path); err == nil {
-		if st.IsDir() {
-			return fmt.Errorf("%s 是一个目录，不能恢复 hosts", path)
-		}
-		perm = st.Mode().Perm()
-		currentRaw, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return fmt.Errorf("读取当前 hosts 失败，未恢复：%w", rerr)
+	if targetNow.Exists {
+		if st, err := os.Stat(path); err == nil {
+			perm = st.Mode().Perm()
+		} else if !os.IsNotExist(err) {
+			return err
 		}
 		if _, berr := writeHostsBackup(path, currentRaw); berr != nil {
 			return fmt.Errorf("恢复前备份当前 hosts 失败，未恢复：%w", berr)
 		}
-	} else if !os.IsNotExist(err) {
-		return err
 	} else if bst, err := os.Stat(backup.Path); err == nil {
 		perm = bst.Mode().Perm()
 	}
-	if err := writeHostsBytesAtomic(path, raw, perm); err != nil {
-		return err
+	beforePublish := func() error {
+		_, fpNow, err := inspectHostsFile(path)
+		if err != nil {
+			return fmt.Errorf("发布前复查 hosts 文件失败：%w", err)
+		}
+		if !fpNow.Equal(expectedTarget) {
+			return fmt.Errorf("%w（发布前复查发现当前文件变化，未恢复）", ErrHostsChanged)
+		}
+		_, bfp, err := inspectHostsFile(backup.Path)
+		if err != nil {
+			return fmt.Errorf("发布前复查 hosts 备份失败：%w", err)
+		}
+		if !bfp.Exists || !bfp.Regular || !bfp.Equal(expectedBackup) {
+			return fmt.Errorf("%w（发布前复查发现备份变化，未恢复）", ErrHostsBackupChanged)
+		}
+		return nil
 	}
-	return nil
+	return writeHostsBytesAtomic(path, raw, perm, targetNow.Exists, beforePublish)
 }
 
 func encodeUTF16Hosts(text string, little bool) []byte {

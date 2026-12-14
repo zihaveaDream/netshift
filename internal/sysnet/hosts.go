@@ -20,6 +20,68 @@ import (
 // never overwritten and the draft stays in memory.
 var ErrHostsChanged = errors.New("hosts 文件已被外部修改，未覆盖；请先重新读取后再保存")
 
+// ErrHostsBackupChanged reports that the selected backup changed after the
+// user's confirmation snapshot, so the restore is refused.
+var ErrHostsBackupChanged = errors.New("所选 hosts 备份在确认后发生变化，未恢复")
+
+// ErrHostsPublishedVerify reports that the replacement was published to the
+// target but the post-publish read-back failed. Unlike pre-publish failures,
+// the target file has already changed and callers must not claim it is intact.
+var ErrHostsPublishedVerify = errors.New("hosts 文件已发布，但发布后回读校验失败")
+
+// HostsFingerprint freezes the identity and content of a hosts file or
+// backup. Fingerprints are compared before publishing so an external change
+// made after load/confirmation is never overwritten.
+type HostsFingerprint struct {
+	Exists  bool
+	Regular bool
+	Size    int64
+	SHA256  [32]byte
+}
+
+// Equal reports whether two fingerprints describe the same file state.
+func (f HostsFingerprint) Equal(other HostsFingerprint) bool {
+	return f.Exists == other.Exists && f.Regular == other.Regular && f.Size == other.Size && f.SHA256 == other.SHA256
+}
+
+// inspectHostsFile reads path only when it is a regular file. A missing path
+// yields a zero Exists fingerprint; a symlink/directory yields Exists=true,
+// Regular=false so callers can reject it without following the link.
+func inspectHostsFile(path string) ([]byte, HostsFingerprint, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, HostsFingerprint{}, nil
+		}
+		return nil, HostsFingerprint{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, HostsFingerprint{Exists: true, Regular: false, Size: info.Size()}, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, HostsFingerprint{}, err
+	}
+	return raw, HostsFingerprint{Exists: true, Regular: true, Size: int64(len(raw)), SHA256: sha256.Sum256(raw)}, nil
+}
+
+// FingerprintHostsFile returns the current content fingerprint of path. A
+// missing file is not an error (Exists false); a directory or symlink is
+// rejected as not a regular file.
+func FingerprintHostsFile(path string) (HostsFingerprint, error) {
+	if path == "" {
+		path = DefaultHostsPath()
+	}
+	_, fp, err := inspectHostsFile(path)
+	if err != nil {
+		return HostsFingerprint{}, err
+	}
+	if fp.Exists && !fp.Regular {
+		return fp, fmt.Errorf("%s 不是常规文件", path)
+	}
+	return fp, nil
+}
+
 // DefaultHostsPath returns the Windows system hosts file path.
 func DefaultHostsPath() string {
 	root := os.Getenv("SystemRoot")
@@ -734,36 +796,45 @@ func (hf *HostFile) Save() error {
 	if err := hf.Validate(); err != nil {
 		return err
 	}
-	if err := hf.CheckExternal(); err != nil {
+	path := hf.Path
+	currentRaw, frozen, err := inspectHostsFile(path)
+	if err != nil {
+		return fmt.Errorf("读取 hosts 原文件失败，未写入：%w", err)
+	}
+	if frozen.Exists && !frozen.Regular {
+		return fmt.Errorf("%s 不是常规 hosts 文件，不能保存", path)
+	}
+	if err := hf.checkBaseline(frozen); err != nil {
 		return err
 	}
-	path := hf.Path
-	var currentRaw []byte
 	var perm os.FileMode = 0o644
-	st, statErr := os.Stat(path)
-	if statErr == nil {
-		if st.IsDir() {
-			return fmt.Errorf("%s 是一个目录，不能作为 hosts 文件保存", path)
+	if frozen.Exists {
+		if st, err := os.Stat(path); err == nil {
+			perm = st.Mode().Perm()
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("读取 hosts 文件状态失败，未写入：%w", err)
 		}
-		perm = st.Mode().Perm()
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("读取 hosts 原文件失败，未写入：%w", err)
-		}
-		currentRaw = raw
-	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("读取 hosts 文件状态失败，未写入：%w", statErr)
 	}
 	want, err := hf.renderBytes()
 	if err != nil {
 		return err
 	}
-	if currentRaw != nil {
+	if frozen.Exists {
 		if _, err := writeHostsBackup(path, currentRaw); err != nil {
 			return fmt.Errorf("创建 hosts 备份失败，未覆盖原文件：%w", err)
 		}
 	}
-	if err := writeHostsBytesAtomic(path, want, perm); err != nil {
+	beforePublish := func() error {
+		_, now, err := inspectHostsFile(path)
+		if err != nil {
+			return fmt.Errorf("发布前复查 hosts 文件失败：%w", err)
+		}
+		if !now.Equal(frozen) {
+			return fmt.Errorf("%w（发布前复查发现变化，已取消写入）", ErrHostsChanged)
+		}
+		return nil
+	}
+	if err := writeHostsBytesAtomic(path, want, perm, frozen.Exists, beforePublish); err != nil {
 		return err
 	}
 	updated := parseHostsRaw(path, want, hf.encoding, false)
@@ -775,6 +846,19 @@ func (hf *HostFile) Save() error {
 	return nil
 }
 
+func (hf *HostFile) checkBaseline(fp HostsFingerprint) error {
+	if !hf.baselineValid {
+		return nil
+	}
+	if fp.Exists != hf.baselineExists || !fp.Regular && fp.Exists {
+		return ErrHostsChanged
+	}
+	if hf.baselineExists && (fp.Size != hf.baselineSize || fp.SHA256 != hf.baselineHash) {
+		return ErrHostsChanged
+	}
+	return nil
+}
+
 // CheckExternal reports ErrHostsChanged when the file on disk differs from
 // the loaded/saved baseline.
 func (hf *HostFile) CheckExternal() error {
@@ -782,30 +866,14 @@ func (hf *HostFile) CheckExternal() error {
 	if path == "" {
 		path = DefaultHostsPath()
 	}
-	st, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if hf.baselineValid && hf.baselineExists {
-				return ErrHostsChanged
-			}
-			return nil
-		}
-		return err
-	}
-	if st.IsDir() {
-		return fmt.Errorf("%s 是一个目录，不能作为 hosts 文件", path)
-	}
-	raw, err := os.ReadFile(path)
+	_, fp, err := inspectHostsFile(path)
 	if err != nil {
 		return err
 	}
-	if !hf.baselineValid {
-		return nil
+	if fp.Exists && !fp.Regular {
+		return fmt.Errorf("%s 不是常规 hosts 文件", path)
 	}
-	if !hf.baselineExists || sha256.Sum256(raw) != hf.baselineHash {
-		return ErrHostsChanged
-	}
-	return nil
+	return hf.checkBaseline(fp)
 }
 
 // ExternalChanged is the boolean form of CheckExternal for UI banners.
@@ -819,6 +887,47 @@ func (hf *HostFile) ProjectNames() []string {
 		out[i] = g.Project
 	}
 	return out
+}
+
+// Clone returns a deep copy with independent line/entry/raw slices so a
+// background save can work on a frozen draft without racing UI edits.
+func (hf *HostFile) Clone() *HostFile {
+	if hf == nil {
+		return nil
+	}
+	c := *hf
+	c.Entries = make([]HostEntry, len(hf.Entries))
+	copy(c.Entries, hf.Entries)
+	c.origEntries = make([]HostEntry, len(hf.origEntries))
+	copy(c.origEntries, hf.origEntries)
+	c.lines = make([]hostLine, len(hf.lines))
+	for i, l := range hf.lines {
+		c.lines[i] = l
+		c.lines[i].rawLine = append([]byte(nil), l.rawLine...)
+		c.lines[i].rawEnding = append([]byte(nil), l.rawEnding...)
+	}
+	return &c
+}
+
+// SameDraft reports whether two host files render the same draft text.
+func (hf *HostFile) SameDraft(other *HostFile) bool {
+	if hf == nil || other == nil {
+		return hf == nil && other == nil
+	}
+	return hf.Path == other.Path && hf.renderText() == other.renderText()
+}
+
+// AdoptBaselineFrom makes the external-change baseline point at the bytes a
+// separate saved draft just committed, keeping this file's current entries
+// (including newer edits made while the save ran) as the live draft.
+func (hf *HostFile) AdoptBaselineFrom(saved *HostFile) {
+	if hf == nil || saved == nil {
+		return
+	}
+	hf.baselineValid = saved.baselineValid
+	hf.baselineExists = saved.baselineExists
+	hf.baselineSize = saved.baselineSize
+	hf.baselineHash = saved.baselineHash
 }
 
 // ModTime returns the modification time of the backing file, if known.

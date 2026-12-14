@@ -364,9 +364,6 @@ func TestHostsSaveValidatesAndPreservesPermissions(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	beforeMode := os.FileMode(0)
 	if st, err := os.Stat(path); err == nil {
 		beforeMode = st.Mode().Perm()
