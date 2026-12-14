@@ -506,7 +506,9 @@ type App struct {
 	Env EnvironmentState
 	// Appearance is the appearance settings window's state and the active
 	// palette/system-probe boundary (appearance_state.go).
-	Appearance      AppearanceState
+	Appearance AppearanceState
+	// Locale is the interface-language state (locale.go).
+	Locale          LocaleState
 	DataLocation    store.DataLocation
 	confirmDataMove bool
 	// Transfer is the local backup and import preview window's state (transfer_state.go).
