@@ -73,8 +73,9 @@ type Watcher struct {
 	done          chan struct{}
 	stopped       atomic.Bool
 	deliveries    atomic.Int64
-	pollFinger    string
-	pollErrored   bool
+	pollFinger    string // the last good sample
+	pollPrimed    bool   // a good sample was taken at least once
+	pollFailed    bool   // the last sample failed; the next good one is compared with pollFinger
 
 	stopOnce sync.Once
 	stopFn   func() error
@@ -169,16 +170,22 @@ func (w *Watcher) loop() {
 			windowOpen = false
 			w.deliver(w.pending.Swap(0), w.pendingDevice.Swap(false), false)
 		case <-pollC:
-			if fp, err := w.opts.Sample(); err != nil {
-				w.pollErrored = true
-			} else if w.pollErrored || fp != w.pollFinger {
-				// The first sample, and the first after a failed one, set
-				// the fingerprint without a refresh: nothing changed yet.
-				first := w.pollFinger == "" || w.pollErrored
-				w.pollFinger, w.pollErrored = fp, false
-				if !first {
-					w.deliver(uint32(ChangeAddress|ChangeInterface|ChangeRoute), false, true)
-				}
+			// A failed sample changes nothing; the next good one is compared
+			// with the last good one, so a change that happened while the
+			// read was failing still refreshes once it recovers.
+			fp, err := w.opts.Sample()
+			if err != nil {
+				w.pollFailed = true
+				continue
+			}
+			w.pollFailed = false
+			if !w.pollPrimed {
+				w.pollPrimed, w.pollFinger = true, fp
+				continue
+			}
+			if fp != w.pollFinger {
+				w.pollFinger = fp
+				w.deliver(uint32(ChangeAddress|ChangeInterface|ChangeRoute), false, true)
 			}
 		}
 	}

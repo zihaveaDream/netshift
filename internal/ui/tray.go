@@ -36,6 +36,9 @@ func (a *App) SetupTray() {
 // was last built; an unchanged menu is left alone, so a refresh that found
 // nothing new costs no rebuild.
 func (a *App) RefreshTrayMenu() {
+	if a.isClosed() {
+		return
+	}
 	fp := a.trayFingerprint()
 	if fp == a.trayFP {
 		return
@@ -52,8 +55,12 @@ func (a *App) RefreshTrayMenu() {
 	a.tray.SetMenu(menu)
 }
 
-// trayFingerprint is what the tray menu shows: the loading state, the
-// active adapter's identity, and the profiles it lists.
+// trayFingerprint is everything the tray menu shows or would apply: the
+// loading state, the active adapter's identity, and for each listed
+// profile its name, its address mode, and the addresses, gateways and DNS
+// servers a click would write — so a profile edited after the menu was
+// built rebuilds it even when its label did not change. Usage is left out:
+// it changes every click and does not change what the menu applies.
 func (a *App) trayFingerprint() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%v|", a.Loading)
@@ -66,9 +73,22 @@ func (a *App) trayFingerprint() string {
 		if i >= 8 {
 			break
 		}
-		fmt.Fprintf(&b, "%s|%s|%v;", p.Name, p.PrimaryIP(), p.DHCP)
+		fmt.Fprintf(&b, "%s|%s|%s|%v|%v|%v|%v|%v;", p.Name, p.Location, p.Computer, p.DHCP, p.IPv4, p.Masks, p.Gateways, p.DNS)
 	}
 	return b.String()
+}
+
+// applyProfileNamed applies the saved profile named name as it is now, not
+// as it was when the menu item was built: a profile edited in between is
+// applied with its current addresses, gateways and DNS, and one that is
+// gone is refused.
+func (a *App) applyProfileNamed(name string) {
+	p := a.profileNamed(name)
+	if p == nil {
+		a.setStatus("✗ 未找到方案「" + name + "」，未执行")
+		return
+	}
+	a.applyProfile(p.Clone())
 }
 
 func (a *App) showMainWindow() {
@@ -116,15 +136,17 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 			limit = 8
 		}
 		for i := 0; i < limit; i++ {
-			p := a.profiles[i].Clone()
+			// The item remembers the profile's name — its stable identity — and
+			// applies whatever that name holds when it is clicked.
+			name := a.profiles[i].Name
 			sub := "DHCP"
-			if !p.DHCP && p.PrimaryIP() != "" {
-				sub = p.PrimaryIP()
+			if !a.profiles[i].DHCP && a.profiles[i].PrimaryIP() != "" {
+				sub = a.profiles[i].PrimaryIP()
 			}
 			items = append(items, &mygo.MenuItem{
-				Label: fmt.Sprintf("切换方案：%s (%s)", p.Name, sub),
+				Label: fmt.Sprintf("切换方案：%s (%s)", name, sub),
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					a.applyProfile(p)
+					a.applyProfileNamed(name)
 				},
 			})
 		}

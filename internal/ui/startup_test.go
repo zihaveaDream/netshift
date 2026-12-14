@@ -446,10 +446,13 @@ func TestNetworkChangeRefreshesAndInvalidatesOnlyRelatedWindows(t *testing.T) {
 	if len(app.dhcpHistory.Entries) != 2 || app.dhcpHistory.Entries[0].IP != "192.168.1.34" || app.dhcpHistory.Entries[1].IP != "192.168.1.10" {
 		t.Errorf("the new lease was not recorded: %+v", app.dhcpHistory.Entries)
 	}
-	// A routing-table-only change marks the route window alone.
+	// A routing-table-only change is posted to the UI thread: without a
+	// window there is nothing to post to, and the watcher's goroutine never
+	// touches the window map itself.
 	app.lastInvalidated = nil
 	fake.onChange(netcfg.Change{Kinds: netcfg.ChangeRoute})
-	if len(app.lastInvalidated) != 1 || app.lastInvalidated[0] != "route" || src.lists.Load() != lists+1 {
+	time.Sleep(30 * time.Millisecond)
+	if app.lastInvalidated != nil || src.lists.Load() != lists+1 {
 		t.Errorf("route change: invalidated %v, lists %d", app.lastInvalidated, src.lists.Load())
 	}
 	// An unchanged sample redraws nothing.
@@ -534,11 +537,12 @@ func TestRefreshSourceFailureFallsBackAndReports(t *testing.T) {
 	app.Shutdown()
 }
 
-// TestNetworkChangeDuringLoadIsIgnored: a notification that arrives while
-// the first load is still running refreshes nothing — the load lists the
-// adapters itself once the history is in, and a list before that would
-// record leases into a history that was not read yet.
-func TestNetworkChangeDuringLoadIsIgnored(t *testing.T) {
+// TestNetworkChangeDuringLoadIsDeferred: a notification that arrives while
+// the first load is still running lists nothing itself — the load lists the
+// adapters once the history is in, and a list before that would record
+// leases into a history that was not read yet — and is caught up once the
+// load is done.
+func TestNetworkChangeDuringLoadIsDeferred(t *testing.T) {
 	app := NewShell(t.TempDir(), "test")
 	src := &startupSources{host: hostsys.Info{Name: "PC"}, adapters: []netcfg.Adapter{startupAdapter("以太网", "ETH-1", "192.168.1.10", true)}}
 	src.install(app)
@@ -554,9 +558,10 @@ func TestNetworkChangeDuringLoadIsIgnored(t *testing.T) {
 		t.Fatalf("a change during the load listed adapters: lists %d, loading %v", src.lists.Load(), app.Loading)
 	}
 	close(gate)
-	waitUntil(t, "the load", func() bool { return app.Ready() })
-	if src.lists.Load() != 1 {
-		t.Errorf("lists %d, want the load's one", src.lists.Load())
+	waitUntil(t, "the load and its catch-up", func() bool { return app.Ready() && src.lists.Load() >= 2 })
+	time.Sleep(20 * time.Millisecond)
+	if src.lists.Load() != 2 {
+		t.Errorf("lists %d, want the load's and one catch-up", src.lists.Load())
 	}
 	app.Shutdown()
 }

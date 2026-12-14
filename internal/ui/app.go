@@ -348,6 +348,21 @@ type App struct {
 	// reads (see startup.go).
 	src dataSources
 
+	// closed is set by Shutdown: after it nothing applies, writes or posts —
+	// not a refresh, a startup part, a late callback or a tray menu.
+	closed bool
+	// startMu serializes the startup parts' applies, which without a window
+	// run on the readers' goroutines.
+	startMu sync.Mutex
+	// quietInFlight and quietPending bound the quiet refreshes to one read at
+	// a time, with one more for what arrived meanwhile.
+	quietInFlight    bool
+	quietPending     bool
+	changeDuringLoad bool // a change noticed while the first load ran: refreshed once it is done
+	// switchedFrom names the adapter the selection had to leave because it
+	// was gone; the draft typed for it is not carried to the next one.
+	switchedFrom string
+
 	// refreshGen opens a generation per refresh so a slow sample never
 	// overwrites a newer one; lastAdapterFP is what the screen shows.
 	refreshGen      uint64
@@ -458,8 +473,12 @@ func (a *App) refreshAdapters() {
 
 // applyAdapters takes the complete, sorted adapter list and derives the
 // visible one from it and ShowVirtualVPN, keeping the selection when it is
-// still visible — by name, or by GUID when the adapter was renamed — and
-// falling back to the first visible adapter otherwise.
+// still visible — by GUID first, so an adapter that was renamed is followed
+// wherever its name went and a name another interface took is not mistaken
+// for it; by name only when the GUIDs do not tell — and falling back to the
+// first visible adapter otherwise. A selection that had to move is recorded
+// in switchedFrom: the draft typed for the vanished adapter is not the next
+// one's.
 func (a *App) applyAdapters(list []netcfg.Adapter) {
 	a.adaptersErr = ""
 	a.allAdapters = list
@@ -471,21 +490,20 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 	// whole list comes back only in that case, so compare lengths, not the
 	// visible and hidden counts, which can happen to be equal.
 	a.VirtualFallback = !a.ShowVirtualVPN && hidden > 0 && len(visible) == len(list)
+	previous := a.adapter
 	kept := false
-	if a.adapter != "" {
+	if a.adapterGUID != "" {
 		for _, ad := range visible {
-			if ad.Name == a.adapter {
+			if ad.GUID != "" && ad.GUID == a.adapterGUID {
+				a.adapter = ad.Name
 				kept = true
 				break
 			}
 		}
 	}
-	if !kept && a.adapterGUID != "" {
-		// The selected adapter was renamed: its GUID still says which one
-		// the user picked, so the selection follows the new name.
+	if !kept && a.adapter != "" {
 		for _, ad := range visible {
-			if ad.GUID != "" && ad.GUID == a.adapterGUID {
-				a.adapter = ad.Name
+			if ad.Name == a.adapter && (ad.GUID == "" || a.adapterGUID == "") {
 				kept = true
 				break
 			}
@@ -497,9 +515,14 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 		} else {
 			a.adapter = ""
 		}
+		if previous != "" {
+			a.switchedFrom = previous
+		}
 	}
 	if ad, ok := a.currentAdapterOK(); ok {
 		a.adapterGUID = ad.GUID
+	} else {
+		a.adapterGUID = ""
 	}
 	a.adapterLabel = a.adapterChoice()
 	// Every list that reaches the app is a chance to pick up a lease: an
@@ -566,6 +589,7 @@ func (a *App) selectAdapterByLabel(label string) {
 // adoptAdapter loads ad's live settings into the main form, the advanced
 // tables and the subnet calculator.
 func (a *App) adoptAdapter(ad netcfg.Adapter) {
+	a.switchedFrom = ""
 	a.Form.LoadFromAdapter(ad, a.host)
 	a.loadAdvancedFromAdapter(ad)
 	a.Sub.IP = ad.CurrentIP()
@@ -855,10 +879,13 @@ func (a *App) post(fn func()) {
 // Without a window nothing runs: headless callers apply their results
 // themselves.
 func (a *App) postAffecting(windows []string, fn func()) {
-	if a.main == nil {
+	if a.main == nil || a.isClosed() {
 		return
 	}
 	a.main.Update(func() {
+		if a.isClosed() {
+			return
+		}
 		fn()
 		a.invalidateWindows(windows...)
 	})
@@ -868,10 +895,13 @@ func (a *App) postAffecting(windows []string, fn func()) {
 // thread whether it changed anything: the windows are invalidated only when
 // fn reports that it applied.
 func (a *App) postAffectingIf(windows []string, fn func() bool) {
-	if a.main == nil {
+	if a.main == nil || a.isClosed() {
 		return
 	}
 	a.main.Update(func() {
+		if a.isClosed() {
+			return
+		}
 		if fn() {
 			a.invalidateWindows(windows...)
 		}
@@ -923,6 +953,9 @@ func (a *App) invalidateAll() {
 // the first load is still running nothing is started: the data a write
 // depends on is not in yet, and the status bar says so.
 func (a *App) async(label string, work func() (string, error)) {
+	if a.isClosed() {
+		return
+	}
 	if a.isLoading() {
 		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(label, "正在"))
 		return
@@ -1071,17 +1104,27 @@ func (a *App) applyDHCP() {
 
 // applyRefreshedData updates cached adapters/host on the UI thread.
 // When overwriteForm is true (explicit Refresh button), all form fields are
-// reloaded from live adapter values; otherwise static edits in progress are kept.
+// reloaded from live adapter values; otherwise static edits in progress are
+// kept. The list is applied as it is, empty too: a read that came back with
+// no adapters means there are none, and the selection is cleared (a read
+// that failed never gets here). When the selected adapter is gone and the
+// selection moved to another one, the draft typed for the vanished adapter
+// is not carried over silently: the new adapter's live settings fill the
+// form and the status bar says what became of the draft.
 func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overwriteForm bool) {
-	if len(list) > 0 {
-		a.applyAdapters(list)
-	}
+	a.applyAdapters(list)
 	if host.Name != "" {
 		a.host = host
 		a.hostErr = ""
 	}
 	ad, ok := a.currentAdapterOK()
 	if !ok {
+		return
+	}
+	if from := a.switchedFrom; from != "" {
+		draft := strings.TrimSpace(a.Form.IP)
+		a.adoptAdapter(ad)
+		a.setStatus(fmt.Sprintf("⚠ 网卡 [%s] 已不存在，其未提交的修改（IP %s）未应用到 [%s]；已切换到 [%s]，请核对后重新填写", from, emptyDash(draft), ad.Name, ad.Name))
 		return
 	}
 	if overwriteForm {
@@ -1150,6 +1193,13 @@ func (a *App) toggleAdapter(on bool) {
 // that changed; a sample a newer refresh superseded is dropped, so two quick
 // clicks never apply the older one last.
 func (a *App) refreshData() {
+	if a.isClosed() {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，加载完成后会自动读取网卡")
+		return
+	}
 	a.cancelAdapterSync()
 	netcfg.InvalidateClassCache()
 	if a.main == nil {

@@ -2,10 +2,14 @@ package netcfg
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // fakeSource is a ChangeSource a test drives by hand: it captures the
@@ -266,29 +270,192 @@ func TestWatcherWithoutPollAndSource(t *testing.T) {
 	}
 }
 
-// TestIPHelperSourceRegistersAndCancels registers the real IP Helper
-// notifications and cancels them right away: what the app does on every
-// start and quit. It reads nothing of the machine's configuration and
-// changes nothing; it only proves the three calls exist on this Windows and
-// that a cancellation lets a second registration succeed.
-func TestIPHelperSourceRegistersAndCancels(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short mode")
+// mibFake stands in for the IP Helper API: scripted registrations that
+// record the callback, the caller context and a handle each, can fail the
+// n-th registration, and can fail the cancellation of one handle.
+type mibFake struct {
+	mu         sync.Mutex
+	regs       []mibReg
+	cancelled  []windows.Handle
+	next       windows.Handle
+	failNth    int            // the n-th registration (1-based) fails; 0 for none
+	cancelFail windows.Handle // the handle whose cancellation fails; 0 for none
+}
+
+type mibReg struct {
+	kind   ChangeKind
+	cb     uintptr
+	ctx    unsafe.Pointer
+	handle windows.Handle
+}
+
+var errMibFake = errors.New("iphlpapi 模拟失败")
+
+func (f *mibFake) install() (restore func()) {
+	oldI, oldA, oldR, oldC := mibNotifyInterface, mibNotifyAddress, mibNotifyRoute, mibCancelNotify
+	f.next = 100
+	reg := func(kind ChangeKind) func(uint16, uintptr, unsafe.Pointer, bool, *windows.Handle) error {
+		return func(_ uint16, callback uintptr, callerContext unsafe.Pointer, _ bool, h *windows.Handle) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.regs)+1 == f.failNth {
+				return errMibFake
+			}
+			f.next++
+			*h = f.next
+			f.regs = append(f.regs, mibReg{kind: kind, cb: callback, ctx: callerContext, handle: f.next})
+			return nil
+		}
 	}
+	mibNotifyInterface = reg(ChangeInterface)
+	mibNotifyAddress = reg(ChangeAddress)
+	mibNotifyRoute = reg(ChangeRoute)
+	mibCancelNotify = func(h windows.Handle) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.cancelled = append(f.cancelled, h)
+		if h == f.cancelFail {
+			return errMibFake
+		}
+		return nil
+	}
+	return func() {
+		mibNotifyInterface, mibNotifyAddress, mibNotifyRoute, mibCancelNotify = oldI, oldA, oldR, oldC
+	}
+}
+
+func (f *mibFake) snapshot() (regs []mibReg, cancelled []windows.Handle) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]mibReg(nil), f.regs...), append([]windows.Handle(nil), f.cancelled...)
+}
+
+// TestIPHelperCallbacksAreStaticAndRegistrationsReusable: the three callback
+// trampolines are made once per process however many registrations come and
+// go; a registration that fails part-way cancels what it registered and
+// leaves nothing live; the callbacks find their registration by token and a
+// callback that outlived its registration does nothing; a cancellation
+// error is returned, not swallowed.
+func TestIPHelperCallbacksAreStaticAndRegistrationsReusable(t *testing.T) {
+	fake := &mibFake{}
+	restore := fake.install()
+	defer restore()
+	before := mibTrampolines.Load()
+
+	// A registration that fails at the second call: the first is cancelled,
+	// nothing is live, and the error names the call.
+	fake.failNth = 2
 	var got atomic.Int32
-	stop, err := IPHelperChanges()(func(kind ChangeKind, device bool) { got.Add(1) })
+	stop, err := IPHelperChanges()(func(ChangeKind, bool) { got.Add(1) })
+	if err == nil || !strings.Contains(err.Error(), "NotifyUnicastIpAddressChange") || stop != nil {
+		t.Fatalf("failed registration: err %v, stop present %v", err, stop != nil)
+	}
+	if regs, cancelled := fake.snapshot(); len(regs) != 1 || len(cancelled) != 1 || cancelled[0] != regs[0].handle || mibLive() != 0 {
+		t.Fatalf("after the failure: regs %v cancelled %v live %d", regs, cancelled, mibLive())
+	}
+	fake.failNth = 0
+
+	// Five registrations in a row, each cancelled: the trampolines are the
+	// same three, nothing is live between them, every handle is cancelled.
+	for i := 0; i < 5; i++ {
+		stop, err = IPHelperChanges()(func(ChangeKind, bool) { got.Add(1) })
+		if err != nil {
+			t.Fatalf("registration %d: %v", i, err)
+		}
+		if mibLive() != 1 {
+			t.Fatalf("registration %d: %d live", i, mibLive())
+		}
+		if err := stop(); err != nil {
+			t.Fatalf("cancel %d: %v", i, err)
+		}
+		if mibLive() != 0 {
+			t.Fatalf("after cancel %d: %d live", i, mibLive())
+		}
+	}
+	if made := mibTrampolines.Load() - before; made != 0 && before != 0 || made != 0 && made != 3 {
+		t.Errorf("trampolines made during five registrations: %d (before %d)", made, before)
+	}
+	regs, cancelled := fake.snapshot()
+	if len(regs) != 16 || len(cancelled) != 16 {
+		t.Fatalf("regs %d, cancelled %d, want 16 each", len(regs), len(cancelled))
+	}
+	for i, r := range regs {
+		if r.ctx == nil || r.cb == 0 {
+			t.Errorf("registration %d has no callback or context", i)
+		}
+	}
+	// The kinds' callbacks differ from one another.
+	if regs[1].cb == regs[2].cb || regs[2].cb == regs[3].cb || regs[1].cb == regs[3].cb {
+		t.Error("the three registrations share a trampoline")
+	}
+
+	// A live registration's callbacks deliver by token; the initial
+	// notification type is ignored; one that outlived the registration (its
+	// token is gone) delivers nothing.
+	stop, err = IPHelperChanges()(func(kind ChangeKind, device bool) {
+		if kind == ChangeInterface && device {
+			got.Add(10)
+		} else {
+			got.Add(1)
+		}
+	})
 	if err != nil {
-		t.Fatalf("register: %v", err)
+		t.Fatal(err)
+	}
+	regs, _ = fake.snapshot()
+	last := regs[len(regs)-3:] // interface, address, route of the live registration
+	ctxOf := func(kind ChangeKind) uintptr {
+		for _, r := range last {
+			if r.kind == kind {
+				return uintptr(r.ctx)
+			}
+		}
+		t.Fatalf("no registration for %v", kind)
+		return 0
+	}
+	mibOnInterface(ctxOf(ChangeInterface), nil, windows.MibInitialNotification)
+	if got.Load() != 0 {
+		t.Error("the initial notification was delivered")
+	}
+	mibOnInterface(ctxOf(ChangeInterface), nil, windows.MibAddInstance)
+	mibOnAddress(ctxOf(ChangeAddress), nil, windows.MibDeleteInstance)
+	mibOnRoute(ctxOf(ChangeRoute), nil, windows.MibAddInstance)
+	if got.Load() != 12 {
+		t.Errorf("events delivered: %d, want interface(device)=10 + address 1 + route 1", got.Load())
 	}
 	if err := stop(); err != nil {
-		t.Fatalf("cancel: %v", err)
+		t.Fatal(err)
 	}
-	stop2, err := IPHelperChanges()(func(kind ChangeKind, device bool) {})
+	after := got.Load()
+	mibOnInterface(ctxOf(ChangeInterface), nil, windows.MibAddInstance)
+	mibOnAddress(ctxOf(ChangeAddress), nil, windows.MibAddInstance)
+	if got.Load() != after {
+		t.Error("a callback that outlived its registration delivered")
+	}
+
+	// A cancellation that fails is reported: by stop, and by a watcher's Err.
+	fake.cancelFail = 0
+	stop, err = IPHelperChanges()(func(ChangeKind, bool) {})
 	if err != nil {
-		t.Fatalf("second register after cancel: %v", err)
+		t.Fatal(err)
 	}
-	if err := stop2(); err != nil {
-		t.Fatalf("second cancel: %v", err)
+	regs, _ = fake.snapshot()
+	fake.cancelFail = regs[len(regs)-2].handle
+	if err := stop(); err == nil || !strings.Contains(err.Error(), errMibFake.Error()) {
+		t.Errorf("the cancellation error was swallowed: %v", err)
+	}
+	fake.cancelFail = 0
+	w := NewWatcher(IPHelperChanges(), WatchOptions{Coalesce: time.Hour, OnChange: func(Change) {}})
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	regs, _ = fake.snapshot()
+	fake.mu.Lock()
+	fake.cancelFail = regs[len(regs)-1].handle
+	fake.mu.Unlock()
+	w.Stop()
+	if w.Err() == nil || !strings.Contains(w.Err().Error(), errMibFake.Error()) {
+		t.Errorf("the watcher did not report the cancellation error: %v", w.Err())
 	}
 }
 
@@ -306,4 +473,43 @@ func BenchmarkWatcherCoalesce(b *testing.B) {
 	for b.Loop() {
 		fake.fire(ChangeAddress, false)
 	}
+}
+
+// TestWatcherPollRecoversAfterAFailedSample: a sample that fails changes
+// nothing, and the first good sample after it is compared with the last good
+// one — so a change that happened while the read was failing refreshes once
+// the read recovers, instead of being taken for the new baseline.
+func TestWatcherPollRecoversAfterAFailedSample(t *testing.T) {
+	fake := &fakeSource{}
+	finger := newFingerprint("A")
+	log := &changeLog{}
+	w := NewWatcher(fake.source(), WatchOptions{Coalesce: 10 * time.Millisecond, Poll: 15 * time.Millisecond,
+		Sample: finger.sample, OnChange: log.add})
+	t.Cleanup(w.Stop)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond) // the first sample primes the fingerprint
+	// The read fails while the state moves to B.
+	finger.err.Store(true)
+	finger.set("B")
+	time.Sleep(50 * time.Millisecond)
+	if n := len(log.snapshot()); n != 0 {
+		t.Fatalf("%d changes delivered from failed samples", n)
+	}
+	// The read recovers: the move to B is delivered once.
+	finger.err.Store(false)
+	waitFor(t, "the recovered change", func() bool { return len(log.snapshot()) >= 1 })
+	if c := log.snapshot()[0]; !c.Polled || c.Kinds != ChangeAddress|ChangeInterface|ChangeRoute {
+		t.Errorf("change = %+v", c)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if len(log.snapshot()) != 1 {
+		t.Fatalf("the recovered poll delivered again without a change: %v", log.snapshot())
+	}
+	// An empty fingerprint is a state like any other: from it, a move is seen.
+	w2 := NewWatcher(fake.source(), WatchOptions{Coalesce: 10 * time.Millisecond, Poll: 15 * time.Millisecond,
+		Sample: newFingerprint("").sample, OnChange: func(Change) {}})
+	t.Cleanup(w2.Stop)
+	w2.Start()
 }

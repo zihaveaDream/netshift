@@ -20,8 +20,18 @@ const (
 // file holds it — Store.Save has read the new file back by then — makes it
 // the app's list and refreshes the tray. A write that fails leaves
 // a.profiles and the tray as they were and the old file in place; nothing
-// is ever written over ip.dat from memory to make up for a failure.
+// is ever written over ip.dat from memory to make up for a failure. While
+// the first load runs nothing is written: the list in memory is not the
+// file's yet, and saving it would replace the file with a list that lacks
+// every profile the load has not read; after Shutdown nothing is written
+// either.
 func (a *App) commitProfiles(next []model.Profile) error {
+	if a.isClosed() {
+		return fmt.Errorf("程序已退出，未保存")
+	}
+	if a.isLoading() {
+		return fmt.Errorf("数据尚未加载完成，暂不能保存方案")
+	}
 	model.SortProfiles(next)
 	if err := a.store.Save(next); err != nil {
 		return err
