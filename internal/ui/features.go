@@ -514,6 +514,10 @@ func (a *App) countProfileUse(name string) error {
 		return fmt.Errorf("方案 %s 的使用次数未能保存：%w", name, err)
 	}
 	a.profiles = next
+	if err := a.recordProfileUsePref(name); err != nil {
+		return fmt.Errorf("方案 %s 的使用次数已保存，但最近使用偏好未能保存：%w", name, err)
+	}
+	a.RefreshTrayMenu()
 	return nil
 }
 

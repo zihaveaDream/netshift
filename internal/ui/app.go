@@ -254,6 +254,37 @@ type Presets struct {
 	DeleteTarget  string      // the profile it names and removes: the selected profile's original name
 	ConflictOpen  bool        // the name-conflict dialog is open
 	Pending       *presetSave // the save waiting for that dialog's answer
+
+	// Management, filtering and preferences (preset_state_ext.go,
+	// preset_manage.go, preset_recommend.go). Prefs and Rec live in the
+	// independent profile_preferences and recommendations namespaces of
+	// settings.json; the function seams are optional and nil means a.store.
+	TypeFilter      string
+	OnlyFavorites   bool
+	OnlyPinned      bool
+	GroupByLocation bool
+	BatchMode       bool
+	BatchLocation   string
+	Checked         map[string]bool
+	Note            string
+	ColorLabel      string
+	SortLabel       string
+	PrefsLoaded     bool
+	PrefsErr        string
+	Prefs           model.ProfilePreferences
+	PrefsLoad       func() (model.ProfilePreferences, error)
+	PrefsSave       func(model.ProfilePreferences) error
+	RecLoaded       bool
+	RecErr          string
+	Rec             model.RecommendationState
+	RecLoad         func() (model.RecommendationState, error)
+	RecSave         func(model.RecommendationState) error
+	RecOpen         bool
+	RecEnv          recommendationEnvironment
+	RecKey          string
+	RecErrLive      string
+	RecItems        []recommendationItem
+	RecSources      recommendationSources
 }
 
 // presetSave is a save the conflict dialog holds until the user chooses.
@@ -1625,7 +1656,13 @@ func (a *App) saveProfileModel(p model.Profile, oldName string, asNew bool) erro
 	if !replaced {
 		next = append(next, p)
 	}
-	return a.commitProfiles(next)
+	if err := a.commitProfiles(next); err != nil {
+		return err
+	}
+	if target != "" && target != p.Name {
+		a.profileIdentityChanged(target, p.Name)
+	}
+	return nil
 }
 
 // deleteProfile removes the profile named name and persists the list; a
@@ -1641,7 +1678,11 @@ func (a *App) deleteProfile(name string) error {
 	if len(next) == len(a.profiles) {
 		return fmt.Errorf("没有名为「%s」的方案", name)
 	}
-	return a.commitProfiles(next)
+	if err := a.commitProfiles(next); err != nil {
+		return err
+	}
+	a.profileRemoved(name)
+	return nil
 }
 
 // applyProfile applies a saved profile: a plan through submitPlan, from the

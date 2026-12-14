@@ -86,7 +86,11 @@ func (a *App) overwriteRename(p model.Profile, oldName string) error {
 	if !replaced {
 		next = append(next, p)
 	}
-	return a.commitProfiles(next)
+	if err := a.commitProfiles(next); err != nil {
+		return err
+	}
+	a.profileOverwrittenByRename(oldName, p.Name)
+	return nil
 }
 
 // confirmDeleteProfile removes the profile the confirmation named and, when

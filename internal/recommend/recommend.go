@@ -265,7 +265,9 @@ func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.Prof
 				break
 			}
 		}
-		// Success count and recent use.
+		// Success count and recent use. Recent use is the last verified apply
+		// recorded in profile_preferences, not the profile's save time: a
+		// freshly saved configuration has not been used yet.
 		if totalUse > 0 {
 			bonus := totalUse * 2
 			if bonus > 20 {
@@ -275,9 +277,6 @@ func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.Prof
 			c.Reasons = append(c.Reasons, fmt.Sprintf("成功使用 %d 次", totalUse))
 		}
 		recent := pref.LastUsedAt
-		if recent.IsZero() {
-			recent = p.UpdatedAt
-		}
 		if !recent.IsZero() && !now.IsZero() {
 			age := now.Sub(recent)
 			switch {
