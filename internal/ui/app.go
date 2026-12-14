@@ -296,12 +296,37 @@ type presetSave struct {
 
 // SubnetState is the subnet calculator's state.
 type SubnetState struct {
-	IP         string
-	Prefix     float64
-	PrefixText string
-	Manual     bool
-	Info       subnet.Info
-	Err        string
+	IP          string
+	Prefix      float64
+	PrefixText  string
+	MaskText    string
+	Manual      bool
+	MaskEditing bool
+	Info        subnet.Info
+	Note        string
+	Err         string
+
+	MemberIP  string
+	CompareIP string
+	PairA     string
+	PairB     string
+
+	SplitPrefixText string
+	SplitResults    []subnet.Info
+	SplitNote       string
+	SplitErr        string
+
+	RangeStart string
+	RangeEnd   string
+	RangeCIDRs []string
+	RangeNote  string
+	RangeErr   string
+
+	Recent       []store.SubnetRecent
+	RecentLoaded bool
+	RecentErr    string
+	RecentLoad   func() (store.SubnetPrefs, error)
+	RecentSave   func(store.SubnetPrefs) error
 }
 
 // PingState is the C-class ping screen's state.
@@ -1801,16 +1826,10 @@ func (a *App) currentSummary() string {
 	return b.String()
 }
 
-// recalcSubnet refreshes the subnet calculator's result.
-// Also supports CIDR input like "192.168.1.10/24" directly in the IP field.
+// recalcSubnet refreshes the subnet calculator's result: the IP/CIDR field
+// may carry a /prefix or /dotted-mask suffix, otherwise the prefix and mask
+// fields stay linked through PrefixText/MaskText.
 func (a *App) recalcSubnet() {
-	ipStr := strings.TrimSpace(a.Sub.IP)
-	if ip, p, ok := subnet.ParseCIDR(ipStr); ok {
-		a.Sub.IP = ip
-		a.Sub.Prefix = float64(p)
-		a.Sub.PrefixText = strconv.Itoa(p)
-		ipStr = ip
-	}
 	prefix := int(a.Sub.Prefix + 0.5)
 	if prefix < 0 {
 		prefix = 0
@@ -1820,14 +1839,29 @@ func (a *App) recalcSubnet() {
 	}
 	a.Sub.Prefix = float64(prefix)
 	a.Sub.PrefixText = strconv.Itoa(prefix)
-	info, err := subnet.ComputePrefix(ipStr, prefix)
+	a.Sub.MaskText = model.PrefixMask(prefix)
+	ipStr := strings.TrimSpace(a.Sub.IP)
+	ip, p, err := subnet.ParseCalcInput(ipStr, prefix)
 	if err != nil {
 		a.Sub.Err = err.Error()
 		a.Sub.Info = subnet.Info{}
+		a.Sub.Note = ""
+		return
+	}
+	a.Sub.IP = ip
+	a.Sub.Prefix = float64(p)
+	a.Sub.PrefixText = strconv.Itoa(p)
+	a.Sub.MaskText = model.PrefixMask(p)
+	info, err := subnet.ComputePrefix(ip, p)
+	if err != nil {
+		a.Sub.Err = err.Error()
+		a.Sub.Info = subnet.Info{}
+		a.Sub.Note = ""
 		return
 	}
 	a.Sub.Err = ""
 	a.Sub.Info = info
+	a.Sub.Note = subnet.PrefixNote(p)
 }
 
 // startPing probes the /24 network of the ping screen with throttled UI batches
