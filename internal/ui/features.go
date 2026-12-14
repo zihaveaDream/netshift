@@ -628,8 +628,9 @@ func (a *App) countProfileUse(name string) error {
 type AdapterSnapshot struct {
 	ID      string
 	GUID    string
+	Name    string // the connection name the adapter had when the record was taken
 	At      time.Time
-	Request netcfg.Request
+	State   model.ConfigState // the recorded state; its readings decide what a restore may set
 	Summary string
 }
 
@@ -691,7 +692,7 @@ func (a *App) captureSnapshot(adapterName string) {
 	if a.snapshots == nil {
 		a.snapshots = map[string]AdapterSnapshot{}
 	}
-	a.snapshots[adapterName] = AdapterSnapshot{At: a.clock(), Request: stateRequest(ad.Name, state), Summary: state.Summary()}
+	a.snapshots[adapterName] = AdapterSnapshot{GUID: ad.GUID, Name: ad.Name, At: a.clock(), State: state, Summary: state.Summary()}
 }
 
 // cachedAdapter finds the adapter in the lists the last refresh produced.
@@ -716,9 +717,10 @@ func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 
 // rollbackSnapshot restores the adapter to the configuration captured right
 // before the last applied change, as a record of the history when the
-// adapter could be identified, else from the in-memory snapshot. The
-// restore checks the adapter's identity and, for a recorded change, the
-// external changes made since, and reads the result back.
+// adapter could be identified, else from the in-memory snapshot. Either
+// way the adapter is re-read by GUID before the write, the external changes
+// made since are confirmed, and the result is read back; the fields the
+// snapshot could not read a mode for are left alone.
 func (a *App) rollbackSnapshot() {
 	snap, ok := a.currentSnapshot()
 	if !ok {
@@ -731,17 +733,26 @@ func (a *App) rollbackSnapshot() {
 			return
 		}
 	}
-	// A snapshot that lives in memory only: the one-click path as it was,
-	// with the same identity check.
-	live, found := a.cachedAdapter(snap.Request.Adapter)
-	if !found {
-		a.setStatus("✗ 无法回退：网卡 [" + snap.Request.Adapter + "] 已不存在")
+	if err := a.snapshotWritable(); err != nil {
+		a.setStatus("✗ " + err.Error())
 		return
 	}
-	before := model.ConfigState{DHCP: snap.Request.DHCP, IPv4: append([]string(nil), snap.Request.IPv4...), Masks: append([]string(nil), snap.Request.Masks...),
-		Gateways: append([]model.Gateway(nil), snap.Request.Gateways...), DNS: append([]string(nil), snap.Request.DNS...)}
-	rec := &model.Snapshot{Adapter: identityOf(live), At: snap.At, Scope: model.ScopeAll, Source: snapshotSourceChange, Before: before}
-	a.restoreRecord(rec, live, true, snapshotSourceRollback, false)
+	if a.busyNow() {
+		return
+	}
+	// A snapshot that lives in memory only: every recorded field is in
+	// scope, and the same identity check and read-back apply.
+	rec := &model.Snapshot{Adapter: model.AdapterIdentity{GUID: snap.GUID, Name: snap.Name}, At: snap.At, Scope: model.ScopeEverything, Source: snapshotSourceChange, Before: snap.State.Clone()}
+	live, found, err := a.liveAdapterFor(rec)
+	switch {
+	case err != nil:
+		a.setStatus(fmt.Sprintf("✗ 回退前无法读取网卡列表：%v", err))
+		return
+	case !found:
+		a.setStatus(fmt.Sprintf("✗ 无法回退：网卡 [%s] 已不存在或被更换", snap.Name))
+		return
+	}
+	a.restoreRecord(rec, live, snapshotSourceRollback, false)
 }
 
 // localMACSet returns all normalized MAC addresses belonging to this machine so

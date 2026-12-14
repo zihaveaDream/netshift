@@ -657,6 +657,9 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 func TestRollbackSnapshotVerifiesTheRestore(t *testing.T) {
 	app := newTestApp(t)
 	before := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"114.114.114.114"})
+	// The DNS source is a separate reading (A2): with it read as manual the
+	// rollback sets the servers back; unread, a restore leaves the DNS alone.
+	before.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: []string{"114.114.114.114"}}
 	useAdapters(app, []netcfg.Adapter{before})
 	app.captureSnapshot("以太网")
 	// The adapter now holds something else; the rollback puts it back.

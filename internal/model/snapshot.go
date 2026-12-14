@@ -136,22 +136,41 @@ func (cs ConfigState) DNSKnown() bool {
 }
 
 // RestoreSetsDNS reports whether a restore of the state sets the DNS
-// servers: always when their source is known; when it is not, only servers
-// that were recorded, set as they were; never after a failed read, and
-// never "no servers" on an unknown source, which the write would turn into
-// automatic rather than into the nothing it was read as. What a restore
-// does not set it leaves alone.
-func (cs ConfigState) RestoreSetsDNS() bool {
-	if cs.DNSKnown() {
-		return true
+// servers: only when their source was read. Servers without a known source
+// — or after a failed read — are left alone, whatever they are: the list
+// shows servers, not where they come from, and setting them by hand what
+// DHCP handed out would be a change, not a restore.
+func (cs ConfigState) DNSMode() Mode {
+	switch cs.DNSSource {
+	case DNSSourceAuto:
+		return ModeAuto
+	case DNSSourceManual:
+		return ModeManual
 	}
-	return cs.DNSSource != DNSSourceError && len(cs.DNS) > 0
+	return ModeKeep
+}
+
+// RestoreSetsDNS reports whether a restore of the state sets the DNS
+// servers: only when their source was read (DNSMode is not 保持).
+func (cs ConfigState) RestoreSetsDNS() bool { return cs.DNSMode() != ModeKeep }
+
+// MetricSetting is the interface metric a restore of the state applies:
+// automatic, the recorded value, or 保持 when the mode was not read or
+// failed to read.
+func (cs ConfigState) MetricSetting() MetricSetting {
+	switch cs.Metric.Mode {
+	case MetricModeAuto:
+		return MetricSetting{Mode: ModeAuto}
+	case MetricModeManual:
+		return MetricSetting{Mode: ModeManual, Value: cs.Metric.Value}
+	}
+	return MetricSetting{Mode: ModeKeep}
 }
 
 // RestoreScope is the fields a restore of the state can set for sure: the
 // mode, the addresses and the gateways, which the list reads; the DNS
-// servers when RestoreSetsDNS says so; the interface metric when its mode
-// is known. What is not in scope a restore leaves alone, whatever it is.
+// servers when their source was read; the interface metric when its mode
+// was. What is not in scope a restore leaves alone, whatever it is.
 func (cs ConfigState) RestoreScope() Scope {
 	s := ScopeMode | ScopeAddresses | ScopeGateways
 	if cs.RestoreSetsDNS() {
@@ -162,6 +181,12 @@ func (cs ConfigState) RestoreScope() Scope {
 	}
 	return s
 }
+
+// Restorable is the scope of a restore of a change: the fields the change
+// touched, narrowed to the fields the recorded state can vouch for. A
+// DNS-only change restores DNS alone; an address change with an unread DNS
+// source restores the address and leaves the DNS as it is.
+func (s *Snapshot) Restorable() Scope { return s.Scope & s.Before.RestoreScope() }
 
 // Summary is the one line the main window's rollback button shows: the
 // address, or the mode.
@@ -390,37 +415,16 @@ func (h *AdapterHistory) Latest() *Snapshot {
 	return h.Entries[0]
 }
 
-// Add puts s on top of the timeline. A record still in progress gets its
-// outcome from the new record's Before, the state the adapter held right
-// before this change: that is what the earlier change left, as far as
-// anyone read it. And the other way round: when that earlier record knows
-// how the DNS and the metric were set — its target or read-back carries the
-// source — and the servers are the ones the adapter holds now, the new
-// record's Before inherits that knowledge, so a restore of it can set the
-// DNS as it was rather than leave it alone.
+// Add puts s on top of the timeline. A record still waiting for its
+// read-back when the next change comes is closed as 未记录回读: the state
+// it left was never read, so nothing is claimed for it — neither a state
+// nor a verdict — and the DNS source and metric of the new record's Before
+// are whatever was read for it, never inferred from an earlier target.
 func (h *AdapterHistory) Add(s *Snapshot) {
-	donated := false
 	for _, old := range h.Entries {
-		if old.ID == s.ID {
-			continue
-		}
-		// The newest record that knows the source of the servers the adapter
-		// holds now hands that knowledge down, once.
-		if !donated && !s.Before.DNSKnown() {
-			switch {
-			case old.Target != nil && sameServerList(old.Target.DNS, s.Before.DNS):
-				s.Before.DNSSource, s.Before.Metric = old.Target.DNSSource, old.Target.Metric
-				donated = true
-			case old.After != nil && sameServerList(old.After.DNS, s.Before.DNS):
-				s.Before.DNSSource, s.Before.Metric = old.After.DNSSource, old.After.Metric
-				donated = true
-			}
-		}
-		if old.InProgress() {
-			after := s.Before.Clone()
-			after.ReadErr = ""
-			old.After = &after
-			old.Result = "下次变更前读取"
+		if old.ID != s.ID && old.InProgress() {
+			old.After = nil
+			old.Result = "未记录回读"
 			old.DoneAt = s.At
 		}
 	}
@@ -429,6 +433,16 @@ func (h *AdapterHistory) Add(s *Snapshot) {
 		return
 	}
 	h.Entries = append([]*Snapshot{s}, h.Entries...)
+}
+
+// CloneDeep returns a copy that shares no record and no list with h, for a
+// change that is committed only once its file is written.
+func (h *AdapterHistory) CloneDeep() *AdapterHistory {
+	c := &AdapterHistory{Version: h.Version, Adapter: h.Adapter, Keep: h.Keep, Entries: make([]*Snapshot, 0, len(h.Entries))}
+	for _, s := range h.Entries {
+		c.Entries = append(c.Entries, s.Clone())
+	}
+	return c
 }
 
 // UniqueID returns id, or id with "-2", "-3"… appended while a record of
@@ -488,23 +502,6 @@ func (h *AdapterHistory) Locations() []string {
 		if loc := strings.TrimSpace(s.Location); loc != "" && !seen[loc] {
 			seen[loc] = true
 			out = append(out, loc)
-		}
-	}
-	return out
-}
-
-// sameServerList compares two DNS server lists as the adapter list shows
-// them: trimmed, empty ones left out, in order.
-func sameServerList(a, b []string) bool {
-	a, b = trimServers(a), trimServers(b)
-	return sameStrings(a, b)
-}
-
-func trimServers(list []string) []string {
-	var out []string
-	for _, s := range list {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
 		}
 	}
 	return out

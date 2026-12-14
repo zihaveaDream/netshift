@@ -63,13 +63,15 @@ type snapshotEnvelope struct {
 
 // LoadSnapshots reads the history of the adapter id from its file. A
 // missing file is an empty history. A file that does not check out — the
-// checksum differs, it does not parse, or a newer layout wrote it — is
+// checksum differs, it does not parse, a newer layout wrote it, or its
+// history or a record names another adapter than the file's key — is
 // backed up byte for byte under a name of its own, and the error says so;
 // when even the backup cannot be written the error says that too, and
 // SaveSnapshots refuses to write the file until a backup succeeds.
 func (s *Store) LoadSnapshots(id model.AdapterIdentity) (*model.AdapterHistory, error) {
 	empty := model.NewAdapterHistory(id)
-	path, err := s.snapshotFile(SnapshotKey(id.GUID))
+	key := SnapshotKey(id.GUID)
+	path, err := s.snapshotFile(key)
 	if err != nil {
 		return empty, err
 	}
@@ -82,12 +84,14 @@ func (s *Store) LoadSnapshots(id model.AdapterIdentity) (*model.AdapterHistory, 
 	}
 	h, derr := decodeSnapshots(raw)
 	if derr == nil {
+		derr = historyKeyErr(h, key)
+	}
+	if derr == nil {
 		// The GUID is the key; the name is whatever the caller knows the
 		// adapter by now, and the file's when the caller named none.
 		if strings.TrimSpace(id.Name) != "" {
-			h.Adapter = id
-		} else if strings.TrimSpace(h.Adapter.GUID) == "" {
-			h.Adapter.GUID = strings.TrimSpace(id.GUID)
+			h.Adapter.Name = strings.TrimSpace(id.Name)
+			h.Adapter.MAC, h.Adapter.Index, h.Adapter.Description = id.MAC, id.Index, id.Description
 		}
 		return h, nil
 	}
@@ -96,6 +100,21 @@ func (s *Store) LoadSnapshots(id model.AdapterIdentity) (*model.AdapterHistory, 
 		return empty, fmt.Errorf("%s 无法读取（%v），且无法备份（%v）；为避免覆盖后丢失原文件，备份成功前不会写入该文件", filepath.Base(path), derr, berr)
 	}
 	return empty, fmt.Errorf("%s 无法读取（%v），原文件已备份为 %s", filepath.Base(path), derr, filepath.Base(backup))
+}
+
+// historyKeyErr reports a history whose adapter, or any record, is not the
+// adapter the file is kept under: such a file is not this adapter's
+// history, whatever else it says.
+func historyKeyErr(h *model.AdapterHistory, key string) error {
+	if SnapshotKey(h.Adapter.GUID) != key {
+		return fmt.Errorf("历史的网卡 %q 与文件名 %s 不是同一网卡", h.Adapter.GUID, key)
+	}
+	for _, e := range h.Entries {
+		if SnapshotKey(e.Adapter.GUID) != key {
+			return fmt.Errorf("记录 %s 属于网卡 %q，不是 %s 的历史", e.ID, e.Adapter.GUID, key)
+		}
+	}
+	return nil
 }
 
 // decodeSnapshots checks a history file's bytes and parses them.
@@ -178,6 +197,9 @@ func (s *Store) SaveSnapshots(h *model.AdapterHistory) error {
 	h.Version = model.SnapshotVersion
 	if h.Keep <= 0 {
 		h.Keep = model.DefaultSnapshotKeep
+	}
+	if err := historyKeyErr(h, key); err != nil {
+		return fmt.Errorf("未保存：%w", err)
 	}
 	h.Trim()
 	data, err := encodeSnapshots(h)

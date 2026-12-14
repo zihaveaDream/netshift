@@ -90,17 +90,16 @@ func TestConfigStateHelpers(t *testing.T) {
 	if cs.Gateways[0].Addr != "192.168.1.1" {
 		t.Error("Clone shares the gateway list")
 	}
-	// The restore scope: DNS only when its servers can be vouched for — a
-	// known source, or servers that were recorded without a failed read —
-	// never on no servers with an unknown source; the metric only with a
-	// known mode.
+	// The restore scope: DNS only when its source was read — servers without
+	// a known source are left alone, never set by hand; the metric only with
+	// a known mode.
 	base := ScopeMode | ScopeAddresses | ScopeGateways
 	for _, tc := range []struct {
 		state ConfigState
 		want  Scope
 	}{
 		{ConfigState{}, base},
-		{ConfigState{DNS: []string{"223.5.5.5"}}, base | ScopeDNS},
+		{ConfigState{DNS: []string{"223.5.5.5"}}, base},
 		{ConfigState{DNSSource: DNSSourceError, ReadErr: "denied", DNS: []string{"223.5.5.5"}}, base},
 		{ConfigState{DNSSource: DNSSourceAuto}, base | ScopeDNS},
 		{ConfigState{DNSSource: DNSSourceManual, Metric: MetricRecord{Mode: MetricModeAuto}}, base | ScopeDNS | ScopeMetric},
@@ -113,26 +112,60 @@ func TestConfigStateHelpers(t *testing.T) {
 			t.Errorf("RestoreSetsDNS(%+v) = %v", tc.state, got)
 		}
 	}
+	// The modes a restore applies map one to one: read → its mode, unread or
+	// failed → 保持, the metric value only with 手动.
+	manual := ConfigState{DNSSource: DNSSourceManual, Metric: MetricRecord{Mode: MetricModeManual, Value: 20}}
+	auto := ConfigState{DNSSource: DNSSourceAuto, Metric: MetricRecord{Mode: MetricModeAuto, Value: 25}}
+	unknown := ConfigState{DNS: []string{"223.5.5.5"}, Metric: MetricRecord{Mode: MetricModeError, ReadErr: "x"}}
+	if manual.DNSMode() != ModeManual || auto.DNSMode() != ModeAuto || unknown.DNSMode() != ModeKeep {
+		t.Error("DNSMode")
+	}
+	if manual.MetricSetting() != (MetricSetting{Mode: ModeManual, Value: 20}) || auto.MetricSetting() != (MetricSetting{Mode: ModeAuto}) || unknown.MetricSetting() != (MetricSetting{Mode: ModeKeep}) {
+		t.Errorf("MetricSetting: %v %v %v", manual.MetricSetting(), auto.MetricSetting(), unknown.MetricSetting())
+	}
+	// A restore touches the change's fields narrowed to what is known.
+	dnsOnly := &Snapshot{Scope: ScopeDNS, Before: unknown}
+	if dnsOnly.Restorable() != 0 {
+		t.Errorf("a DNS-only change with an unread DNS source restores %v, want nothing", dnsOnly.Restorable())
+	}
+	full := &Snapshot{Scope: ScopeEverything, Before: manual}
+	if full.Restorable() != ScopeEverything {
+		t.Errorf("Restorable = %v", full.Restorable())
+	}
+	gw := &Snapshot{Scope: ScopeGateways | ScopeDNS, Before: auto}
+	if gw.Restorable() != ScopeGateways|ScopeDNS {
+		t.Errorf("Restorable = %v", gw.Restorable())
+	}
 	if ScopeMetric != 16 || ScopeEverything != 31 || ScopeEverything.String() != "模式、地址、网关、DNS、跃点" || ParseScope([]string{"跃点"}) != ScopeMetric {
 		t.Error("metric scope")
 	}
 }
 
-func TestAdapterHistoryAddCompletesThePreviousRecord(t *testing.T) {
+func TestAdapterHistoryAddClosesThePreviousRecordWithoutAClaim(t *testing.T) {
 	id := AdapterIdentity{GUID: "{G}", Name: "以太网"}
 	h := NewAdapterHistory(id)
 	base := time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)
-	first := snapshotAt(id, "192.168.1.20", base, func(s *Snapshot) { s.After = nil; s.Result = "" })
+	first := snapshotAt(id, "192.168.1.20", base, func(s *Snapshot) { s.After = nil; s.Result = ""; s.Before.DNSSource = DNSSourceUnknown })
 	h.Add(first)
-	second := snapshotAt(id, "192.168.1.30", base.Add(time.Minute), nil)
+	second := snapshotAt(id, "192.168.1.30", base.Add(time.Minute), func(s *Snapshot) {
+		// The earlier target asked for manual DNS; the live read of the new
+		// Before did not read the source.
+		first.Target = &ConfigState{DNSSource: DNSSourceManual}
+		s.Before.DNSSource = DNSSourceUnknown
+	})
 	h.Add(second)
 	if len(h.Entries) != 2 || h.Entries[0] != second || h.Entries[1] != first {
 		t.Fatalf("order = %+v", h.Entries)
 	}
-	if first.After == nil || first.After.IPv4[0] != "192.168.1.30" || first.Result != "下次变更前读取" || !first.DoneAt.Equal(second.At) {
-		t.Errorf("the first record was not completed from the second's Before: %+v", first)
+	// The first record claims nothing: no state, no verdict beyond the fact.
+	if first.After != nil || first.Result != "未记录回读" || !first.DoneAt.Equal(second.At) || first.InProgress() {
+		t.Errorf("the unread record = %+v", first)
 	}
-	// Re-adding the same id replaces it and completes nothing.
+	// The new Before's DNS source is what was read for it, not the target's.
+	if second.Before.DNSKnown() || second.Before.DNSSource != DNSSourceUnknown {
+		t.Errorf("the DNS source was inferred from the earlier target: %+v", second.Before)
+	}
+	// Re-adding the same id replaces it and closes nothing.
 	second.Result = "部分验证"
 	h.Add(second)
 	if len(h.Entries) != 2 || h.Entries[0].Result != "部分验证" {
@@ -146,6 +179,14 @@ func TestAdapterHistoryAddCompletesThePreviousRecord(t *testing.T) {
 	}
 	if h.Latest() != second {
 		t.Error("Latest")
+	}
+	// A deep clone shares nothing: changing it leaves the history as it was.
+	c := h.CloneDeep()
+	c.Entries[0].Before.IPv4[0] = "1.1.1.1"
+	c.Entries[1].Result = "x"
+	c.Add(snapshotAt(id, "10.0.0.1", base.Add(time.Hour), nil))
+	if second.Before.IPv4[0] != "192.168.1.30" || first.Result != "未记录回读" || len(h.Entries) != 2 || len(c.Entries) != 3 {
+		t.Errorf("CloneDeep shares state: %+v vs %+v", h.Entries, c.Entries)
 	}
 }
 

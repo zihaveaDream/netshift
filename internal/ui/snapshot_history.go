@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,43 +13,6 @@ import (
 	"netshift/internal/netcfg"
 	"netshift/internal/store"
 )
-
-// SnapshotState is the configuration history: the records per adapter, the
-// history window's state, and the temporary configurations with their
-// timer. The records and the error are reached from the UI thread, from
-// the work goroutines that finish a change, and from the timer, so they
-// are locked; the window's fields are the UI thread's own.
-type SnapshotState struct {
-	mu        sync.Mutex
-	histories map[string]*model.AdapterHistory // by store.SnapshotKey
-	err       string                           // the last history failure, for the window
-	now       func() time.Time                 // the clock the plans run on; tests fix it
-	timerStop chan struct{}
-	timerOn   bool
-
-	// The window.
-	Query       string
-	Adapter     string // the adapter filter: "" for all, else the history key
-	Location    string
-	Selected    string // the record the detail panel shows
-	CompareWith string // the record to compare with, "" for the live adapter
-	Page        int
-	pageKey     string
-	ConfirmID   string          // the restore waiting for the user's confirmation
-	restoring   map[string]bool // restores in flight, by record, so a second start is a no-op
-	ConfirmWhy  []string
-	PlanID      string // the schedule dialog's record
-	PlanMinutes int
-	PlanConfirm int
-	NoteID      string
-	NoteText    string
-	ExitOpen    bool
-	ExitAfter   func()
-
-	// Found at start: the records the last run left unfinished.
-	StartedAt         time.Time
-	UnfinishedAtStart int
-}
 
 // Snapshot sources.
 const (
@@ -63,19 +27,110 @@ const (
 // snapshotPageSize is how many records the history window lists at a time.
 const snapshotPageSize = 40
 
-// loadSnapshots reads every adapter's history at start and finds the
-// temporary configurations the last run left unfinished: a timed plan whose
-// time passed while the app was closed, or a session plan. They are shown
-// in the history window; nothing is restored without the user.
-func (a *App) loadSnapshots() {
+// restoreExecutor is everything a restore does to the system: the writes,
+// the read-back, and the reads of what the adapter list does not carry.
+// Production wraps the netcfg functions; tests install fakes, so no test
+// can reach netsh. readDNS and readMetric are nil until the integration
+// provides background reads: an adapter whose mode was not read stays
+// unknown in the record, never guessed.
+type restoreExecutor struct {
+	apply         func(netcfg.Request) error
+	applyGateways func(adapter string, gateways []model.Gateway) error
+	readback      func() ([]netcfg.Adapter, error)
+	readDNS       func(name string) netcfg.DNSConfig
+	readMetric    func(index int) netcfg.InterfaceMetric
+}
+
+func productionRestoreExecutor() restoreExecutor {
+	return restoreExecutor{
+		apply: func(r netcfg.Request) error {
+			_, err := writeRequest(r)
+			return err
+		},
+		applyGateways: func(adapter string, gateways []model.Gateway) error {
+			_, err := writeGateway(adapter, gateways)
+			return err
+		},
+		readback: func() ([]netcfg.Adapter, error) { return readbackList() },
+	}
+}
+
+// historyEntry is one adapter's history as the app holds it: the published
+// history (never mutated; a change publishes a new one) behind a lock that
+// serializes this adapter's transactions, and the error of the first load,
+// which nothing is built on until a reload succeeds.
+type historyEntry struct {
+	mu      sync.Mutex
+	h       *model.AdapterHistory
+	loadErr error
+}
+
+// SnapshotState is the configuration history: the records per adapter, the
+// history window's state, and the temporary configurations with their
+// timer. The entries map is reached from the UI thread, from the work
+// goroutines that finish a change, and from the timer, so it is locked; the
+// window's fields are the UI thread's own.
+type SnapshotState struct {
+	mu        sync.Mutex
+	entries   map[string]*historyEntry // by store.SnapshotKey
+	err       string                   // the last history failure, for the window
+	now       func() time.Time         // the clock the plans run on; tests fix it
+	timerStop chan struct{}
+	timerOn   bool
+	exec      restoreExecutor
+
+	// The window.
+	Query       string
+	Adapter     string // the adapter filter by connection name, "" or 全部网卡 for all
+	Location    string
+	Selected    string // the record the detail panel shows
+	CompareWith string // the record to compare with, "" for the live adapter
+	Page        int
+	pageKey     string
+	ConfirmID   string   // the restore waiting for the user's confirmation
+	ConfirmWhy  []string // the external changes it would overwrite
+	PlanID      string   // the schedule dialog's record
+	PlanMinutes int
+	PlanConfirm int
+	NoteID      string
+	NoteText    string
+	restoring   map[string]bool // restores in flight, by record, so a second start is a no-op
+
+	// The exit question.
+	ExitOpen  bool
+	ExitAfter func()
+	exitOK    bool     // set once the user answered: the quit may go on
+	exitQueue []string // the restores 退出前恢复 still has to run, in order
+	exitNote  string   // why the exit stopped, for the window
+
+	// Found at start: the records the last run left unfinished.
+	StartedAt         time.Time
+	UnfinishedAtStart int
+}
+
+// newSnapshotState is the state before anything was read.
+func newSnapshotState() SnapshotState {
+	return SnapshotState{entries: map[string]*historyEntry{}, restoring: map[string]bool{}, exec: productionRestoreExecutor()}
+}
+
+// readSnapshots reads every adapter's history file. It touches nothing but
+// the store, so it may run on any goroutine.
+func (a *App) readSnapshots() ([]*model.AdapterHistory, []error) {
+	return a.store.LoadAllSnapshots()
+}
+
+// applySnapshots publishes the histories the start read and counts the
+// temporary configurations the previous run left: every plan taken before
+// this run started, due or not. They are shown in the history window and
+// never restored without the user.
+func (a *App) applySnapshots(histories []*model.AdapterHistory, errs []error) {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
-	a.Snap.histories = map[string]*model.AdapterHistory{}
-	a.Snap.StartedAt = a.clock()
-	histories, errs := a.store.LoadAllSnapshots()
+	a.Snap.entries = map[string]*historyEntry{}
 	for _, h := range histories {
-		a.Snap.histories[store.SnapshotKey(h.Adapter.GUID)] = h
+		a.Snap.entries[store.SnapshotKey(h.Adapter.GUID)] = &historyEntry{h: h}
 	}
+	a.Snap.StartedAt = a.clock()
 	var msgs []string
 	for _, err := range errs {
 		msgs = append(msgs, err.Error())
@@ -84,7 +139,7 @@ func (a *App) loadSnapshots() {
 	n := 0
 	for _, h := range histories {
 		for _, s := range h.Entries {
-			if s.Pending() && (s.Expired(a.Snap.StartedAt) || s.Restore.Mode == model.RestoreSession) {
+			if s.Pending() && a.unfinishedAtStartUnlocked(s) {
 				n++
 			}
 		}
@@ -92,8 +147,43 @@ func (a *App) loadSnapshots() {
 	a.Snap.UnfinishedAtStart = n
 }
 
+// unfinishedAtStart reports whether a pending plan is a previous run's:
+// taken before this run started. Such a plan is this run's to show only —
+// never fired by its timer, never re-armed — until the user restores or
+// keeps it.
+func (a *App) unfinishedAtStart(s *model.Snapshot) bool {
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
+	return a.unfinishedAtStartUnlocked(s)
+}
+
+func (a *App) unfinishedAtStartUnlocked(s *model.Snapshot) bool {
+	return s.Restore != nil && s.At.Before(a.Snap.StartedAt)
+}
+
+// loadSnapshots reads every history and publishes it, for the synchronous
+// start (New) and the tests.
+func (a *App) loadSnapshots() {
+	histories, errs := a.readSnapshots()
+	a.applySnapshots(histories, errs)
+}
+
+// announceUnfinishedSnapshots puts the unfinished temporary configurations
+// the start found in the status bar, unless something more urgent is there.
+func (a *App) announceUnfinishedSnapshots() {
+	n := a.UnfinishedSnapshots()
+	if n == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status == "就绪" || a.status == "" {
+		a.status = fmt.Sprintf("⚠ 发现 %d 项上次运行未完成的临时配置，请在「配置历史」中恢复或保留", n)
+	}
+}
+
 // UnfinishedSnapshots is what the start found: the temporary configurations
-// the last run did not finish, with the adapter names, for the status bar.
+// the last run did not finish.
 func (a *App) UnfinishedSnapshots() int {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
@@ -124,12 +214,26 @@ func (a *App) setSnapshotErr(err error) {
 	a.Snap.err = err.Error()
 }
 
+// snapshotWritable refuses a change to the history while the first load is
+// still running (the data it depends on is not in) or after Shutdown.
+func (a *App) snapshotWritable() error {
+	if a.isClosed() {
+		return errors.New("程序已关闭，不再更改配置历史")
+	}
+	if a.isLoading() {
+		return errors.New("数据尚未加载完成，暂不能更改配置历史")
+	}
+	return nil
+}
+
 // identityOf is the record identity of an adapter as the list gives it.
 func identityOf(ad netcfg.Adapter) model.AdapterIdentity {
 	return model.AdapterIdentity{GUID: strings.TrimSpace(ad.GUID), Name: ad.Name, MAC: ad.MAC, Index: ad.Index, Description: ad.Description}
 }
 
-// stateOf is an adapter's configuration as a record keeps it.
+// stateOf is an adapter's configuration as a record keeps it. The DNS
+// source and the metric come from the adapter's own readings and nowhere
+// else: not read is unknown, not guessed from a target or an earlier state.
 func stateOf(ad netcfg.Adapter) model.ConfigState {
 	cs := model.ConfigState{DHCP: ad.DHCP, IPv4: append([]string(nil), ad.IPv4...), Masks: append([]string(nil), ad.Masks...), DNS: append([]string(nil), ad.DNS...)}
 	for _, gw := range ad.Gateways {
@@ -137,27 +241,82 @@ func stateOf(ad netcfg.Adapter) model.ConfigState {
 			cs.Gateways = append(cs.Gateways, model.Gateway{Addr: gw})
 		}
 	}
+	switch ad.DNSMode.Mode {
+	case model.ModeAuto:
+		cs.DNSSource = model.DNSSourceAuto
+	case model.ModeManual:
+		cs.DNSSource = model.DNSSourceManual
+	}
+	if m := ad.InterfaceMetric; m.Read {
+		cs.Metric = model.MetricRecord{Value: m.Value}
+		switch m.Automatic {
+		case netcfg.Yes:
+			cs.Metric.Mode = model.MetricModeAuto
+		case netcfg.No:
+			cs.Metric.Mode = model.MetricModeManual
+		}
+	}
 	return cs
 }
 
-// stateRequest is the write that puts a recorded state back: what the
-// record can vouch for, and no DNS servers it cannot.
-func stateRequest(adapter string, cs model.ConfigState) netcfg.Request {
-	req := netcfg.Request{Adapter: adapter, DHCP: cs.DHCP, IPv4: append([]string(nil), cs.IPv4...), Masks: append([]string(nil), cs.Masks...),
-		Gateways: append([]model.Gateway(nil), cs.Gateways...), DNS: append([]string(nil), cs.DNS...)}
-	if cs.DHCP {
-		req.IPv4, req.Masks, req.Gateways = nil, nil, nil
+// fillReadings reads the DNS source and the metric the adapter list does
+// not carry, when the integration provided the readers; an adapter that
+// already carries a reading, or a reader that is missing, leaves the
+// field unknown.
+func (a *App) fillReadings(ad *netcfg.Adapter) {
+	if ad.DNSMode.Known() && ad.InterfaceMetric.Read {
+		return
 	}
-	if !cs.RestoreSetsDNS() {
-		req.DNS = nil
+	a.Snap.mu.Lock()
+	exec := a.Snap.exec
+	a.Snap.mu.Unlock()
+	if !ad.DNSMode.Known() && exec.readDNS != nil && ad.Name != "" {
+		if cfg := exec.readDNS(ad.Name); cfg.Known() {
+			ad.DNSMode = cfg
+		}
+	}
+	if !ad.InterfaceMetric.Read && exec.readMetric != nil && ad.Index != 0 {
+		if m := exec.readMetric(ad.Index); m.Read {
+			ad.InterfaceMetric = m
+		}
+	}
+}
+
+// stateRequest is the write that puts a recorded state back, narrowed to
+// scope: every field the scope leaves out is 保持, so a DNS-only restore
+// never touches the address, the gateways or the metric, and a DNS source
+// that was not read stays as it is whatever servers the record holds.
+func stateRequest(adapter string, cs model.ConfigState, scope model.Scope) netcfg.Request {
+	req := netcfg.Request{Adapter: adapter, AddressMode: model.ModeKeep, DNSMode: model.ModeKeep, InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}}
+	if scope&(model.ScopeMode|model.ScopeAddresses) != 0 {
+		req.DHCP = cs.DHCP
+		if cs.DHCP {
+			req.AddressMode = model.ModeAuto
+		} else {
+			req.AddressMode, req.IPv4, req.Masks = model.ModeManual, append([]string(nil), cs.IPv4...), append([]string(nil), cs.Masks...)
+		}
+		if scope&model.ScopeGateways != 0 {
+			req.Gateways = append([]model.Gateway(nil), cs.Gateways...)
+		}
+	}
+	if scope&model.ScopeDNS != 0 && cs.DNSKnown() {
+		req.DNSMode = cs.DNSMode()
+		if req.DNSMode == model.ModeManual {
+			// The servers only with 手动; automatic carries none, whatever the
+			// record listed as in effect.
+			req.DNS = append([]string(nil), cs.DNS...)
+		}
+	}
+	if scope&model.ScopeMetric != 0 {
+		req.InterfaceMetric = cs.MetricSetting()
 	}
 	return req
 }
 
-// stateTarget is the read-back target of a recorded state with every field
-// the record can vouch for, for telling the live adapter from it. The DNS
-// servers compare whatever their source, as the list shows them; a source
-// whose read failed leaves the servers out, as nothing can vouch for them.
+// stateTarget is the read-back target of a recorded state with the fields
+// the list reads, for telling the live adapter from it. The DNS servers
+// compare whatever their source, as the list shows them; a source whose
+// read failed leaves them out, as nothing can vouch for them.
 func stateTarget(adapter string, cs model.ConfigState) configsvc.Target {
 	scope := model.ScopeAll
 	if cs.DNSSource == model.DNSSourceError {
@@ -168,11 +327,31 @@ func stateTarget(adapter string, cs model.ConfigState) configsvc.Target {
 		Scope: configsvc.Scope(scope)}
 }
 
+// scopedTarget narrows a target to the fields in scope.
+func scopedTarget(t configsvc.Target, scope model.Scope) configsvc.Target {
+	t.Scope &= configsvc.Scope(scope)
+	if t.Scope&configsvc.ScopeAddresses == 0 {
+		t.IPv4, t.Masks = nil, nil
+	}
+	if t.Scope&configsvc.ScopeGateways == 0 {
+		t.Gateways = nil
+	}
+	if t.Scope&configsvc.ScopeDNS == 0 {
+		t.DNS, t.DNSAuto = nil, false
+	}
+	return t
+}
+
 // stateChanges lists the fields where the live adapter differs from the
 // recorded state, as the read-back would name them.
 func stateChanges(adapter string, cs model.ConfigState, live netcfg.Adapter) []configsvc.Item {
+	return diffItems(configsvc.Compare(stateTarget(adapter, cs), live))
+}
+
+// diffItems keeps the items that differ.
+func diffItems(d configsvc.Diff) []configsvc.Item {
 	var out []configsvc.Item
-	for _, it := range configsvc.Compare(stateTarget(adapter, cs), live).Items {
+	for _, it := range d.Items {
 		if it.State == configsvc.StateDiffer {
 			out = append(out, it)
 		}
@@ -200,37 +379,92 @@ func changeLines(items []configsvc.Item) []string {
 	return out
 }
 
-// historyFor returns the adapter's history, loaded from its file the first
-// time. An adapter without a GUID has no file: the error says so.
-func (a *App) historyFor(guid string) (*model.AdapterHistory, error) {
+func fieldNames(items []configsvc.Item) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, string(it.Field))
+	}
+	return out
+}
+
+// entry returns the adapter's history entry, loading its file the first
+// time. A load error is kept with the entry: nothing is built on the empty
+// history until a reload succeeds.
+func (a *App) entry(guid string) (*historyEntry, error) {
 	key := store.SnapshotKey(guid)
 	if key == "" {
 		return nil, fmt.Errorf("网卡缺少 GUID，无法按网卡保存配置快照")
 	}
 	a.Snap.mu.Lock()
-	defer a.Snap.mu.Unlock()
-	if a.Snap.histories == nil {
-		a.Snap.histories = map[string]*model.AdapterHistory{}
+	if e, ok := a.Snap.entries[key]; ok {
+		a.Snap.mu.Unlock()
+		return e, e.loadErr
 	}
-	if h, ok := a.Snap.histories[key]; ok {
-		return h, nil
-	}
+	a.Snap.mu.Unlock()
 	h, err := a.store.LoadSnapshots(model.AdapterIdentity{GUID: strings.TrimSpace(guid)})
-	a.Snap.histories[key] = h
-	return h, err
+	e := &historyEntry{h: h, loadErr: err}
+	a.Snap.mu.Lock()
+	a.Snap.entries[key] = e
+	a.Snap.mu.Unlock()
+	if err != nil {
+		a.setSnapshotErr(fmt.Errorf("读取配置历史失败：%w", err))
+	}
+	return e, err
 }
 
-// persistHistory writes an adapter's history and keeps the error for the window.
-func (a *App) persistHistory(h *model.AdapterHistory) error {
-	a.Snap.mu.Lock()
-	err := a.store.SaveSnapshots(h)
-	a.Snap.histories[store.SnapshotKey(h.Adapter.GUID)] = h
+// historyFor returns the adapter's published history, read-only.
+func (a *App) historyFor(guid string) (*model.AdapterHistory, error) {
+	e, err := a.entry(guid)
 	if err != nil {
-		a.Snap.err = "保存配置历史失败：" + err.Error()
-	} else if strings.HasPrefix(a.Snap.err, "保存配置历史失败") || strings.HasPrefix(a.Snap.err, "读取配置历史失败") {
+		return nil, err
+	}
+	a.Snap.mu.Lock()
+	h := e.h
+	a.Snap.mu.Unlock()
+	return h, nil
+}
+
+// transact changes the adapter's history through fn on a deep copy and
+// commits the copy only once the store wrote it: a change that fails, in
+// fn or on disk, leaves the published history, its plans and its notes as
+// they were. The adapter's transactions take turns.
+func (a *App) transact(guid string, fn func(h *model.AdapterHistory) error) error {
+	e, err := a.entry(guid)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.loadErr != nil {
+		return e.loadErr
+	}
+	a.Snap.mu.Lock()
+	cand := e.h.CloneDeep()
+	a.Snap.mu.Unlock()
+	if err := fn(cand); err != nil {
+		return err
+	}
+	if err := a.store.SaveSnapshots(cand); err != nil {
+		a.setSnapshotErr(fmt.Errorf("保存配置历史失败：%w", err))
+		return err
+	}
+	a.Snap.mu.Lock()
+	e.h = cand
+	if strings.HasPrefix(a.Snap.err, "保存配置历史失败") || strings.HasPrefix(a.Snap.err, "读取配置历史失败") {
 		a.Snap.err = ""
 	}
 	a.Snap.mu.Unlock()
+	return nil
+}
+
+// errUnchanged is fn's way out of a transaction without a change and
+// without a write.
+var errUnchanged = errors.New("未更改")
+
+func unchangedToNil(err error) error {
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
 	return err
 }
 
@@ -239,9 +473,13 @@ func (a *App) persistHistory(h *model.AdapterHistory) error {
 // will touch and what makes it, and persists the record before anything is
 // written. An adapter without a GUID, or a history file that cannot be
 // written, is an error, and the caller must not write: nothing may depend
-// on a restore the file does not hold. The returned id is what
-// FinishSnapshot and the operation result refer to.
+// on a restore the file does not hold, and nothing is kept in memory for a
+// save that failed. The returned id is what FinishSnapshot and the
+// operation result refer to.
 func (a *App) SaveSnapshotBefore(ad netcfg.Adapter, scope model.Scope, source, location string, target *model.ConfigState) (string, error) {
+	if err := a.snapshotWritable(); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(ad.Name) == "" {
 		return "", fmt.Errorf("没有目标网卡，未保存配置快照")
 	}
@@ -252,23 +490,19 @@ func (a *App) SaveSnapshotBefore(ad netcfg.Adapter, scope model.Scope, source, l
 		a.Snap.mu.Unlock()
 		return "", fmt.Errorf("网卡 %s 缺少 GUID，无法按网卡保存配置快照", ad.Name)
 	}
-	h, err := a.historyFor(id.GUID)
-	if err != nil {
-		a.Snap.mu.Lock()
-		a.Snap.err = "读取配置历史失败：" + err.Error()
-		a.Snap.mu.Unlock()
-		return "", fmt.Errorf("读取 %s 的配置历史失败，未执行变更：%w", ad.Name, err)
-	}
+	a.fillReadings(&ad)
 	now := a.clock()
-	rec := &model.Snapshot{
-		ID: h.UniqueID(model.NewSnapshotID(id, now)), Adapter: id, At: now, Scope: scope, Source: source, Location: location,
-		Before: stateOf(ad), Target: target,
-	}
-	a.Snap.mu.Lock()
-	h.Adapter = id
-	h.Add(rec)
-	a.Snap.mu.Unlock()
-	if err := a.persistHistory(h); err != nil {
+	var rec *model.Snapshot
+	err := a.transact(id.GUID, func(h *model.AdapterHistory) error {
+		h.Adapter = id
+		rec = &model.Snapshot{
+			ID: h.UniqueID(model.NewSnapshotID(id, now)), Adapter: id, At: now, Scope: scope, Source: source, Location: location,
+			Before: stateOf(ad), Target: target,
+		}
+		h.Add(rec)
+		return nil
+	})
+	if err != nil {
 		return "", fmt.Errorf("保存 %s 的配置快照失败，未执行变更：%w", ad.Name, err)
 	}
 	a.rememberSnapshot(rec, ad)
@@ -276,63 +510,37 @@ func (a *App) SaveSnapshotBefore(ad netcfg.Adapter, scope model.Scope, source, l
 }
 
 // FinishSnapshot records how the change went: the state read back after it
-// and the verdict, in the record SaveSnapshotBefore made.
+// and the verdict, in the record SaveSnapshotBefore made. The read-back must
+// come from the record's own adapter — by GUID — or nothing changes.
 func (a *App) FinishSnapshot(id string, after netcfg.Adapter, result string) error {
-	guid, _, ok := splitSnapshotID(id)
+	if err := a.snapshotWritable(); err != nil {
+		return err
+	}
+	key, _, ok := splitSnapshotID(id)
 	if !ok {
 		return fmt.Errorf("快照编号无效：%s", id)
 	}
-	h, err := a.historyFor(guid)
-	if err != nil {
-		return err
+	if after.Name != "" && strings.TrimSpace(after.GUID) != "" && store.SnapshotKey(after.GUID) != key {
+		return fmt.Errorf("回读来自网卡 %s（%s），不是快照 %s 的网卡，历史未改动", after.Name, after.GUID, id)
 	}
-	a.Snap.mu.Lock()
-	rec, i := h.Find(id)
-	if i < 0 {
-		a.Snap.mu.Unlock()
-		return fmt.Errorf("快照 %s 不在历史中", id)
-	}
-	rec = rec.Clone()
-	rec.After = nil
-	if after.Name != "" {
-		st := stateOf(after)
-		// The read-back lists the servers but not their source; when they are
-		// the servers the change asked for, the source is the target's.
-		if rec.Target != nil && sameServerLists(rec.Target.DNS, st.DNS) {
-			st.DNSSource, st.Metric = rec.Target.DNSSource, rec.Target.Metric
+	return a.transact(key, func(h *model.AdapterHistory) error {
+		rec, i := h.Find(id)
+		if i < 0 {
+			return fmt.Errorf("快照 %s 不在历史中", id)
 		}
-		rec.After = &st
-	}
-	rec.Result = result
-	rec.DoneAt = a.clock()
-	h.Entries[i] = rec
-	a.Snap.mu.Unlock()
-	return a.persistHistory(h)
-}
-
-// sameServerLists compares two server lists as the adapter list would show
-// them: trimmed, empty ones left out, in order.
-func sameServerLists(a, b []string) bool {
-	a, b = cleanServers(a), cleanServers(b)
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
+		rec = rec.Clone()
+		rec.After = nil
+		if after.Name != "" {
+			filled := after
+			a.fillReadings(&filled)
+			st := stateOf(filled)
+			rec.After = &st
 		}
-	}
-	return true
-}
-
-func cleanServers(list []string) []string {
-	var out []string
-	for _, s := range list {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
+		rec.Result = result
+		rec.DoneAt = a.clock()
+		h.Entries[i] = rec
+		return nil
+	})
 }
 
 // splitSnapshotID reads the adapter key out of a record id.
@@ -346,16 +554,13 @@ func splitSnapshotID(id string) (key string, stamp string, ok bool) {
 
 // rememberSnapshot keeps the record as the adapter's latest, for 回退上次.
 func (a *App) rememberSnapshot(rec *model.Snapshot, ad netcfg.Adapter) {
-	a.snapshots[ad.Name] = AdapterSnapshot{
-		ID:      rec.ID,
-		GUID:    rec.Adapter.GUID,
-		At:      rec.At,
-		Request: stateRequest(ad.Name, rec.Before),
-		Summary: rec.Before.Summary(),
+	if a.snapshots == nil {
+		a.snapshots = map[string]AdapterSnapshot{}
 	}
+	a.snapshots[ad.Name] = AdapterSnapshot{ID: rec.ID, GUID: rec.Adapter.GUID, Name: ad.Name, At: rec.At, State: rec.Before.Clone(), Summary: rec.Before.Summary()}
 }
 
-// recordOf finds a record by id in the loaded histories.
+// recordOf finds a record by id in the published histories and returns a copy.
 func (a *App) recordOf(id string) (*model.AdapterHistory, *model.Snapshot) {
 	key, _, ok := splitSnapshotID(id)
 	if !ok {
@@ -373,64 +578,80 @@ func (a *App) recordOf(id string) (*model.AdapterHistory, *model.Snapshot) {
 	return nil, nil
 }
 
-// updateRecord changes a record under the lock, through fn, and persists
-// the history; fn returns false to leave the history as it was.
+// updateRecord changes a record through a transaction; fn returning false
+// leaves the history as it was.
 func (a *App) updateRecord(id string, fn func(rec *model.Snapshot) bool) error {
 	key, _, ok := splitSnapshotID(id)
 	if !ok {
 		return fmt.Errorf("快照编号无效：%s", id)
 	}
-	h, err := a.historyFor(key)
-	if err != nil {
-		return err
-	}
-	a.Snap.mu.Lock()
-	i := -1
-	var rec *model.Snapshot
-	if h != nil {
-		for j, s := range h.Entries {
-			if s.ID == id {
-				i, rec = j, s.Clone()
-			}
-		}
-	}
-	if rec == nil || !fn(rec) {
-		a.Snap.mu.Unlock()
-		if rec == nil {
+	return a.transact(key, func(h *model.AdapterHistory) error {
+		rec, i := h.Find(id)
+		if i < 0 {
 			return fmt.Errorf("快照 %s 不在历史中", id)
 		}
+		rec = rec.Clone()
+		if !fn(rec) {
+			return errUnchanged
+		}
+		h.Entries[i] = rec
 		return nil
-	}
-	h.Entries[i] = rec
-	a.Snap.mu.Unlock()
-	return a.persistHistory(h)
+	})
 }
 
 // SetSnapshotNote sets a record's note.
 func (a *App) SetSnapshotNote(id, note string) error {
-	return a.updateRecord(id, func(rec *model.Snapshot) bool {
+	if err := a.snapshotWritable(); err != nil {
+		return err
+	}
+	return unchangedToNil(a.updateRecord(id, func(rec *model.Snapshot) bool {
 		rec.Note = strings.TrimSpace(note)
 		return true
-	})
+	}))
 }
 
 // LockSnapshot marks or unmarks a record important.
 func (a *App) LockSnapshot(id string, locked bool) error {
-	return a.updateRecord(id, func(rec *model.Snapshot) bool {
+	if err := a.snapshotWritable(); err != nil {
+		return err
+	}
+	return unchangedToNil(a.updateRecord(id, func(rec *model.Snapshot) bool {
 		rec.Locked = locked
 		return true
-	})
+	}))
 }
 
 // ScheduleRestore makes the record's change temporary: the recorded state
 // goes back after minutes (0: when the app exits), and unless the user
-// keeps the change within confirmSeconds (0: no such window). The timer
-// starts with the first plan.
+// keeps the change within confirmSeconds (0: no such window). The plan is
+// committed before the timer is armed, and an adapter has one plan at a
+// time. A plan of the last run, found unfinished at the start, cannot be
+// re-armed: keep it or restore it.
 func (a *App) ScheduleRestore(id string, minutes, confirmSeconds int) error {
+	if err := a.snapshotWritable(); err != nil {
+		return err
+	}
 	if minutes < 0 || confirmSeconds < 0 || minutes > 24*60 {
 		return fmt.Errorf("临时保留时间无效")
 	}
-	err := a.updateRecord(id, func(rec *model.Snapshot) bool {
+	key, _, ok := splitSnapshotID(id)
+	if !ok {
+		return fmt.Errorf("快照编号无效：%s", id)
+	}
+	err := a.transact(key, func(h *model.AdapterHistory) error {
+		rec, i := h.Find(id)
+		if i < 0 {
+			return fmt.Errorf("快照 %s 不在历史中", id)
+		}
+		if a.unfinishedAtStart(rec) {
+			return fmt.Errorf("该项是上次运行未完成的临时配置，不能重新计时；请恢复或保留它")
+		}
+		for _, other := range h.Entries {
+			if other.ID != id && other.Pending() {
+				return fmt.Errorf("网卡 %s 已有一项待恢复的临时配置（%s），先处理它再设定", rec.Adapter.Name, other.Restore.DueText(a.clock()))
+			}
+		}
+		rec = rec.Clone()
 		now := a.clock()
 		plan := &model.RestorePlan{Mode: model.RestoreSession}
 		if minutes > 0 {
@@ -440,30 +661,44 @@ func (a *App) ScheduleRestore(id string, minutes, confirmSeconds int) error {
 			plan.Confirm = &model.ConfirmWindow{Seconds: confirmSeconds, Due: now.Add(time.Duration(confirmSeconds) * time.Second)}
 		}
 		rec.Restore = plan
-		return true
+		h.Entries[i] = rec
+		return nil
 	})
-	if err == nil {
-		a.ensureSnapshotTimer()
-		a.setStatus(a.planStatus())
+	if err != nil {
+		return err
 	}
-	return err
+	a.ensureSnapshotTimer()
+	if line := a.planStatus(); line != "" {
+		a.setStatus(line)
+	}
+	return nil
 }
 
 // ExtendRestore pushes a timed plan's due time forward by minutes.
 func (a *App) ExtendRestore(id string, minutes int) error {
+	if err := a.snapshotWritable(); err != nil {
+		return err
+	}
 	if minutes <= 0 {
 		return fmt.Errorf("延长的时间必须大于 0")
 	}
-	if _, rec := a.recordOf(id); rec == nil || rec.Restore == nil || rec.Restore.Mode != model.RestoreTimed {
-		return fmt.Errorf("该记录没有进行中的限时临时配置")
+	key, _, ok := splitSnapshotID(id)
+	if !ok {
+		return fmt.Errorf("快照编号无效：%s", id)
 	}
-	err := a.updateRecord(id, func(rec *model.Snapshot) bool {
-		if rec.Restore == nil || rec.Restore.Mode != model.RestoreTimed {
-			return false
+	err := a.transact(key, func(h *model.AdapterHistory) error {
+		rec, i := h.Find(id)
+		if i < 0 {
+			return fmt.Errorf("快照 %s 不在历史中", id)
 		}
+		if rec.Restore == nil || rec.Restore.Mode != model.RestoreTimed || rec.Restore.Held != "" {
+			return fmt.Errorf("该记录没有进行中的限时临时配置")
+		}
+		rec = rec.Clone()
 		rec.Restore.Due = rec.Restore.Due.Add(time.Duration(minutes) * time.Minute)
 		rec.Restore.Extended++
-		return true
+		h.Entries[i] = rec
+		return nil
 	})
 	if err == nil {
 		a.setStatus(a.planStatus())
@@ -471,57 +706,92 @@ func (a *App) ExtendRestore(id string, minutes int) error {
 	return err
 }
 
-// KeepRestore drops the plan: the change stays for good.
+// KeepRestore drops the plan: the change stays for good. Only a committed
+// drop counts; a drop the file could not hold is an error and the plan
+// stays.
 func (a *App) KeepRestore(id string) error {
-	err := a.updateRecord(id, func(rec *model.Snapshot) bool {
-		if rec.Restore == nil {
-			return false
+	if err := a.snapshotWritable(); err != nil {
+		return err
+	}
+	key, _, ok := splitSnapshotID(id)
+	if !ok {
+		return fmt.Errorf("快照编号无效：%s", id)
+	}
+	err := a.transact(key, func(h *model.AdapterHistory) error {
+		rec, i := h.Find(id)
+		if i < 0 {
+			return fmt.Errorf("快照 %s 不在历史中", id)
 		}
+		if rec.Restore == nil {
+			return errUnchanged
+		}
+		rec = rec.Clone()
 		rec.Restore = nil
 		if rec.Note == "" {
 			rec.Note = "已保留"
 		}
-		return true
+		h.Entries[i] = rec
+		return nil
 	})
-	if err == nil {
-		a.setStatus("✓ 已保留本次变更，不再自动恢复")
-		a.releaseSnapshotTimer()
+	if errors.Is(err, errUnchanged) {
+		// No plan to drop: nothing saved, nothing claimed.
+		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	a.releaseSnapshotTimer()
+	if line := a.planStatus(); line != "" {
+		a.setStatus(line)
+	} else {
+		a.setStatus("✓ 已保留本次变更，不再自动恢复")
+	}
+	return nil
 }
 
 // PendingRestores lists the records with a plan, newest first, over every
-// adapter, the ones held for the user included.
+// adapter, the ones held for the user and the last run's included. The
+// published histories never change in place, so the records are read
+// as they are.
 func (a *App) PendingRestores() []*model.Snapshot {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
 	var out []*model.Snapshot
-	for _, h := range a.Snap.histories {
-		out = append(out, h.Pending()...)
+	for _, e := range a.Snap.entries {
+		out = append(out, e.h.Pending()...)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
 	return out
 }
 
-// planStatus is the status line of the plans in flight.
+// planStatus is the status line of the plans in flight: this run's, not
+// held.
 func (a *App) planStatus() string {
 	pending := a.PendingRestores()
-	switch len(pending) {
+	now := a.clock()
+	var active []*model.Snapshot
+	for _, s := range pending {
+		if s.Restore.Held == "" && !a.unfinishedAtStart(s) {
+			active = append(active, s)
+		}
+	}
+	switch len(active) {
 	case 0:
 		return ""
 	case 1:
-		s := pending[0]
-		return fmt.Sprintf("⏱ [%s] 临时配置：%s；「保留」可取消自动恢复", s.Adapter.Name, s.Restore.DueText(a.clock()))
+		s := active[0]
+		return fmt.Sprintf("⏱ [%s] 临时配置：%s；「保留」可取消自动恢复", s.Adapter.Name, s.Restore.DueText(now))
 	default:
-		return fmt.Sprintf("⏱ %d 项临时配置待恢复，最近的一项 %s", len(pending), pending[0].Restore.DueText(a.clock()))
+		return fmt.Sprintf("⏱ %d 项临时配置待恢复，最近的一项 %s", len(active), active[0].Restore.DueText(now))
 	}
 }
 
-// ensureSnapshotTimer starts the one-second timer of the plans.
+// ensureSnapshotTimer starts the one-second timer of the plans; it runs
+// only with a window, and only while a plan of this run is pending.
 func (a *App) ensureSnapshotTimer() {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
-	if a.Snap.timerOn || a.main == nil {
+	if a.Snap.timerOn || a.main == nil || !a.anyActiveUnlocked() {
 		return
 	}
 	a.Snap.timerOn = true
@@ -541,33 +811,52 @@ func (a *App) ensureSnapshotTimer() {
 	}()
 }
 
-// releaseSnapshotTimer stops the timer once no plan is left.
+// releaseSnapshotTimer stops the timer once no plan of this run is left.
 func (a *App) releaseSnapshotTimer() {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
-	if a.Snap.timerOn && len(a.Snap.pendingUnlocked()) == 0 {
-		close(a.Snap.timerStop)
-		a.Snap.timerOn = false
+	if a.Snap.timerOn && !a.anyActiveUnlocked() {
+		a.stopTimerUnlocked()
 	}
 }
 
-// pendingUnlocked lists the plans; the caller holds mu.
-func (s *SnapshotState) pendingUnlocked() []*model.Snapshot {
-	var out []*model.Snapshot
-	for _, h := range s.histories {
-		out = append(out, h.Pending()...)
+// stopSnapshotTimer stops the timer for good, at Shutdown.
+func (a *App) stopSnapshotTimer() {
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
+	if a.Snap.timerOn {
+		a.stopTimerUnlocked()
 	}
-	return out
+}
+
+func (a *App) stopTimerUnlocked() {
+	close(a.Snap.timerStop)
+	a.Snap.timerOn = false
+}
+
+// anyActiveUnlocked reports whether a plan of this run is pending; the
+// caller holds mu. The last run's plans and held ones do not keep a timer.
+func (a *App) anyActiveUnlocked() bool {
+	now := a.clock()
+	started := a.Snap.StartedAt
+	for _, e := range a.Snap.entries {
+		for _, s := range e.h.Pending() {
+			if s.Restore.Held == "" && !s.At.Before(started) && s.Restore.Pending(now) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // snapshotTick is the timer's step at now: a confirm window that closed
-// restores the change at once; a due time that passed restores it. A
-// restore held by an external change stays for the user. It runs on the UI
-// thread; tests call it with their clock.
+// restores the change at once; a due time that passed restores it. A plan
+// of the last run, or one held for the user, is never fired by the timer.
+// It runs on the UI thread; tests call it with their clock.
 func (a *App) snapshotTick(now time.Time) {
 	for _, s := range a.PendingRestores() {
 		plan := s.Restore
-		if plan == nil || plan.Held != "" {
+		if plan == nil || plan.Held != "" || a.unfinishedAtStart(s) {
 			continue
 		}
 		switch {
@@ -582,122 +871,263 @@ func (a *App) snapshotTick(now time.Time) {
 	}
 }
 
-// restoreCheck is what a restore looks at before any write: the adapter the
-// record belongs to, as the lists have it now.
-type restoreCheck struct {
-	live  netcfg.Adapter
-	found bool
-}
-
-// checkRestore finds the adapter a record was taken from. Identity is the
-// GUID: a record with a GUID restores only onto the adapter with that GUID,
-// whatever its name is now, and onto nothing if that adapter is gone; a
-// record without one (taken from an adapter the list did not identify)
-// goes by name, as the one-click rollback always did. The visible list is
-// searched before the complete one, so the state shown is the state used.
-func (a *App) checkRestore(rec *model.Snapshot) restoreCheck {
-	var c restoreCheck
-	for _, list := range [][]netcfg.Adapter{a.adapters, a.allAdapters} {
-		for _, ad := range list {
-			guid := strings.TrimSpace(ad.GUID)
-			switch {
-			case rec.Adapter.GUID != "" && guid != "":
-				if store.SnapshotKey(guid) == store.SnapshotKey(rec.Adapter.GUID) {
-					c.live, c.found = ad, true
-				}
-			case rec.Adapter.GUID == "" && guid == "" && ad.Name == rec.Adapter.Name:
-				c.live, c.found = ad, true
+// liveAdapterFor re-reads the machine for the adapter a record was taken
+// from: by GUID, whatever its name is now, and by name only for a record
+// without a GUID (the in-memory snapshots). The list is read fresh, never
+// the UI's cache, so a renamed or swapped adapter is seen as it is.
+func (a *App) liveAdapterFor(rec *model.Snapshot) (netcfg.Adapter, bool, error) {
+	a.Snap.mu.Lock()
+	read := a.Snap.exec.readback
+	a.Snap.mu.Unlock()
+	if read == nil {
+		return netcfg.Adapter{}, false, errors.New("没有网卡列表的读取途径")
+	}
+	list, err := read()
+	if err != nil {
+		return netcfg.Adapter{}, false, err
+	}
+	for _, ad := range list {
+		guid := strings.TrimSpace(ad.GUID)
+		switch {
+		case rec.Adapter.GUID != "" && guid != "":
+			if store.SnapshotKey(guid) == store.SnapshotKey(rec.Adapter.GUID) {
+				return ad, true, nil
 			}
-		}
-		if c.found {
-			break
+		case rec.Adapter.GUID == "" && guid == "" && ad.Name == rec.Adapter.Name:
+			return ad, true, nil
 		}
 	}
-	return c
+	return netcfg.Adapter{}, false, nil
 }
 
-// RestoreSnapshot puts the recorded state back, through the same checks
-// the window's 恢复 button makes: identity, and the external changes that
-// need the user's confirmation unless force is set. It is the entry for
-// callers that already asked.
+// RestoreSnapshot puts the recorded state back, through the same checks the
+// window's 恢复 button makes: identity, and the external changes that need
+// the user's confirmation unless force is set. It is the entry for callers
+// that already asked.
 func (a *App) RestoreSnapshot(id string, force bool) {
-	rec, h := a.recordOf(id)
-	if rec == nil || h == nil {
-		a.setStatus("✗ 快照 " + id + " 不在配置历史中")
-		return
-	}
 	a.restoreSnapshotRecord(id, snapshotSourceRestore, force)
 }
 
 // restoreSnapshotRecord carries out the restore of a record under source:
-// the identity check, the confirmation of external changes unless force,
-// the write with its read-back, and the records of both. The status line
-// is the restore report's, as the one-click rollback's is.
+// the live re-read, the identity check, the confirmation of external
+// changes unless force, then the write through executeRestorePlan with
+// completeRestore at the end. The plan stays on the record until the
+// restore is verified; a failed, cancelled or unverified one holds it with
+// the reason for the user to retry.
 func (a *App) restoreSnapshotRecord(id, source string, force bool) {
+	if err := a.snapshotWritable(); err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	if a.busyNow() {
+		return // the timer tries again; a click would see the busy buttons disabled
+	}
 	_, rec := a.recordOf(id)
 	if rec == nil {
 		a.setStatus("✗ 快照 " + id + " 不在配置历史中")
 		return
 	}
-	check := a.checkRestore(rec)
-	a.restoreRecord(rec, check.live, check.found, source, force)
-}
-
-// restoreRecord carries out the restore of rec onto the live adapter (found
-// says whether the adapter is there), through the checks: identity, the
-// confirmation of external changes unless force, the write with its
-// read-back, and the records of both. A record without an id (an
-// in-memory snapshot) is restored but not recorded. The status line is the
-// restore report's, as the one-click rollback's is.
-func (a *App) restoreRecord(rec *model.Snapshot, live netcfg.Adapter, found bool, source string, force bool) {
-	id := rec.ID
-	if !found {
-		if id != "" {
-			a.holdRestore(id, "网卡已不存在或被更换")
-		}
+	live, found, err := a.liveAdapterFor(rec)
+	switch {
+	case err != nil:
+		a.holdRestore(id, "读取网卡列表失败")
+		a.setStatus(fmt.Sprintf("✗ 恢复前无法读取网卡列表，已停止自动恢复：%v", err))
+		return
+	case !found:
+		a.holdRestore(id, "网卡已不存在或被更换")
 		a.setStatus(fmt.Sprintf("✗ 无法恢复：网卡 [%s] 已不存在或被更换，已停止自动恢复", rec.Adapter.Name))
 		return
 	}
-	willChange := stateChanges(live.Name, rec.Before, live)
-	var external []configsvc.Item
-	if rec.After != nil {
-		external = stateChanges(live.Name, *rec.After, live)
-	}
-	if len(willChange) == 0 {
+	a.restoreRecord(rec, live, source, force)
+}
+
+// restoreRecord is the shared part of a restore for a record and the live
+// adapter just read for it: the scope-limited plan, the external changes,
+// and the execution. A record without an id (an in-memory snapshot) is
+// restored but not recorded.
+func (a *App) restoreRecord(rec *model.Snapshot, live netcfg.Adapter, source string, force bool) {
+	id := rec.ID
+	plan, err := planRestore(rec, live)
+	if err != nil {
 		if id != "" {
-			_ = a.updateRecord(id, func(r *model.Snapshot) bool {
+			a.holdRestore(id, err.Error())
+		}
+		a.setStatus("✗ 无法恢复：" + err.Error())
+		return
+	}
+	if len(plan.steps) == 0 {
+		if id != "" {
+			_ = unchangedToNil(a.updateRecord(id, func(r *model.Snapshot) bool {
 				if r.Restore == nil {
 					return false
 				}
 				r.Restore = nil
 				return true
-			})
+			}))
 		}
 		a.releaseSnapshotTimer()
 		a.setStatus(fmt.Sprintf("✓ [%s] 已符合快照 %s 的配置，无需恢复", rec.Adapter.Name, rec.At.Format("15:04:05")))
 		return
 	}
-	if len(external) > 0 && !force {
+	if len(plan.external) > 0 && !force {
 		if id != "" {
 			a.holdRestore(id, "外部修改")
 		}
 		a.Snap.ConfirmID = id
-		a.Snap.ConfirmWhy = changeLines(external)
-		a.setStatus(fmt.Sprintf("⚠ [%s] 在快照之后被外部修改（%s），恢复前请在「配置历史」中确认", rec.Adapter.Name, strings.Join(fieldNames(external), "、")))
+		a.Snap.ConfirmWhy = changeLines(plan.external)
+		a.setStatus(fmt.Sprintf("⚠ [%s] 在快照之后被外部修改（%s），恢复前请在「配置历史」中确认", rec.Adapter.Name, strings.Join(fieldNames(plan.external), "、")))
 		return
 	}
 	a.Snap.ConfirmID = ""
 	a.Snap.ConfirmWhy = nil
-	// One restore at a time per record: a second tick or click while the
-	// write is in flight starts nothing.
-	flightKey := rec.ID
+	a.executeRestorePlan(plan, source, func(outcome restoreOutcome) {
+		a.completeRestore(plan, source, outcome)
+	})
+}
+
+// restoreStep is one write of a restore.
+type restoreStep struct {
+	name     string               // 跃点, 地址, 网关, DNS
+	gateways []model.Gateway      // set: the gateway-only write, through applyGateways
+	req      netcfg.Request       // otherwise: the write, with every field's mode
+	metric   *model.MetricSetting // set: the metric write, verified through the executor's read
+	target   configsvc.Target     // the list's read-back of the step; Scope 0 when the list cannot verify it
+}
+
+// restorePlan is what a restore of a record will do: the steps in order,
+// the changes the live adapter shows against the record, and the external
+// ones against the read-back the record kept.
+type restorePlan struct {
+	rec      *model.Snapshot
+	live     netcfg.Adapter
+	steps    []restoreStep
+	scope    model.Scope
+	target   configsvc.Target // the list's read-back over every list-verifiable step
+	will     []configsvc.Item
+	external []configsvc.Item
+	summary  string
+}
+
+// planRestore builds the restore of rec onto live: only the fields the
+// change touched and the record can vouch for, each with its mode. The
+// steps: the metric alone (the list cannot read it back), then the address
+// with its gateways and the DNS when both are in scope — one write, as the
+// apply paths do — or the gateways alone, or the DNS alone. An external
+// change — live against the record's read-back — is listed for the
+// confirmation, never undone silently, and never a field the restore does
+// not touch.
+func planRestore(rec *model.Snapshot, live netcfg.Adapter) (restorePlan, error) {
+	scope := rec.Restorable()
+	if scope == 0 {
+		return restorePlan{}, fmt.Errorf("记录没有可确定恢复的字段（变更范围 %s，DNS 来源%s）", rec.Scope, dnsSourceText(rec.Before))
+	}
+	before := rec.Before
+	adapter := live.Name
+	p := restorePlan{rec: rec, live: live, scope: scope, summary: before.Summary()}
+	if scope&model.ScopeMetric != 0 {
+		m := before.MetricSetting()
+		p.steps = append(p.steps, restoreStep{name: "跃点", req: netcfg.Request{Adapter: adapter, AddressMode: model.ModeKeep, DNSMode: model.ModeKeep, InterfaceMetric: m}, metric: &m})
+	}
+	addressScope := scope & (model.ScopeMode | model.ScopeAddresses)
+	switch {
+	case addressScope != 0:
+		req := stateRequest(adapter, before, scope)
+		t := configsvc.Target{Adapter: adapter, DHCP: req.AddressMode == model.ModeAuto, Scope: configsvc.ScopeMode}
+		if req.AddressMode == model.ModeManual {
+			t.Scope |= configsvc.ScopeAddresses
+			t.IPv4, t.Masks = req.IPv4, req.Masks
+		}
+		if scope&model.ScopeGateways != 0 {
+			t.Scope |= configsvc.ScopeGateways
+			t.Gateways = req.Gateways
+		}
+		t.DNS, t.DNSAuto = req.DNS, req.DNSMode == model.ModeAuto
+		name := "地址"
+		if req.DNSMode != model.ModeKeep {
+			t.Scope |= configsvc.ScopeDNS
+			name = "地址与 DNS"
+		}
+		p.steps = append(p.steps, restoreStep{name: name, req: req, target: t})
+	case scope&model.ScopeGateways != 0:
+		p.steps = append(p.steps, restoreStep{name: "网关", gateways: append([]model.Gateway(nil), before.Gateways...),
+			target: configsvc.GatewayTarget(adapter, before.Gateways)})
+	}
+	if scope&model.ScopeDNS != 0 && addressScope == 0 {
+		mode := before.DNSMode()
+		req := netcfg.Request{Adapter: adapter, AddressMode: model.ModeKeep, DNSMode: mode,
+			InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}}
+		if mode == model.ModeManual {
+			req.DNS = append([]string(nil), before.DNS...)
+		}
+		p.steps = append(p.steps, restoreStep{name: "DNS", req: req,
+			target: configsvc.Target{Adapter: adapter, DNS: req.DNS, DNSAuto: mode == model.ModeAuto, Scope: configsvc.ScopeDNS}})
+	}
+	p.target = configsvc.Target{Adapter: adapter}
+	for _, step := range p.steps {
+		t := step.target
+		p.target.Scope |= t.Scope
+		if t.Scope&configsvc.ScopeAddresses != 0 {
+			p.target.IPv4, p.target.Masks = t.IPv4, t.Masks
+		}
+		if t.Scope&configsvc.ScopeGateways != 0 {
+			p.target.Gateways = t.Gateways
+		}
+		if t.Scope&configsvc.ScopeDNS != 0 {
+			p.target.DNS, p.target.DNSAuto = t.DNS, t.DNSAuto
+		}
+	}
+	if p.target.Scope&configsvc.ScopeMode != 0 {
+		for _, step := range p.steps {
+			if step.target.Scope&configsvc.ScopeMode != 0 {
+				p.target.DHCP = step.target.DHCP
+			}
+		}
+	}
+	p.will = diffItems(configsvc.Compare(scopedTarget(stateTarget(adapter, before), scope), live))
+	if rec.After != nil {
+		p.external = diffItems(configsvc.Compare(scopedTarget(stateTarget(adapter, *rec.After), scope), live))
+	}
+	return p, nil
+}
+
+func dnsSourceText(cs model.ConfigState) string {
+	switch cs.DNSSource {
+	case model.DNSSourceAuto:
+		return "自动"
+	case model.DNSSourceManual:
+		return "手动"
+	case model.DNSSourceError:
+		return "读取失败"
+	}
+	return "未读取"
+}
+
+// restoreOutcome is how a restore went: verified or not, the verdict text,
+// the state read back (nil when nothing was read), the step that failed
+// with its error, the fields the read-back could not verify, and a failure
+// to persist the record.
+type restoreOutcome struct {
+	verified   bool
+	verdict    string
+	after      *model.ConfigState
+	failed     string
+	err        error
+	unverified []string
+	result     *configsvc.Result
+	historyErr error
+}
+
+// executeRestorePlan is the one place a restore writes: the plan's steps
+// in order, each read back, then done on the UI thread with the outcome.
+// It runs under the app's busy count and the status line. The follow-up of
+// a DHCP lease after an automatic address is the plan's own hook, for the
+// unified pipeline to replace.
+func (a *App) executeRestorePlan(plan restorePlan, source string, done func(restoreOutcome)) {
+	flightKey := plan.rec.ID
 	if flightKey == "" {
-		flightKey = rec.Adapter.Name
+		flightKey = plan.rec.Adapter.Name
 	}
 	a.Snap.mu.Lock()
-	if a.Snap.restoring == nil {
-		a.Snap.restoring = map[string]bool{}
-	}
 	if a.Snap.restoring[flightKey] {
 		a.Snap.mu.Unlock()
 		a.setStatus("恢复仍在进行中，未重复执行")
@@ -705,94 +1135,247 @@ func (a *App) restoreRecord(rec *model.Snapshot, live netcfg.Adapter, found bool
 	}
 	a.Snap.restoring[flightKey] = true
 	a.Snap.mu.Unlock()
-	adapterName := live.Name
-	before := stateOf(live)
-	req := stateRequest(adapterName, rec.Before)
-	site := a.profileLocation()
-	sysName := a.Form.Computer
-	profile := model.Profile{
-		Name: "快照恢复", Location: site, Adapter: adapterName, DHCP: req.DHCP,
-		IPv4: append([]string(nil), req.IPv4...), Masks: append([]string(nil), req.Masks...),
-		Gateways: append([]model.Gateway(nil), req.Gateways...), DNS: append([]string(nil), req.DNS...), Computer: sysName,
-	}
-	prevStatic := ""
-	if req.DHCP {
-		prevStatic = a.prevStaticIP(adapterName)
-	}
-	// The plan is off the moment the restore starts, so a second tick or
-	// click cannot start a twin; the restore itself gets its own record.
-	if id != "" {
-		_ = a.updateRecord(id, func(r *model.Snapshot) bool {
-			if r.Restore == nil {
-				return false
-			}
-			r.Restore = nil
-			return true
-		})
-	}
-	a.releaseSnapshotTimer()
-	identity := identityOf(live)
-	restoreID := model.NewSnapshotID(identity, a.clock())
-	if h, _ := a.historyFor(identity.GUID); h != nil {
-		a.Snap.mu.Lock()
-		restoreID = h.UniqueID(restoreID)
-		a.Snap.mu.Unlock()
-	}
-	summary := rec.Before.Summary()
-	done := fmt.Sprintf("已恢复 [%s] 至 %s", adapterName, summary)
-	label := fmt.Sprintf("正在恢复 [%s] 至 %s…", adapterName, summary)
+	adapterName := plan.live.Name
+	label := fmt.Sprintf("正在恢复 [%s] 至 %s…", adapterName, plan.summary)
 	if source == snapshotSourceRollback {
-		done = fmt.Sprintf("已回退 [%s] 至 %s", adapterName, summary)
-		label = fmt.Sprintf("正在回退 [%s] 至 %s…", adapterName, summary)
+		label = fmt.Sprintf("正在回退 [%s] 至 %s…", adapterName, plan.summary)
 	}
 	a.async(label, func() (string, error) {
-		defer a.clearRestoreInFlight(flightKey)
-		// A record whose DNS servers cannot be vouched for — none were recorded
-		// and the source is unknown, or the source's read failed — restores
-		// the addresses alone and leaves the DNS as it is: nothing may turn
-		// "not read" into "automatic". (Integration point: with a request
-		// that carries the DNS and metric modes, a known source maps to its
-		// mode and an unknown one to 保持.)
-		write, target := writeRequest, configsvc.FullTarget(req)
-		if !rec.Before.RestoreSetsDNS() {
-			write, target = writeAddress, configsvc.AddressTarget(req)
-		}
-		if _, err := write(req); err != nil {
-			a.finishRestoreRecord(restoreID, identity, source, before, nil, "失败："+err.Error())
-			return "", err
-		}
-		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, profile)
-		if req.DHCP {
-			_ = a.store.AppendLog(logEntry)
-			a.finishRestoreRecord(restoreID, identity, source, before, nil, "已切换为自动获取")
-			a.syncAdapterDHCP(adapterName, prevStatic, true, source)
-			return "", nil
-		}
-		res := a.waitAdapterStatic(target, true)
-		var after *model.ConfigState
-		if res.Result.Found {
-			st := stateOf(res.Result.Adapter)
-			after = &st
-		}
-		a.finishRestoreRecord(restoreID, identity, source, before, after, res.Result.Status.String())
-		return a.reportStatic(res, staticReport{
-			done: done,
-			log:  logEntry,
-		})
+		outcome := a.runRestoreSteps(plan)
+		a.Snap.mu.Lock()
+		delete(a.Snap.restoring, flightKey)
+		a.Snap.mu.Unlock()
+		a.onUIThread(func() { done(outcome) })
+		return a.restoreStatus(plan, source, outcome)
 	})
 }
 
-// clearRestoreInFlight lets the next restore of the key start; the work
-// goroutine calls it when the write and its read-back are over.
-func (a *App) clearRestoreInFlight(key string) {
+// onUIThread runs fn at once without a window (tests), on the main thread
+// with one.
+func (a *App) onUIThread(fn func()) {
+	if a.main == nil {
+		fn()
+		return
+	}
+	a.post(fn)
+}
+
+// runRestoreSteps writes the plan's steps in order and reads the result
+// back: the first write that fails stops the run; the list verifies every
+// step it can in one read-back, the metric through the executor's read.
+func (a *App) runRestoreSteps(plan restorePlan) restoreOutcome {
 	a.Snap.mu.Lock()
-	delete(a.Snap.restoring, key)
+	exec := a.Snap.exec
 	a.Snap.mu.Unlock()
+	var out restoreOutcome
+	verified := true
+	for i := range plan.steps {
+		step := &plan.steps[i]
+		var err error
+		switch {
+		case step.gateways != nil:
+			if exec.applyGateways == nil {
+				err = errors.New("没有网关写入途径")
+			} else {
+				err = exec.applyGateways(plan.live.Name, step.gateways)
+			}
+		default:
+			if exec.apply == nil {
+				err = errors.New("没有写入途径")
+			} else {
+				err = exec.apply(step.req)
+			}
+		}
+		if err != nil {
+			out.failed, out.err, out.verdict = step.name, err, "失败"
+			out.verified = false
+			return out
+		}
+	}
+	if plan.target.Scope != 0 {
+		w := a.waitSnapshot(plan.target)
+		out.result = &w.Result
+		if w.Result.Found {
+			st := stateOf(w.Result.Adapter)
+			out.after = &st
+		}
+		switch w.Result.Status {
+		case configsvc.StatusVerified:
+		case configsvc.StatusPartialVerified:
+			out.unverified = append(out.unverified, w.Result.Unverified()...)
+		default:
+			verified = false
+			out.verdict = w.Result.Summary()
+		}
+	}
+	for i := range plan.steps {
+		if step := &plan.steps[i]; step.metric != nil {
+			if note := a.verifyMetric(plan.live, *step.metric, exec); note != "" {
+				out.unverified = append(out.unverified, note)
+			}
+		}
+	}
+	out.verified = verified
+	if verified {
+		out.verdict = "已验证"
+		if len(out.unverified) > 0 {
+			out.verdict = "部分验证"
+		}
+	}
+	return out
+}
+
+// verifyMetric reads the metric back when the executor can, and reports
+// what differs or could not be read; "" is a match.
+func (a *App) verifyMetric(live netcfg.Adapter, want model.MetricSetting, exec restoreExecutor) string {
+	if exec.readMetric == nil {
+		return "跃点：没有读取途径，未验证"
+	}
+	got := exec.readMetric(live.Index)
+	if !got.Read {
+		return "跃点：读取失败，未验证"
+	}
+	switch want.Mode {
+	case model.ModeAuto:
+		if got.Automatic == netcfg.Yes {
+			return ""
+		}
+		return fmt.Sprintf("跃点：目标自动，当前 %s", got.String())
+	case model.ModeManual:
+		if got.Automatic == netcfg.No && got.Value == want.Value {
+			return ""
+		}
+		return fmt.Sprintf("跃点：目标 %d，当前 %s", want.Value, got.String())
+	}
+	return ""
+}
+
+// waitSnapshot reads the adapter back until it matches target, the way
+// waitAdapterStatic does, through the executor's read-back.
+func (a *App) waitSnapshot(target configsvc.Target) staticWait {
+	ctx, cancel, gen := a.startAdapterSync(staticPollLimit)
+	defer cancel()
+	a.Snap.mu.Lock()
+	read := a.Snap.exec.readback
+	a.Snap.mu.Unlock()
+	res := configsvc.Wait(ctx, target, read, configsvc.Options{
+		Interval: staticPollEvery,
+		OnUpdate: func(list []netcfg.Adapter) { a.postAdapterRefreshIf(gen, list, true) },
+	})
+	if res.Showable() {
+		a.postAdapterRefreshIf(gen, res.List, true)
+	}
+	res.Superseded = !a.syncValid(gen)
+	return staticWait{Result: res, gen: gen}
+}
+
+// logEntry is the network_config.log entry of a verified restore.
+func (p restorePlan) logEntry(now time.Time, site, computer string) string {
+	profile := model.Profile{Name: "快照恢复", Location: site, Adapter: p.live.Name, DHCP: p.rec.Before.DHCP,
+		IPv4: p.rec.Before.IPv4, Masks: p.rec.Before.Masks, Gateways: p.rec.Before.Gateways, DNS: p.rec.Before.DNS, Computer: computer}
+	return store.LogFormat(now, site, computer, p.live.Name, profile)
+}
+
+// restoreStatus is the status line of a restore's outcome: the verdict
+// with the fields read back and the log entry when verified, a failure
+// named as such with the record kept; a failure of the history file is
+// named separately, so a save that failed is never shown as a plain
+// success.
+func (a *App) restoreStatus(plan restorePlan, source string, out restoreOutcome) (string, error) {
+	adapterName := plan.live.Name
+	if !out.verified {
+		if out.err != nil {
+			return "", fmt.Errorf("恢复 [%s] 的%s失败，待恢复记录已保留，可在「配置历史」中重试：%w", adapterName, out.failed, out.err)
+		}
+		return fmt.Sprintf("⚠ 恢复 [%s] 至 %s 未通过回读（%s），待恢复记录已保留，可在「配置历史」中重试", adapterName, plan.summary, out.verdict), nil
+	}
+	done := fmt.Sprintf("已恢复 [%s] 至 %s", adapterName, plan.summary)
+	if source == snapshotSourceRollback {
+		done = fmt.Sprintf("已回退 [%s] 至 %s", adapterName, plan.summary)
+	}
+	var logErr error
+	report := staticReport{done: done}
+	if out.result != nil && out.result.Status.Success() {
+		report.log = plan.logEntry(time.Now(), a.profileLocation(), a.Form.Computer)
+		logErr = a.store.AppendLog(report.log)
+	}
+	var line string
+	if out.result != nil {
+		line = staticStatusLine(*out.result, report, logErr, nil)
+	} else {
+		line = "✓ " + done + "，" + out.verdict
+		if logErr != nil {
+			line += "；" + store.LogFile + " 写入失败：" + logErr.Error()
+		}
+	}
+	for _, u := range out.unverified {
+		if !strings.Contains(line, u) {
+			line += "；未验证：" + u
+		}
+	}
+	return strings.TrimPrefix(line, "✓ "), nil
+}
+
+// completeRestore records the restore as a change of its own and settles
+// the record's plan: a verified restore clears it; a failed, cancelled or
+// unverified one keeps it, held with the reason for the user to retry. A
+// failure to persist goes into the outcome, so the status names it.
+func (a *App) completeRestore(plan restorePlan, source string, out restoreOutcome) {
+	out.historyErr = a.recordRestoreOutcome(plan, source, out)
+	a.releaseSnapshotTimer()
+	if out.historyErr != nil && out.verified {
+		a.setStatus(a.statusText() + "；配置历史保存失败：" + out.historyErr.Error())
+	}
+}
+
+// recordRestoreOutcome is completeRestore's transaction.
+func (a *App) recordRestoreOutcome(plan restorePlan, source string, out restoreOutcome) error {
+	live := plan.live
+	now := a.clock()
+	rec := &model.Snapshot{ID: model.NewSnapshotID(identityOf(live), now), Adapter: identityOf(live), At: now, Scope: plan.scope,
+		Source: source, Location: a.profileLocation(), Before: stateOf(live), After: out.after, DoneAt: now}
+	rec.Result = out.verdict
+	if out.err != nil {
+		rec.Result = "失败：" + out.err.Error()
+	}
+	if len(out.unverified) > 0 {
+		rec.Result += "（未验证：" + strings.Join(out.unverified, "、") + "）"
+	}
+	id := plan.rec.ID
+	if id == "" {
+		return nil
+	}
+	key, _, _ := splitSnapshotID(id)
+	return a.transact(key, func(h *model.AdapterHistory) error {
+		h.Adapter = identityOf(live)
+		rec.ID = h.UniqueID(rec.ID)
+		h.Add(rec)
+		if orig, i := h.Find(id); i >= 0 {
+			orig = orig.Clone()
+			switch {
+			case orig.Restore == nil:
+			case out.verified:
+				orig.Restore = nil
+			default:
+				reason := "回读" + out.verdict
+				if out.err != nil {
+					reason = "恢复失败：" + out.err.Error()
+				}
+				orig.Restore.Held = reason
+				orig.Restore.Confirm = nil
+			}
+			h.Entries[i] = orig
+		}
+		return nil
+	})
 }
 
 // holdRestore marks a plan as waiting for the user, with the reason.
 func (a *App) holdRestore(id, reason string) {
-	_ = a.updateRecord(id, func(r *model.Snapshot) bool {
+	if id == "" {
+		return
+	}
+	_ = unchangedToNil(a.updateRecord(id, func(r *model.Snapshot) bool {
 		if r.Restore == nil {
 			r.Restore = &model.RestorePlan{Mode: model.RestoreSession}
 		}
@@ -803,45 +1386,36 @@ func (a *App) holdRestore(id, reason string) {
 		}
 		r.Restore.Held = reason
 		return true
-	})
+	}))
 }
 
-// finishRestoreRecord records the restore as a change of its own: the state
-// it replaced, the state read back after it, and the verdict.
-func (a *App) finishRestoreRecord(id string, adapter model.AdapterIdentity, source string, before model.ConfigState, after *model.ConfigState, result string) {
-	h, err := a.historyFor(adapter.GUID)
-	if err != nil {
+// SaveSnapshotAsPreset stores the record's Before state as a preset, modes
+// included; a preset of that name exists already, so the new one takes the
+// next free number rather than writing over it.
+func (a *App) SaveSnapshotAsPreset(id string) {
+	if err := a.snapshotWritable(); err != nil {
+		a.setStatus("✗ " + err.Error())
 		return
 	}
-	rec := &model.Snapshot{ID: id, Adapter: adapter, At: a.clock(), Scope: model.ScopeAll, Source: source, Location: a.profileLocation(), Before: before, After: after, Result: result, DoneAt: a.clock()}
-	a.Snap.mu.Lock()
-	h.Adapter = adapter
-	h.Add(rec)
-	a.Snap.mu.Unlock()
-	_ = a.persistHistory(h)
-}
-
-func fieldNames(items []configsvc.Item) []string {
-	out := make([]string, 0, len(items))
-	for _, it := range items {
-		out = append(out, string(it.Field))
-	}
-	return out
-}
-
-// SaveSnapshotAsPreset stores the record's Before state as a preset.
-func (a *App) SaveSnapshotAsPreset(id string) {
-	h, rec := a.recordOf(id)
-	if rec == nil || h == nil {
+	_, rec := a.recordOf(id)
+	if rec == nil {
 		a.setStatus("✗ 快照 " + id + " 不在配置历史中")
 		return
 	}
-	name := fmt.Sprintf("快照 %s %s", rec.Adapter.Name, rec.At.Format("2006-01-02 15:04"))
+	base := fmt.Sprintf("快照 %s %s", rec.Adapter.Name, rec.At.Format("2006-01-02 15:04"))
+	name := base
+	for n := 2; a.presetNameTaken(name); n++ {
+		name = fmt.Sprintf("%s (%d)", base, n)
+	}
 	p := model.Profile{
-		Name: name, Location: rec.Location, Adapter: rec.Adapter.Name, DHCP: rec.Before.DHCP,
-		IPv4: append([]string(nil), rec.Before.IPv4...), Masks: append([]string(nil), rec.Before.Masks...),
+		Name: name, Location: rec.Location, Adapter: rec.Adapter.Name, DHCP: rec.Before.DHCP, AddressMode: model.ModeManual,
+		DNSMode: rec.Before.DNSMode(),
+		IPv4:    append([]string(nil), rec.Before.IPv4...), Masks: append([]string(nil), rec.Before.Masks...),
 		Gateways: append([]model.Gateway(nil), rec.Before.Gateways...), DNS: append([]string(nil), rec.Before.DNS...),
-		Usage: 0, UpdatedAt: a.clock(),
+		InterfaceMetric: rec.Before.MetricSetting(), Usage: 0, UpdatedAt: a.clock(),
+	}
+	if rec.Before.DHCP {
+		p.AddressMode = model.ModeAuto
 	}
 	next := append(append([]model.Profile(nil), a.profiles...), p)
 	model.SortProfiles(next)
@@ -852,9 +1426,19 @@ func (a *App) SaveSnapshotAsPreset(id string) {
 	a.setStatus("✓ 已另存为预设「" + name + "」")
 }
 
-// RequestQuit is the exit path's: with temporary configurations pending, the
-// main window asks what to do with them and quits once told; without any,
-// it quits at once. The tray's 退出程序 calls it with its own quit.
+func (a *App) presetNameTaken(name string) bool {
+	for _, p := range a.profiles {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// RequestQuit is the exit path's: with temporary configurations pending,
+// the main window asks what to do with them and quits once told; without
+// any, it quits at once. The tray's 退出程序, the main window's close and
+// the before-quit prompt call it with the real quit.
 func (a *App) RequestQuit(quit func()) {
 	if len(a.PendingRestores()) == 0 {
 		quit()
@@ -862,50 +1446,138 @@ func (a *App) RequestQuit(quit func()) {
 	}
 	a.Snap.ExitOpen = true
 	a.Snap.ExitAfter = quit
+	a.Snap.exitNote = ""
 	a.showMainWindow()
 	a.invalidateAll()
 }
 
-// ExitRestoreAll restores every pending configuration now and quits when
-// the restores are done.
+// ExitRestoreAll restores every pending configuration now, one after the
+// other, each with its identity and external-change checks; the quit runs
+// only when every restore was verified and every record saved. Otherwise
+// the window stays with the reason.
 func (a *App) ExitRestoreAll() {
 	a.Snap.ExitOpen = false
-	quit := a.Snap.ExitAfter
-	a.Snap.ExitAfter = nil
-	pending := a.PendingRestores()
-	for _, s := range pending {
-		a.restoreSnapshotRecord(s.ID, snapshotSourceExit, true)
+	a.Snap.exitNote = ""
+	a.Snap.exitQueue = nil
+	for _, s := range a.PendingRestores() {
+		a.Snap.exitQueue = append(a.Snap.exitQueue, s.ID)
 	}
-	go func() {
-		for a.busyNow() {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if a.main == nil {
-			if quit != nil {
-				quit()
-			}
-			return
-		}
-		a.post(quit)
-	}()
+	a.exitStep()
 }
 
-// ExitKeepAll keeps every pending configuration and quits.
-func (a *App) ExitKeepAll() {
-	a.Snap.ExitOpen = false
-	quit := a.Snap.ExitAfter
-	a.Snap.ExitAfter = nil
-	for _, s := range a.PendingRestores() {
-		_ = a.KeepRestore(s.ID)
+// exitStep runs the next queued restore; each completion calls it again,
+// so no wait is polled. A restore that cannot start, or did not verify,
+// ends the exit with the reason shown.
+func (a *App) exitStep() {
+	if len(a.Snap.exitQueue) == 0 {
+		a.exitDone("")
+		return
 	}
-	a.setStatus("")
+	id := a.Snap.exitQueue[0]
+	a.Snap.exitQueue = a.Snap.exitQueue[1:]
+	_, rec := a.recordOf(id)
+	if rec == nil {
+		a.exitStep()
+		return
+	}
+	live, found, err := a.liveAdapterFor(rec)
+	switch {
+	case err != nil:
+		a.exitDone(fmt.Sprintf("无法读取网卡列表，%s 的临时配置未恢复：%v", rec.Adapter.Name, err))
+		return
+	case !found:
+		a.exitDone(fmt.Sprintf("网卡 [%s] 已不存在或被更换，其临时配置未恢复", rec.Adapter.Name))
+		return
+	}
+	plan, err := planRestore(rec, live)
+	if err != nil {
+		a.exitDone(err.Error())
+		return
+	}
+	if len(plan.steps) == 0 {
+		if err := a.KeepRestore(id); err != nil {
+			a.exitDone("清除已符合的临时配置失败：" + err.Error())
+			return
+		}
+		a.exitStep()
+		return
+	}
+	if len(plan.external) > 0 {
+		a.holdRestore(id, "外部修改")
+		a.Snap.ConfirmID = id
+		a.Snap.ConfirmWhy = changeLines(plan.external)
+		a.exitDone(fmt.Sprintf("[%s] 在变更之后被外部修改（%s），需先在「配置历史」中逐项确认", rec.Adapter.Name, strings.Join(fieldNames(plan.external), "、")))
+		return
+	}
+	a.executeRestorePlan(plan, snapshotSourceExit, func(out restoreOutcome) {
+		a.completeRestore(plan, snapshotSourceExit, out)
+		if !out.verified || out.historyErr != nil {
+			reason := out.verdict
+			if out.err != nil {
+				reason = out.err.Error()
+			}
+			if out.historyErr != nil {
+				reason += "；配置历史保存失败：" + out.historyErr.Error()
+			}
+			a.Snap.exitQueue = nil
+			a.exitDone(fmt.Sprintf("[%s] 的临时配置未成功恢复（%s），其余 %d 项未处理，请逐项确认后重试", rec.Adapter.Name, reason, len(a.PendingRestores())-1))
+			return
+		}
+		a.exitStep()
+	})
+}
+
+// exitDone quits when the exit went through, or keeps the window with the
+// reason and the question open.
+func (a *App) exitDone(note string) {
+	quit := a.Snap.ExitAfter
+	if note != "" {
+		a.Snap.exitNote = note
+		a.Snap.ExitOpen = true
+		a.setStatus("⚠ 退出已暂停：" + note)
+		a.invalidateAll()
+		return
+	}
+	if len(a.PendingRestores()) != 0 {
+		a.Snap.ExitOpen = true
+		a.Snap.exitNote = "仍有待恢复的临时配置"
+		a.setStatus("⚠ 退出已暂停：仍有待恢复的临时配置")
+		a.invalidateAll()
+		return
+	}
+	a.Snap.ExitAfter = nil
 	if quit != nil {
+		a.Snap.exitOK = true
 		quit()
 	}
+}
+
+// ExitKeepAll keeps every pending configuration and quits; a keep the file
+// could not hold stops the exit with the reason.
+func (a *App) ExitKeepAll() {
+	a.Snap.ExitOpen = false
+	a.Snap.exitNote = ""
+	for _, s := range a.PendingRestores() {
+		if err := a.KeepRestore(s.ID); err != nil {
+			a.exitDone("保留 " + s.Adapter.Name + " 的临时配置失败：" + err.Error())
+			return
+		}
+	}
+	a.exitDone("")
 }
 
 // ExitCancel closes the exit question.
 func (a *App) ExitCancel() {
 	a.Snap.ExitOpen = false
 	a.Snap.ExitAfter = nil
+	a.Snap.exitNote = ""
+	a.Snap.exitQueue = nil
+}
+
+// ExitApproved reports whether the user's answer lets the quit through the
+// close and before-quit prompts.
+func (a *App) ExitApproved() bool {
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
+	return a.Snap.exitOK
 }

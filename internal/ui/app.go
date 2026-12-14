@@ -412,7 +412,8 @@ type App struct {
 	// Snap is the configuration history: the records per adapter GUID, the
 	// history window's state and the temporary configurations' timer. The
 	// in-memory snapshots above stay the main window's one-click rollback.
-	Snap SnapshotState
+	Snap      SnapshotState
+	quitArmed bool // the close and before-quit prompts are registered
 
 	LogText        string
 	ConfirmRestart bool
@@ -487,23 +488,12 @@ type App struct {
 func New(dir, version string) *App {
 	a := newApp(dir, version)
 	a.load()
+	// The configuration history comes after the adapters: the start finds
+	// the temporary configurations the last run left unfinished, and the
+	// window compares them with the adapters as they are now.
 	a.loadSnapshots()
 	a.announceUnfinishedSnapshots()
 	return a
-}
-
-// announceUnfinishedSnapshots puts the unfinished temporary configurations
-// the start found in the status bar, unless something more urgent is there.
-func (a *App) announceUnfinishedSnapshots() {
-	n := a.UnfinishedSnapshots()
-	if n == 0 {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.status == "就绪" || a.status == "" {
-		a.status = fmt.Sprintf("⚠ 发现 %d 项上次运行未完成的临时配置，请在「配置历史」中恢复或保留", n)
-	}
 }
 
 // load reads everything synchronously: profiles (and the legacy import), the
@@ -520,6 +510,7 @@ func (a *App) load() {
 	a.applyHost(host.info, host.err)
 	a.adoptInitialForm()
 	a.finishLoad()
+	a.markLoaded()
 }
 
 // Store returns the app's file store.
@@ -528,7 +519,10 @@ func (a *App) Store() *store.Store { return a.store }
 // SetMainWindow tells the app which window to post background results to,
 // and — when there is one — starts watching the machine's network changes so
 // the window follows them; a closed window stops the watcher and the
-// adapter wait, so their updates never run against a destroyed window.
+// adapter wait, so their updates never run against a destroyed window. It
+// also arms the exit question: closing the window or quitting with
+// temporary configurations pending asks first (RequestQuit), and the
+// answer lets the close and the quit through.
 func (a *App) SetMainWindow(w *mygo.Window) {
 	a.main = w
 	if w == nil {
@@ -536,7 +530,45 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 		return
 	}
 	w.OnClosed(func() { a.Shutdown() })
+	a.armQuitPrompts(w)
 	a.startNetworkWatch()
+}
+
+// armQuitPrompts is the exit question's wiring: the main window's close and
+// the application's quit are held while temporary configurations are
+// pending, until the user answers in the main view; the answer then runs
+// the close or the quit that was asked for, with ExitApproved set so the
+// prompts let it through.
+func (a *App) armQuitPrompts(w *mygo.Window) {
+	if a.quitArmed {
+		return
+	}
+	a.quitArmed = true
+	w.OnClose(func(e *mygo.CloseEvent) {
+		if a.ExitApproved() || len(a.PendingRestores()) == 0 {
+			return
+		}
+		e.PreventDefault()
+		a.RequestQuit(w.Close)
+	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if a.ExitApproved() || len(a.PendingRestores()) == 0 {
+			return
+		}
+		e.PreventDefault()
+		a.RequestQuit(a.quitApp)
+	})
+}
+
+// quitApp is the real quit behind the exit question, what the tray's
+// 退出程序 does once the answer let it: shut down, drop the tray, quit.
+func (a *App) quitApp() {
+	a.Shutdown()
+	if a.tray != nil {
+		a.tray.Destroy()
+		a.tray = nil
+	}
+	mygo.App.Quit()
 }
 
 // Version returns the version string shown in the status bar.

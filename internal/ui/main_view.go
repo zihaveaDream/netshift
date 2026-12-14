@@ -55,6 +55,10 @@ func (a *App) MainView(c *ui.Context) {
 			a.executeApplyReq(a.Conflict.PendingReq, a.Conflict.PendingProfile)
 		}
 	}
+	// The configuration history's questions — a restore over external
+	// changes, the exit with temporary configurations pending — are dialogs
+	// of the main view itself, at its root.
+	a.snapshotDialogs(c)
 }
 
 // virtualShowDialogText explains what showing the virtual and VPN adapters
@@ -239,22 +243,28 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		} else {
 			btn.Tooltip("修改配置前会自动备份快照，届时可一键回退")
 		}
-		// The configuration history and the nearest temporary configuration's
-		// countdown, in red for a change that touched the mode or the gateways.
+		quickChip(c, "配置历史", false, a.openSnapshotHistory).Tooltip("每次修改前的配置快照：对比、恢复、另存预设与临时配置倒计时")
+	}
+	panelHeader(c, "Internet 协议版本 4 (TCP/IPv4) 属性", 0, headerRight, func() {
+		// The nearest temporary configuration's countdown sits on the panel's
+		// first row, under the title, so the header keeps its two chips within
+		// the panel's width; red for a change that touched the mode or the
+		// gateways.
 		if text, important := a.SnapshotCountdownText(); text != "" {
 			fg, bg, bdr := colWarn, colWarnBg, colWarnBorder
 			if important {
 				fg, bg, bdr = colDanger, colDangerBg, colDangerBorder
 			}
-			pill(c, text, fg, bg, bdr).Tooltip("临时配置到时自动恢复；在「配置历史」中可保留、延长或立即恢复")
-			if id := a.nearestPendingSnapshot(); id != "" {
-				quickChip(c, "保留", false, func() { _ = a.KeepRestore(id) })
-			}
+			ui.Row(c).Height(26).Gap(6).AlignItems(ui.Center).Children(func() {
+				pill(c, text, fg, bg, bdr).Tooltip("临时配置到时自动恢复；在「配置历史」中可延长、确认或查看原因")
+				ui.Spacer(c).Grow(1)
+				if id := a.nearestPendingSnapshot(); id != "" {
+					quickChip(c, "保留", a.busyNow(), func() { _ = a.KeepRestore(id) })
+					quickChip(c, "立即恢复", a.busyNow(), func() { a.restoreSnapshotRecord(id, snapshotSourceRestore, false) })
+				}
+			})
+			ui.Divider(c)
 		}
-		quickChip(c, "配置历史", false, a.openSnapshotHistory).Tooltip("每次修改前的配置快照：对比、恢复、另存预设与临时配置倒计时")
-		a.snapshotDialogs(c)
-	}
-	panelHeader(c, "Internet 协议版本 4 (TCP/IPv4) 属性", 0, headerRight, func() {
 		ui.RadioGroup(c, func() {
 			ui.Radio(c, &a.Form.Mode, formAddressAuto, "自动获取地址").FontSize(bodySize)
 			ui.Radio(c, &a.Form.Mode, formAddressManual, "使用以下地址").FontSize(bodySize)

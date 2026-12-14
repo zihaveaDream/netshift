@@ -12,6 +12,7 @@ import (
 )
 
 const testGUID = "{4D36E972-E325-11CE-BFC1-08002BE10318}"
+const testGUID2 = "{12345678-1234-1234-1234-123456789ABC}"
 
 func testIdentity() model.AdapterIdentity {
 	return model.AdapterIdentity{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Index: 12}
@@ -95,6 +96,49 @@ func TestSaveLoadSnapshotsRoundTrip(t *testing.T) {
 	keys, err := s.SnapshotKeys()
 	if err != nil || len(keys) != 1 || keys[0] != SnapshotKey(testGUID) {
 		t.Errorf("keys = %v, %v", keys, err)
+	}
+}
+
+// TestSnapshotsRefuseForeignGUID checks the key rules: a file under one
+// adapter's key whose history, or a record, names another adapter is not
+// read as that adapter's history — it is backed up and reported — and a
+// history with a foreign record is never written.
+func TestSnapshotsRefuseForeignGUID(t *testing.T) {
+	s := New(t.TempDir())
+	base := time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)
+	eth := testIdentity()
+	h := model.NewAdapterHistory(eth)
+	h.Add(record(eth, "10.0.0.1", base, nil))
+	if err := s.SaveSnapshots(h); err != nil {
+		t.Fatal(err)
+	}
+	// Copy 以太网's file under WLAN's key: WLAN's load refuses it.
+	raw, _ := os.ReadFile(filepath.Join(s.SnapshotsPath(), SnapshotKey(testGUID)+snapshotSuffix))
+	other := model.AdapterIdentity{GUID: testGUID2, Name: "WLAN"}
+	path := filepath.Join(s.SnapshotsPath(), SnapshotKey(testGUID2)+snapshotSuffix)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LoadSnapshots(other)
+	if err == nil || !strings.Contains(err.Error(), "不是同一网卡") || !strings.Contains(err.Error(), "已备份") {
+		t.Fatalf("load error = %v, want the GUID mismatch with the backup named", err)
+	}
+	if len(got.Entries) != 0 || got.Adapter.GUID != testGUID2 {
+		t.Errorf("a foreign file yielded %+v", got)
+	}
+	if backups, _ := filepath.Glob(path + snapshotBakInfix + "*"); len(backups) != 1 {
+		t.Errorf("backups = %v", backups)
+	}
+	// A history holding a record of another adapter is not written, and the
+	// existing file stays as it was.
+	mixed := model.NewAdapterHistory(other)
+	mixed.Add(record(eth, "10.0.0.9", base.Add(time.Minute), nil))
+	before, _ := os.ReadFile(path)
+	if err := s.SaveSnapshots(mixed); err == nil || !strings.Contains(err.Error(), "不是") {
+		t.Errorf("saving a mixed history = %v, want it refused", err)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+		t.Error("the refused save changed the file")
 	}
 }
 

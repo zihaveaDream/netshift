@@ -10,6 +10,8 @@ import (
 
 	"netshift/internal/configsvc"
 	"netshift/internal/model"
+	"netshift/internal/netcfg"
+	"netshift/internal/store"
 )
 
 const (
@@ -32,10 +34,10 @@ func (a *App) snapshotHistories() []*model.AdapterHistory {
 	}
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
-	out := make([]*model.AdapterHistory, 0, len(a.Snap.histories))
+	out := make([]*model.AdapterHistory, 0, len(a.Snap.entries))
 	for _, key := range keys {
-		if h, ok := a.Snap.histories[key]; ok && len(h.Entries) > 0 {
-			out = append(out, h)
+		if e, ok := a.Snap.entries[key]; ok && len(e.h.Entries) > 0 {
+			out = append(out, e.h)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -178,10 +180,7 @@ func (a *App) snapshotAdapterKnown(histories []*model.AdapterHistory, name strin
 
 // refreshSnapshots reloads every history from its files.
 func (a *App) refreshSnapshots() {
-	a.Snap.mu.Lock()
-	a.Snap.histories = map[string]*model.AdapterHistory{}
-	a.Snap.mu.Unlock()
-	_ = a.snapshotHistories()
+	a.loadSnapshots()
 }
 
 func (a *App) keepAllSnapshots() {
@@ -222,8 +221,9 @@ func (a *App) snapshotPendingPanel(c *ui.Context, pending []*model.Snapshot) {
 
 func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time) {
 	plan := s.Restore
+	unfinished := a.unfinishedAtStart(s)
 	fg, bg, bdr := colWarn, colWarnBg, colWarnBorder
-	if s.Important() || plan.Held != "" {
+	if s.Important() || plan.Held != "" || unfinished {
 		fg, bg, bdr = colDanger, colDangerBg, colDangerBorder
 	}
 	ui.Row(c.Key("pending:"+s.ID)).Height(44).PaddingX(6).Gap(6).AlignItems(ui.Center).
@@ -236,9 +236,26 @@ func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time
 		})
 		pill(c, pendingText(s, now), fg, bg, bdr)
 		ui.Spacer(c).Grow(1)
+		if unfinished {
+			ui.Text(c, "⚠ 上次运行未完成，不会自动恢复").FontSize(hintSize).TextColor(colDanger).SingleLine().
+				Tooltip("这项临时配置来自上次运行，本次只提示；请选择恢复或保留")
+			quickChip(c, "保留", false, func() { _ = a.KeepRestore(s.ID) })
+			dangerButton(c, "立即恢复", 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, false) }).Disabled(a.busyNow())
+			return
+		}
 		if plan.Held != "" {
-			ui.Text(c, "⚠ "+plan.Held+"，等待确认").FontSize(hintSize).TextColor(colDanger).SingleLine()
-			primaryButton(c, "确认恢复", 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, true) }).Disabled(a.busyNow())
+			reason := plan.Held
+			if r := []rune(reason); len(r) > 40 {
+				reason = string(r[:40]) + "…"
+			}
+			ui.Text(c, "⚠ "+reason).FontSize(hintSize).TextColor(colDanger).SingleLine().MinWidth(0).Tooltip(plan.Held)
+			if strings.HasPrefix(plan.Held, "恢复失败") || strings.HasPrefix(plan.Held, "回读") {
+				// A failed or unverified restore: the retry runs the same checks.
+				primaryButton(c, "重试", 64, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, false) }).Disabled(a.busyNow())
+			} else {
+				primaryButton(c, "确认恢复", 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, true) }).Disabled(a.busyNow())
+			}
+			quickChip(c, "保留", false, func() { _ = a.KeepRestore(s.ID) })
 			return
 		}
 		quickChip(c, "保留", false, func() { _ = a.KeepRestore(s.ID) })
@@ -251,7 +268,7 @@ func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time
 
 func pendingText(s *model.Snapshot, now time.Time) string {
 	if s.Restore.Held != "" {
-		return "待确认"
+		return "待处理"
 	}
 	if s.Restore.Confirm != nil && !now.Before(s.Restore.Confirm.Due) {
 		return "确认已超时"
@@ -502,14 +519,16 @@ func (a *App) snapshotNoteEditor(c *ui.Context, rec *model.Snapshot) {
 // record keeps.
 func (a *App) snapshotComparePanel(c *ui.Context, row snapshotRow) {
 	rec := row.rec
-	check := a.checkRestore(rec)
+	// The display compares against the list the window already shows; a
+	// restore re-reads the machine for itself.
+	check, checkFound := a.cachedAdapterFor(rec)
 	panelHeader(c, "对比："+rec.Adapter.Name+" "+rec.At.Format("2006-01-02 15:04:05")+" 的记录与当前", 0, func() {
 		quickChip(c, "关闭", false, func() { a.Snap.Selected = "" })
 	}, func() {
-		if !check.found {
+		if !checkFound {
 			hint(c, "网卡已不存在或被更换，无法对比当前状态。")
 		} else {
-			diff := configsvc.Compare(stateTarget(check.live.Name, rec.Before), check.live)
+			diff := configsvc.Compare(stateTarget(check.Name, rec.Before), check)
 			ui.Row(c).Height(22).PaddingX(6).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "字段").Width(96).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
 				ui.Text(c, "记录（恢复后）").Width(200).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
@@ -572,6 +591,24 @@ func restoreCaveat(cs model.ConfigState) string {
 	return "（" + strings.Join(parts, "；") + "）"
 }
 
+// cachedAdapterFor finds the record's adapter in the lists the window shows.
+func (a *App) cachedAdapterFor(rec *model.Snapshot) (netcfg.Adapter, bool) {
+	for _, list := range [][]netcfg.Adapter{a.adapters, a.allAdapters} {
+		for _, ad := range list {
+			guid := strings.TrimSpace(ad.GUID)
+			switch {
+			case rec.Adapter.GUID != "" && guid != "":
+				if store.SnapshotKey(guid) == store.SnapshotKey(rec.Adapter.GUID) {
+					return ad, true
+				}
+			case rec.Adapter.GUID == "" && guid == "" && ad.Name == rec.Adapter.Name:
+				return ad, true
+			}
+		}
+	}
+	return netcfg.Adapter{}, false
+}
+
 // snapshotDialogs draws the dialogs: a restore waiting for confirmation of
 // the external changes, and the exit question.
 func (a *App) snapshotDialogs(c *ui.Context) {
@@ -594,7 +631,11 @@ func (a *App) snapshotDialogs(c *ui.Context) {
 	if a.Snap.ExitOpen {
 		open := true
 		n := len(a.PendingRestores())
-		res := ui.AlertDialog(c, &open, "退出 NetShift", fmt.Sprintf("还有 %d 项临时配置待恢复。\n「恢复并退出」先把它们恢复到变更前的状态再退出；「保留并退出」保留当前配置不再恢复。", n),
+		msg := fmt.Sprintf("还有 %d 项临时配置待恢复。\n「恢复并退出」先把它们恢复到变更前的状态再退出；「保留并退出」保留当前配置不再恢复。", n)
+		if note := a.Snap.exitNote; note != "" {
+			msg = "退出已暂停：" + note + "\n\n" + msg
+		}
+		res := ui.AlertDialog(c, &open, "退出 NetShift", msg,
 			"取消", "保留并退出", "恢复并退出")
 		switch res {
 		case 1:
