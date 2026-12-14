@@ -239,6 +239,20 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		} else {
 			btn.Tooltip("修改配置前会自动备份快照，届时可一键回退")
 		}
+		// The configuration history and the nearest temporary configuration's
+		// countdown, in red for a change that touched the mode or the gateways.
+		if text, important := a.SnapshotCountdownText(); text != "" {
+			fg, bg, bdr := colWarn, colWarnBg, colWarnBorder
+			if important {
+				fg, bg, bdr = colDanger, colDangerBg, colDangerBorder
+			}
+			pill(c, text, fg, bg, bdr).Tooltip("临时配置到时自动恢复；在「配置历史」中可保留、延长或立即恢复")
+			if id := a.nearestPendingSnapshot(); id != "" {
+				quickChip(c, "保留", false, func() { _ = a.KeepRestore(id) })
+			}
+		}
+		quickChip(c, "配置历史", false, a.openSnapshotHistory).Tooltip("每次修改前的配置快照：对比、恢复、另存预设与临时配置倒计时")
+		a.snapshotDialogs(c)
 	}
 	panelHeader(c, "Internet 协议版本 4 (TCP/IPv4) 属性", 0, headerRight, func() {
 		ui.RadioGroup(c, func() {

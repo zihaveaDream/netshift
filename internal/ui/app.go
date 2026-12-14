@@ -314,6 +314,11 @@ type App struct {
 
 	snapshots map[string]AdapterSnapshot
 
+	// Snap is the configuration history: the records per adapter GUID, the
+	// history window's state and the temporary configurations' timer. The
+	// in-memory snapshots above stay the main window's one-click rollback.
+	Snap SnapshotState
+
 	LogText        string
 	ConfirmRestart bool
 
@@ -342,6 +347,7 @@ func New(dir, version string) *App {
 		elevated:  netcfg.IsElevated(),
 		wins:      map[string]*mygo.Window{},
 		snapshots: map[string]AdapterSnapshot{},
+		Snap:      SnapshotState{histories: map[string]*model.AdapterHistory{}},
 		Adv:       Advanced{MetricAuto: true, MetricCustom: "10"},
 		Ping:      PingState{Workers: 32, WorkersText: "32", Timeout: 1000, TimeoutText: "1000"},
 		Sub:       SubnetState{Prefix: 24, PrefixText: "24"},
@@ -349,6 +355,11 @@ func New(dir, version string) *App {
 		Diag:      DiagState{DNSArg: "www.baidu.com", InternetArg: "223.5.5.5", PortHost: "192.168.1.1", PortNum: "80"},
 	}
 	a.load()
+	// The configuration history comes after the adapters: the start finds
+	// the temporary configurations the last run left unfinished, and the
+	// window compares them with the adapters as they are now.
+	a.loadSnapshots()
+	a.announceUnfinishedSnapshots()
 	return a
 }
 
@@ -434,6 +445,20 @@ func (a *App) importLegacy() {
 
 // Store returns the app's file store.
 func (a *App) Store() *store.Store { return a.store }
+
+// announceUnfinishedSnapshots puts the unfinished temporary configurations
+// the start found in the status bar, unless something more urgent is there.
+func (a *App) announceUnfinishedSnapshots() {
+	n := a.UnfinishedSnapshots()
+	if n == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status == "就绪" || a.status == "" {
+		a.status = fmt.Sprintf("⚠ 发现 %d 项上次运行未完成的临时配置，请在「配置历史」中恢复或保留", n)
+	}
+}
 
 // SetMainWindow tells the app which window to post background results to.
 func (a *App) SetMainWindow(w *mygo.Window) {

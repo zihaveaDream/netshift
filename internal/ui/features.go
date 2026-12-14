@@ -620,9 +620,14 @@ func (a *App) countProfileUse(name string) error {
 	return nil
 }
 
-// AdapterSnapshot captures an adapter's live IPv4 settings right before a
-// modification so the user can roll back with one click.
+// AdapterSnapshot is an adapter's latest change as the main window's
+// 回退上次 needs it: the state recorded right before the change, and the id
+// of the record in the configuration history when the adapter could be
+// identified by its GUID; "" when it could not, and the snapshot lives in
+// memory for this session only.
 type AdapterSnapshot struct {
+	ID      string
+	GUID    string
 	At      time.Time
 	Request netcfg.Request
 	Summary string
@@ -663,49 +668,42 @@ type SysNetState struct {
 	NewHostNote   string
 }
 
-// captureSnapshot saves the adapter's current live IPv4 configuration before applying changes.
+// captureSnapshot records the adapter's current configuration before a
+// change: in the configuration history, persisted before anything is
+// written, and as the adapter's latest for 回退上次. The change is recorded
+// with every field in scope and no named source: the callers are the
+// one-click paths; the unified pipeline calls SaveSnapshotBefore with what
+// it knows. An adapter without a GUID, or a history file that cannot be
+// written, keeps its snapshot in memory only, and the history window says
+// so; the one-click paths go on as they did.
 func (a *App) captureSnapshot(adapterName string) {
 	if adapterName == "" {
 		return
 	}
-	var ad netcfg.Adapter
-	found := false
-	for _, item := range a.adapters {
-		if item.Name == adapterName {
-			ad = item
-			found = true
-			break
-		}
-	}
+	ad, found := a.cachedAdapter(adapterName)
 	if !found {
 		return
 	}
-	req := netcfg.Request{
-		Adapter: ad.Name,
-		DHCP:    ad.DHCP,
-		IPv4:    append([]string(nil), ad.IPv4...),
-		Masks:   append([]string(nil), ad.Masks...),
-		DNS:     append([]string(nil), ad.DNS...),
+	if _, err := a.SaveSnapshotBefore(ad, model.ScopeAll, snapshotSourceChange, a.profileLocation(), nil); err == nil {
+		return
 	}
-	for _, gw := range ad.Gateways {
-		req.Gateways = append(req.Gateways, model.Gateway{Addr: gw})
-	}
-	summary := "DHCP 自动获取"
-	if !ad.DHCP {
-		if ip := ad.CurrentIP(); ip != "" {
-			summary = ip
-		} else {
-			summary = "静态（无 IP）"
-		}
-	}
+	state := stateOf(ad)
 	if a.snapshots == nil {
 		a.snapshots = map[string]AdapterSnapshot{}
 	}
-	a.snapshots[adapterName] = AdapterSnapshot{
-		At:      time.Now(),
-		Request: req,
-		Summary: summary,
+	a.snapshots[adapterName] = AdapterSnapshot{At: a.clock(), Request: stateRequest(ad.Name, state), Summary: state.Summary()}
+}
+
+// cachedAdapter finds the adapter in the lists the last refresh produced.
+func (a *App) cachedAdapter(adapterName string) (netcfg.Adapter, bool) {
+	for _, list := range [][]netcfg.Adapter{a.adapters, a.allAdapters} {
+		for _, ad := range list {
+			if ad.Name == adapterName {
+				return ad, true
+			}
+		}
 	}
+	return netcfg.Adapter{}, false
 }
 
 func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
@@ -717,49 +715,33 @@ func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 }
 
 // rollbackSnapshot restores the adapter to the configuration captured right
-// before the last applied change.
+// before the last applied change, as a record of the history when the
+// adapter could be identified, else from the in-memory snapshot. The
+// restore checks the adapter's identity and, for a recorded change, the
+// external changes made since, and reads the result back.
 func (a *App) rollbackSnapshot() {
 	snap, ok := a.currentSnapshot()
 	if !ok {
 		a.setStatus("✗ 当前网卡暂无可回退的历史快照")
 		return
 	}
-	req := snap.Request
-	adapterName := req.Adapter
-	site := a.profileLocation()
-	sysName := a.Form.Computer
-	profile := model.Profile{
-		Name:     "回退快照",
-		Location: site,
-		Adapter:  adapterName,
-		DHCP:     req.DHCP,
-		IPv4:     append([]string(nil), req.IPv4...),
-		Masks:    append([]string(nil), req.Masks...),
-		Gateways: append([]model.Gateway(nil), req.Gateways...),
-		DNS:      append([]string(nil), req.DNS...),
-		Computer: sysName,
-	}
-	prevStatic := ""
-	if req.DHCP {
-		prevStatic = a.prevStaticIP(adapterName)
-	}
-	a.async(fmt.Sprintf("正在回退 [%s] 至 %s…", adapterName, snap.Summary), func() (string, error) {
-		if _, err := writeRequest(req); err != nil {
-			return "", err
+	if snap.ID != "" {
+		if _, rec := a.recordOf(snap.ID); rec != nil {
+			a.restoreSnapshotRecord(snap.ID, snapshotSourceRollback, false)
+			return
 		}
-		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, profile)
-		if req.DHCP {
-			// The lease arrives seconds after netsh returns; the DHCP wait reports it.
-			_ = a.store.AppendLog(logEntry)
-			a.syncAdapterDHCP(adapterName, prevStatic, true, "快照回退")
-			return "", nil
-		}
-		res := a.waitAdapterStatic(configsvc.FullTarget(req), true)
-		return a.reportStatic(res, staticReport{
-			done: fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary),
-			log:  logEntry,
-		})
-	})
+	}
+	// A snapshot that lives in memory only: the one-click path as it was,
+	// with the same identity check.
+	live, found := a.cachedAdapter(snap.Request.Adapter)
+	if !found {
+		a.setStatus("✗ 无法回退：网卡 [" + snap.Request.Adapter + "] 已不存在")
+		return
+	}
+	before := model.ConfigState{DHCP: snap.Request.DHCP, IPv4: append([]string(nil), snap.Request.IPv4...), Masks: append([]string(nil), snap.Request.Masks...),
+		Gateways: append([]model.Gateway(nil), snap.Request.Gateways...), DNS: append([]string(nil), snap.Request.DNS...)}
+	rec := &model.Snapshot{Adapter: identityOf(live), At: snap.At, Scope: model.ScopeAll, Source: snapshotSourceChange, Before: before}
+	a.restoreRecord(rec, live, true, snapshotSourceRollback, false)
 }
 
 // localMACSet returns all normalized MAC addresses belonging to this machine so
