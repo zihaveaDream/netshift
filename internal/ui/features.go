@@ -609,16 +609,25 @@ type DiagState struct {
 
 // SysNetState holds state for the System Proxy & Hosts manager window.
 type SysNetState struct {
-	Tab           int
-	Proxy         sysnet.ProxyConfig
-	ProxyLoaded   bool
-	ProxyErr      string
-	Hosts         *sysnet.HostFile
-	HostsQuery    string
-	HostsErr      string
-	NewHostIP     string
-	NewHostDomain string
-	NewHostNote   string
+	Tab                 int
+	Proxy               sysnet.ProxyConfig
+	ProxyLoaded         bool
+	ProxyErr            string
+	Hosts               *sysnet.HostFile
+	HostsQuery          string
+	HostsErr            string
+	HostsExternal       bool
+	HostsSaveErr        string
+	HostsFlushErr       string
+	HostsNotice         string
+	HostsBackups        []sysnet.HostsBackup
+	HostsBackupChoice   string
+	HostsBackupErr      string
+	HostsRestoreConfirm bool
+	HostsPendingRestore sysnet.HostsBackup
+	NewHostIP           string
+	NewHostDomain       string
+	NewHostNote         string
 }
 
 // captureSnapshot records the adapter's current configuration before a
@@ -948,12 +957,7 @@ func (a *App) loadSysNet() {
 		a.SysNet.ProxyLoaded = true
 		a.SysNet.ProxyErr = ""
 	}
-	if hf, err := sysnet.LoadHosts(""); err != nil {
-		a.SysNet.HostsErr = err.Error()
-	} else {
-		a.SysNet.Hosts = hf
-		a.SysNet.HostsErr = ""
-	}
+	a.loadHostsOnly(false)
 }
 
 func (a *App) saveProxy(cfg sysnet.ProxyConfig) {
@@ -975,24 +979,7 @@ func (a *App) saveProxy(cfg sysnet.ProxyConfig) {
 }
 
 func (a *App) saveHosts() {
-	if a.SysNet.Hosts == nil {
-		a.setStatus("✗ 未加载 hosts 文件")
-		return
-	}
-	hf := a.SysNet.Hosts
-	a.async("正在保存 hosts 并刷新 DNS 缓存…", func() (string, error) {
-		if err := hf.Save(); err != nil {
-			return "", err
-		}
-		_, _ = netcfg.FlushDNS()
-		reloaded, _ := sysnet.LoadHosts(hf.Path)
-		a.post(func() {
-			if reloaded != nil {
-				a.SysNet.Hosts = reloaded
-			}
-		})
-		return "hosts 已保存并已刷新 DNS 解析缓存", nil
-	})
+	a.saveHostsAction()
 }
 
 func (a *App) addHostEntry() {
