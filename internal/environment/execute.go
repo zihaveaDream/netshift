@@ -73,6 +73,8 @@ type Result struct {
 	Exit       *ExitRecord
 	SnapshotID string
 	Warnings   []string
+	// EnvName is the environment the result belongs to, for the report.
+	EnvName string
 }
 
 // Outcome words of one item.
@@ -196,6 +198,9 @@ func outcomeText(out configsvc.Outcome) (string, string) {
 func (ex Executor) Execute(ctx context.Context, env *Environment, active *ExitRecord, confirmed string) Result {
 	var res Result
 	res.Items = []ItemResult{}
+	if env != nil {
+		res.EnvName = env.Name
+	}
 	if err := env.Validate(); err != nil {
 		res.Status, res.Err = StatusBlocked, fmt.Errorf("环境无效，未执行任何写入：%w", err)
 		return res
@@ -852,7 +857,9 @@ func (ex Executor) restoreAdapter(ctx context.Context, guid string, orig *Adapte
 		}
 	}
 	if !ok {
-		left = scope | left
+		// Only the fields this restore tried and failed to put back stay
+		// owed; fields already at their original value or modified
+		// externally owe nothing.
 		for _, f := range fieldRestoreNames(restore) {
 			if out[f].outcome == OutUndoFailed {
 				left |= fieldRestoreScope(f)

@@ -17,6 +17,9 @@ import (
 // written outside the injected boundaries.
 func (ex Executor) RestoreExit(ctx context.Context, rec *ExitRecord) Result {
 	res := Result{Items: []ItemResult{}}
+	if rec != nil {
+		res.EnvName = rec.EnvironmentName
+	}
 	if rec == nil || rec.Empty() {
 		res.Status = StatusExitNothing
 		res.Exit = rec

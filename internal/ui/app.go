@@ -417,6 +417,10 @@ type App struct {
 	// Apply is the unified apply path's state: the write scheduler and the
 	// plan awaiting confirmation in the preview dialog (apply_state.go).
 	Apply ApplyState
+	// Env is the network environments window's state: the named
+	// multi-adapter environments, exit records, editor draft, combined
+	// preview and last report (environment_state.go).
+	Env EnvironmentState
 
 	LogText        string
 	ConfirmRestart bool
