@@ -1,0 +1,285 @@
+package ui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"netshift/internal/model"
+	"netshift/internal/store"
+)
+
+func transferImportActionLabel(action string) string {
+	switch action {
+	case store.ImportActionOverwrite:
+		return "覆盖"
+	case store.ImportActionSkip:
+		return "跳过"
+	case store.ImportActionRename:
+		return "改名"
+	default:
+		return "导入"
+	}
+}
+
+func transferImportActionFromLabel(label string) string {
+	switch strings.TrimSpace(label) {
+	case "覆盖":
+		return store.ImportActionOverwrite
+	case "跳过":
+		return store.ImportActionSkip
+	case "改名":
+		return store.ImportActionRename
+	default:
+		return store.ImportActionImport
+	}
+}
+
+func transferArchivedLabel(sections []string) string {
+	if len(sections) == 0 {
+		return "无"
+	}
+	names := map[string]string{
+		"profile_preferences": "方案偏好",
+		"recommendations":     "推荐记录",
+		"quick_fill":          "快填偏好",
+		"subnet_tool":         "子网最近记录",
+		"dhcp_history":        "DHCP 历史",
+		"environments":        "命名环境",
+	}
+	var out []string
+	for _, s := range sections {
+		if label, ok := names[s]; ok {
+			out = append(out, label)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, "、")
+}
+
+// TransferView draws the backup/export and import preview window. Export
+// writes only the user-chosen local file; import preview validates and
+// archives other sections in the document without writing them, and only
+// the confirmed import writes profiles through commitProfiles (ip.dat + tray).
+func (a *App) TransferView(c *ui.Context) {
+	useTheme(c)
+	a.transferEnsureSelection()
+	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
+		ui.Scroll(c).Grow(1).Children(func() {
+			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
+				a.transferExportPanel(c)
+				a.transferImportPanel(c)
+			})
+		})
+		footerBar(c, func() {
+			ui.Spacer(c).Grow(1)
+			button(c, "关闭", 84, func() { a.closeWindow("transfer") })
+		})
+		statusBar(c, a.statusText(), a.Version(), a.busyNow())
+	})
+}
+
+func (a *App) transferExportPanel(c *ui.Context) {
+	panelHeader(c, "本地备份（导出）", 0, func() {
+		pill(c, "仅本地文件", colInfo, colInfoBg, colInfoBorder)
+	}, func() {
+		hint(c, "只导出当前 NetShift 数据目录与本地方案；不含日志、临时运行态、待恢复项、快照或凭据。敏感身份字段与 DHCP 历史默认不选。")
+		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "输出文件:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			textField(c, &a.Transfer.OutputPath, 0).Grow(1).Placeholder("选择或填写本地备份 JSON 路径")
+			button(c, "选择输出文件…", 124, a.transferChooseOutputFile)
+		})
+		ui.Checkbox(c, &a.Transfer.ConfirmOverwrite, "允许覆盖已存在的输出文件（需明确勾选；应用自身数据文件始终禁止覆盖）").
+			FontSize(hintSize)
+		ui.Divider(c)
+		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "按地点筛选:").FontSize(hintSize).TextColor(colLabel).SingleLine()
+			textField(c, &a.Transfer.LocationFilter, 150).Placeholder("如 北京总部")
+			quickChip(c, "选中该地点方案", false, func() { a.transferSelectLocation() })
+			quickChip(c, "全选方案", false, a.transferSelectAllProfiles)
+			quickChip(c, "清空选择", false, a.transferClearProfileSelection)
+			quickChip(c, "整包选择", false, a.transferSelectWholeBackup).
+				Tooltip("选中全部方案与可选偏好/DHCP 历史/命名环境；身份字段仍需单独勾选")
+		})
+		ui.Column(c).Gap(2).Children(func() {
+			if len(a.profiles) == 0 {
+				hint(c, "当前没有可导出的方案。")
+				return
+			}
+			for _, p := range a.profiles {
+				on := a.Transfer.SelectedProfiles[p.Name]
+				ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+					if ui.Checkbox(c, &on, p.Name).FontSize(bodySize).Changed() {
+						a.Transfer.SelectedProfiles[p.Name] = on
+					}
+					meta := p.Location
+					if ip := p.PrimaryIP(); ip != "" {
+						if meta != "" {
+							meta += " · "
+						}
+						meta += ip
+					}
+					if meta != "" {
+						longNameText(c, meta, "", hintSize, colTextMuted).Grow(1)
+					}
+				})
+			}
+		})
+		ui.Divider(c)
+		ui.Checkbox(c, &a.Transfer.IncludePreferences, "可选偏好：方案偏好、推荐记录、快填偏好、子网最近记录（仅归档）").
+			FontSize(hintSize)
+		ui.Checkbox(c, &a.Transfer.IncludeDHCPHistory, "DHCP 历史（含 MAC/GUID/备注，敏感内容默认不选；仅归档）").
+			FontSize(hintSize)
+		ui.Checkbox(c, &a.Transfer.IncludeEnvironments, "命名环境（仅命名环境配置，不含待恢复记录与组合快照；仅归档）").
+			FontSize(hintSize)
+		ui.Checkbox(c, &a.Transfer.IncludeIdentity, "包含身份字段：计算机名、工作组、MAC（敏感内容默认不选）").
+			FontSize(hintSize)
+		if a.Transfer.ExportErr != "" {
+			note(c, a.Transfer.ExportErr)
+		}
+		if a.Transfer.ExportMsg != "" {
+			hint(c, a.Transfer.ExportMsg)
+		}
+		actionRow(c, func() {
+			primaryButton(c, "导出备份", 116, func() { a.transferExport() })
+			hint(c, "独占临时写入、回读校验后原子发布；失败保留原目标文件不变。")
+		})
+	})
+}
+
+func (a *App) transferImportPanel(c *ui.Context) {
+	panelHeader(c, "导入预览（仅写方案库 ip.dat）", 0, func() {
+		pill(c, "确认前不写入", colWarn, colWarnBg, colWarnBorder)
+	}, func() {
+		hint(c, "先校验格式、版本、大小、条数、字段与 SHA-256 内容摘要；其他备份分区只在文档中归档，不导入、不改动当前设置/环境/DHCP 历史/子网记录。")
+		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "备份文件:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			textField(c, &a.Transfer.ImportPath, 0).Grow(1).Placeholder("选择要预览的本地备份 JSON 文件")
+			button(c, "选择备份文件…", 124, a.transferChooseImportFile)
+		})
+		ui.Checkbox(c, &a.Transfer.IncludeImportIdentity, "导入身份字段：计算机名、工作组、MAC（默认不导入，敏感内容不选）").
+			FontSize(hintSize)
+		if a.Transfer.ImportErr != "" {
+			note(c, a.Transfer.ImportErr)
+		}
+		if a.Transfer.ImportMsg != "" {
+			hint(c, a.Transfer.ImportMsg)
+		}
+		actionRow(c, func() {
+			primaryButton(c, "预览导入", 116, func() { a.transferPreviewImport() })
+			hint(c, "预览不会写入任何文件；进入下方逐项选择与确认。")
+		})
+		if a.Transfer.ImportLoaded && a.Transfer.ImportPreview != nil {
+			a.transferImportPreviewBody(c, a.Transfer.ImportPreview)
+		}
+	})
+}
+
+func (a *App) transferImportPreviewBody(c *ui.Context, preview *store.ImportPreview) {
+	ui.Divider(c)
+	summary := store.BackupSummarize(a.Transfer.ImportPayload)
+	hint(c, fmt.Sprintf("备份文档：格式 %s v%d，导出时间 %s；共 %d 个方案。", a.Transfer.ImportDoc.Format, a.Transfer.ImportDoc.Version,
+		a.Transfer.ImportDoc.ExportedAt.Format("2006-01-02 15:04:05"), summary.Profiles))
+	hint(c, "其他归档分区（只归档，不导入）："+transferArchivedLabel(preview.ArchivedSections))
+	for _, w := range preview.Warnings {
+		hint(c, "⚠ "+w)
+	}
+	// Source adapter GUID mapping for cross-machine rebind.
+	sourceGUIDs := a.transferSourceGUIDs()
+	if len(sourceGUIDs) > 0 {
+		ui.Divider(c)
+		hint(c, "跨机网卡 GUID 映射：为源网卡选择本地网卡，导入后方案的目标网卡名会更新为所选本地网卡。")
+		localGUIDs := make([]string, 0, len(a.Transfer.ImportLocal))
+		for guid := range a.Transfer.ImportLocal {
+			localGUIDs = append(localGUIDs, guid)
+		}
+		sort.Strings(localGUIDs)
+		labelToGUID := map[string]string{"保持原网卡名称": ""}
+		choices := []string{"保持原网卡名称"}
+		for _, guid := range localGUIDs {
+			label := fmt.Sprintf("%s · %s", a.Transfer.ImportLocal[guid], guid)
+			choices = append(choices, label)
+			labelToGUID[label] = guid
+		}
+		for _, src := range sourceGUIDs {
+			srcKey := model.NormalizeGUID(src)
+			mapped := a.Transfer.ImportOptions.GUIDMapping[srcKey]
+			currentLabel := "保持原网卡名称"
+			if mapped != "" {
+				for label, guid := range labelToGUID {
+					if guid == mapped {
+						currentLabel = label
+						break
+					}
+				}
+			}
+			ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+				longNameText(c, "源网卡 "+src, monoFont, hintSize, colLabel).Width(280)
+				show := currentLabel
+				sel := ui.Select(c, &show, choices).Grow(1).Height(rowH - 2).FontSize(hintSize)
+				if sel.Changed() {
+					a.transferSetGUIDMapping(src, labelToGUID[show])
+				}
+			})
+		}
+	}
+	ui.Divider(c)
+	hint(c, "逐项处理（重名默认跳过，可选择覆盖或改名）：")
+	items := preview.Items
+	for _, item := range items {
+		item := item
+		ui.Column(c).Padding(6).Gap(4).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+			ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+				title := fmt.Sprintf("%d. %s", item.Index+1, item.SourceName)
+				if item.SourceAdapter != "" {
+					title += "  → 网卡 " + item.SourceAdapter
+				}
+				longNameText(c, title, "", bodySize, colText).FontWeight(weightHeading).Grow(1)
+				if item.Conflict {
+					pill(c, "重名冲突", colDanger, colDangerBg, colDangerBorder)
+				} else {
+					pill(c, "新方案", colSuccess, colSuccessBg, colSuccessBorder)
+				}
+				label := transferImportActionLabel(item.Action)
+				choices := []string{"导入", "覆盖", "跳过", "改名"}
+				sel := ui.Select(c, &label, choices).Width(96).Height(rowH - 2).FontSize(hintSize)
+				if sel.Changed() {
+					a.transferSetItemAction(item.Index, transferImportActionFromLabel(label))
+				}
+			})
+			if item.Action == store.ImportActionRename {
+				name := item.RenameTo
+				if opt, ok := a.Transfer.ImportOptions.Items[item.Index]; ok && opt.NewName != "" {
+					name = opt.NewName
+				}
+				ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "改名目标:").Width(labelWNarrow).FontSize(hintSize).TextColor(colLabel).SingleLine()
+					in := textField(c, &name, 0).Grow(1).Placeholder("输入不重复的新方案名")
+					if in.Changed() {
+						a.transferSetItemRename(item.Index, name)
+					}
+				})
+			}
+			if item.Conflict {
+				hint(c, "与现有方案「"+item.ExistingName+"」重名；当前动作："+transferImportActionLabel(item.Action))
+			} else if item.EffectiveName != "" {
+				hint(c, "有效目标名称："+item.EffectiveName+"（动作："+transferImportActionLabel(item.Action)+"）")
+			}
+			if item.ReboundGUID != "" {
+				hint(c, "已绑定本地网卡 GUID："+item.ReboundGUID)
+			}
+			for _, w := range item.Warnings {
+				hint(c, "⚠ "+w)
+			}
+		})
+	}
+	ui.Divider(c)
+	actionRow(c, func() {
+		primaryButton(c, "确认写入方案库", 148, func() { a.transferConfirmImport() })
+	})
+	hint(c, "确认时会再次核对当前方案库、GUID 映射与预览是否一致；改写前独占备份并核对原 ip.dat。")
+	hint(c, "导入只写入方案库 ip.dat 并刷新托盘，不写系统、不应用、不改设置/环境/DHCP 历史/子网记录；失败保留旧文件与草稿。")
+}

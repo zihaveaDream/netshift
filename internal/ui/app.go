@@ -507,6 +507,8 @@ type App struct {
 	// Appearance is the appearance settings window's state and the active
 	// palette/system-probe boundary (appearance_state.go).
 	Appearance AppearanceState
+	// Transfer is the local backup and import preview window's state (transfer_state.go).
+	Transfer TransferState
 
 	// work holds the main window's per-GUID drafts and responsive layout
 	// state, paste the smart paste preview, and keys the form undo stack.
