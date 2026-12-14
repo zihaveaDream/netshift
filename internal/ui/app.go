@@ -387,6 +387,8 @@ type App struct {
 	Sub      SubnetState
 	Ping     PingState
 	Route    RouteState
+	Overview OverviewState
+	Wizard   RouteWizardState
 	Conflict ConflictState
 	Diag     DiagState
 	SysNet   SysNetState

@@ -102,6 +102,7 @@ func (a *App) RouteView(c *ui.Context) {
 		})
 		if a.Route.Tab == 0 {
 			footerBar(c, func() {
+				button(c, "分流向导", 96, a.openRouteWizard)
 				button(c, "刷新预览", 108, a.refreshRoutePreview).Disabled(a.busyNow())
 				if a.Route.Undo != nil && !a.Route.Undo.Empty() && !a.Route.ConfirmUndo {
 					dangerChip(c, "撤销上次分流", a.busyNow(), a.undoLastRoute)
