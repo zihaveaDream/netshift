@@ -1246,7 +1246,8 @@ func (a *App) executeRestorePlan(plan restorePlan, source string, done func(rest
 			if !release() {
 				return
 			}
-			defer a.Apply.tasks.End(task)
+			// 完成回调可继续恢复同一网卡的环境，此时前一步已结束写入。
+			a.Apply.tasks.End(task)
 			done(outcome)
 		}
 		drop := func() {
@@ -1861,12 +1862,21 @@ func (a *App) presetNameTaken(name string) bool {
 	return false
 }
 
+func (a *App) needsQuitDecision() bool {
+	return a.ApplyBusy() || len(a.PendingRestores()) > 0 || a.envActiveCount() > 0
+}
+
 // RequestQuit is the exit path's: with temporary configurations pending,
 // the main window asks what to do with them and quits once told; without
 // any, it quits at once. The tray's 退出程序, the main window's close and
 // the before-quit prompt call it with the real quit.
 func (a *App) RequestQuit(quit func()) {
-	if len(a.PendingRestores()) == 0 {
+	if a.ApplyBusy() {
+		a.showMainWindow()
+		a.setStatus("正在执行网络配置，请在写入和验证完成后退出")
+		return
+	}
+	if !a.needsQuitDecision() {
 		quit()
 		return
 	}
@@ -1896,6 +1906,10 @@ func (a *App) ExitRestoreAll() {
 // ends the exit with the reason shown.
 func (a *App) exitStep() {
 	if len(a.Snap.exitQueue) == 0 {
+		if a.envActiveCount() != 0 {
+			a.restoreEnvironmentBeforeQuit()
+			return
+		}
 		a.exitDone("")
 		return
 	}

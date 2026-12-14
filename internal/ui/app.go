@@ -431,6 +431,10 @@ type App struct {
 	// Apply is the unified apply path's state: the write scheduler and the
 	// plan awaiting confirmation in the preview dialog (apply_state.go).
 	Apply ApplyState
+	// Env is the network environments window's state: the named
+	// multi-adapter environments, exit records, editor draft, combined
+	// preview and last report (environment_state.go).
+	Env EnvironmentState
 
 	LogText        string
 	ConfirmRestart bool
@@ -562,14 +566,14 @@ func (a *App) armQuitPrompts(w *mygo.Window) {
 	}
 	a.quitArmed = true
 	w.OnClose(func(e *mygo.CloseEvent) {
-		if a.ExitApproved() || len(a.PendingRestores()) == 0 {
+		if a.ExitApproved() || !a.needsQuitDecision() {
 			return
 		}
 		e.PreventDefault()
 		a.RequestQuit(w.Close)
 	})
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if a.ExitApproved() || len(a.PendingRestores()) == 0 {
+		if a.ExitApproved() || !a.needsQuitDecision() {
 			return
 		}
 		e.PreventDefault()

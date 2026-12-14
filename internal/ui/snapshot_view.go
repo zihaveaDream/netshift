@@ -645,6 +645,9 @@ func (a *App) snapshotDialogs(c *ui.Context) {
 		open := true
 		n := len(a.PendingRestores())
 		msg := fmt.Sprintf("还有 %d 项临时配置待恢复。\n「恢复并退出」先把它们恢复到变更前的状态再退出；「保留并退出」保留当前配置不再恢复。", n)
+		if count := a.envActiveCount(); count > 0 {
+			msg = fmt.Sprintf("当前有 %d 个活动网络环境，%d 项临时配置。\n「恢复并退出」先恢复临时配置，再退出环境并核对原值。\n「保留并退出」保留现状，环境恢复记录可在下次打开「网络环境」时使用。", count, n)
+		}
 		if note := a.Snap.exitNote; note != "" {
 			msg = "退出已暂停：" + note + "\n\n" + msg
 		}
