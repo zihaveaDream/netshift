@@ -981,7 +981,7 @@ func TestExecuteObjectExistsIsNotOurs(t *testing.T) {
 	if run.Status != StatusCompensated || run.Record() != nil {
 		t.Fatalf("status %v, record %+v", run.Status, run.Record())
 	}
-	if s := run.Steps[0]; s.State != StepSkipped || s.Owned || !strings.Contains(s.Note, "非本次添加") {
+	if s := run.Steps[0]; s.State != StepSkipped || s.Owned || !strings.Contains(s.Note, "非本次添加") || strings.Contains(s.Note, "含永久条目") {
 		t.Errorf("step 0 = %v owned %v %q", s.State, s.Owned, s.Note)
 	}
 	if strings.Join(f.commands, ";") != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12;route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12" {

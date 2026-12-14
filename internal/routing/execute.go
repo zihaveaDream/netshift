@@ -537,7 +537,7 @@ func (x Executor) add(sr *StepRun, run *Run) bool {
 			return false
 		}
 		sr.State = StepSkipped
-		sr.Note = "命令报告对象已存在：该路由非本次添加，回读确认存在（含永久条目），未计入本次变更"
+		sr.Note = "命令报告对象已存在：该路由非本次添加，回读确认存在，未计入本次变更"
 		return true
 	}
 	if st.Persistent && !presentPersistent(after, st.Target.Net, st.Target.Mask, p.Gateway) {

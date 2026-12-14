@@ -140,6 +140,33 @@ func TestWindowBackgroundIsTheSheet(t *testing.T) {
 	}
 }
 
+// 已核对的路由命令绘制在浅色卡片上，检查文字区域确实存在清晰的笔画。
+func TestCheckedRouteCommandContrast(t *testing.T) {
+	app, _ := routeTestApp(t)
+	app.refreshRoutePreview()
+	if len(app.Route.Preview) == 0 || app.Route.PlanStamp == "" {
+		t.Fatal("未生成已核对的路由预览")
+	}
+	tt := ui.NewTester(app.RouteView, 900, 900)
+	r := bounds(t, tt, "> "+app.Route.Preview[0])
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("未生成路由预览画面")
+	}
+	dark := 0
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			p := img.RGBAAt(x, y)
+			if p.A == 255 && int(p.R)+int(p.G)+int(p.B) < 3*120 {
+				dark++
+			}
+		}
+	}
+	if dark < 30 {
+		t.Fatalf("路由命令与卡片对比不足：文字边界 %+v 内只有 %d 个深色像素", r, dark)
+	}
+}
+
 // TestAdvancedLayoutOnTheGrid checks the editable lists line their header and
 // rows up on the same columns.
 func TestAdvancedLayoutOnTheGrid(t *testing.T) {

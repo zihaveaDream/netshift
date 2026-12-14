@@ -213,9 +213,9 @@ func TestCaptureFrames(t *testing.T) {
 					"127.0.0.1 localhost\n10.20.0.10 portal.corp.local # 内网门户\n# 10.20.0.11 staging.corp.local # 测试环境\n")
 			}
 			if tc.name == "presets" {
-				app.Pre.Name = "北京总部-办公"
-				app.Pre.Location = "北京总部"
-				app.Pre.Edit = app.Form
+				p := app.profiles[0].Clone()
+				p.Computer, p.Workgroup, p.MAC = app.Form.Computer, app.Form.Workgroup, app.Form.MAC
+				app.loadIntoEditor(p)
 			}
 			if tc.name == "ping" {
 				app.Ping.Prefix = "192.168.1"
@@ -237,8 +237,8 @@ func TestCaptureFrames(t *testing.T) {
 				if tc.name == "route-table" {
 					app.Route.Tab = 1
 				}
-				// Two internal networks ticked at once, as the screen is meant to
-				// be used: one route delete, two route adds.
+				// 首次使用保留现有出口，展示两个目标网段的核对结果。
+				app.Route.KeepDefault = true
 				app.Route.Targets = []routing.Target{
 					{Net: "10.0.0.0", Mask: "255.0.0.0"},
 					{Net: "172.16.0.0", Mask: "255.240.0.0"},

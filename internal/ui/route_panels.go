@@ -55,8 +55,7 @@ func (a *App) routePlanPanel(c *ui.Context) {
 	})
 }
 
-// routeStepRow is one line of a plan or a result: the command on the code
-// background, a badge for what it is, and the note.
+// Checked plans use the panel surface, unlike the dark raw preview.
 func (a *App) routeStepRow(c *ui.Context, s routing.Step, state string) {
 	runs := s.Kind.Runs()
 	ui.Row(c).Height(24).PaddingX(6).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -65,7 +64,7 @@ func (a *App) routeStepRow(c *ui.Context, s routing.Step, state string) {
 			text = routeStepName(s)
 		}
 		if runs {
-			ui.Text(c, "> "+text).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).SingleLine()
+			ui.Text(c, "> "+text).Font(monoFont).FontSize(hintSize).TextColor(colText).SingleLine()
 		} else {
 			ui.Text(c, text).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 		}

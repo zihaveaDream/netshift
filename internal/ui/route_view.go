@@ -222,7 +222,7 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 				a.computeRoute()
 			}
 		})
-		hint(c, "默认路由只删除一次；与网卡同网段的条目视为直连，不添加静态路由。")
+		hint(c, "默认保留现有出口。取消勾选后，先添加并核对目标路由，再移除所选网卡的匹配默认路由。")
 		note(c, a.Route.Err)
 	})
 }
