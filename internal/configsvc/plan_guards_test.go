@@ -256,9 +256,7 @@ func TestExecuteReadBackChecksIdentityEverySample(t *testing.T) {
 	if o.Success() || !o.Result.Replaced || o.Result.Found {
 		t.Errorf("lost GUID = %+v", o)
 	}
-	// The same adapter, same GUID, read back: fine, and the state-change
-	// callback got the full sample (the other adapter with it), never the
-	// filtered one.
+	// 回读只核对目标网卡，但中间更新和最终结果都要保留同一次采集的完整列表。
 	intermediate := staticSample("192.0.2.10", "255.255.255.0", nil, nil)
 	intermediate.GUID, intermediate.Index = "original", 5
 	f = &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
@@ -275,7 +273,9 @@ func TestExecuteReadBackChecksIdentityEverySample(t *testing.T) {
 	if !o.Success() || o.Result.Replaced {
 		t.Errorf("same identity = %+v", o)
 	}
-	if len(fulls) == 0 || len(fulls[0]) != 2 || fulls[0][1].Name != "WLAN" || o.Result.List == nil || len(o.Result.List) != 1 {
+	if len(fulls) == 0 || len(fulls[0]) != 2 || fulls[0][1].Name != "WLAN" ||
+		len(o.Result.List) != 2 || o.Result.List[0].GUID != live.GUID || o.Result.List[1].GUID != other.GUID ||
+		o.Result.Adapter.GUID != live.GUID {
 		t.Errorf("callbacks = %v result list = %+v", fulls, o.Result.List)
 	}
 

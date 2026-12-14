@@ -429,13 +429,11 @@ type Executor struct {
 	Write         func(netcfg.Request) ([]string, error)
 	WriteAddr     func(netcfg.Request) ([]string, error)
 	WriteGateways func(string, []model.Gateway) ([]string, error)
-	// WriteDNS accepts either the legacy list-only writer
-	// func(string, []string) ([]string, error) or the mode-aware
-	// func(netcfg.Request) ([]string, error); the latter receives the full
-	// request (DNSMode included) so the write matches the verified target.
-	WriteDNS     any
-	Read         func() ([]netcfg.Adapter, error)
-	SaveSnapshot func(Plan, netcfg.Adapter) (string, error)
+	// 优先传入完整模式；旧调用方仅可表达非空手动列表或自动 DNS。
+	WriteDNS        func(string, []string) ([]string, error)
+	WriteDNSRequest func(netcfg.Request) ([]string, error)
+	Read            func() ([]netcfg.Adapter, error)
+	SaveSnapshot    func(Plan, netcfg.Adapter) (string, error)
 }
 
 // ExecuteOptions tunes the read-backs inside Execute.
@@ -618,7 +616,7 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	case WriteGateways:
 		ran, st.Err = ex.WriteGateways(live.Name, req.Gateways)
 	case WriteDNS:
-		ran, st.Err = executeDNSWrite(ex.WriteDNS, live.Name, req)
+		ran, st.Err = ex.executeDNSWrite(req)
 	}
 	st.Commands = ran
 	o.Steps = append(o.Steps, st)
@@ -678,9 +676,8 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	return o
 }
 
-// identityRead filters the read-back to the adapter with the plan's
-// identity, so the wait never judges a replacement under the same name,
-// while the callbacks still get the full sample.
+// Verify the target identity before exposing a sample to the name-based
+// wait. The final sample also refreshes the whole adapter selector.
 type identityRead struct {
 	identity Identity
 	source   func() ([]netcfg.Adapter, error)
@@ -696,13 +693,19 @@ func (r *identityRead) read() ([]netcfg.Adapter, error) {
 		return nil, err
 	}
 	r.full, r.haveFull = list, true
-	if ad, ok := r.identity.Find(list); ok {
-		return []netcfg.Adapter{ad}, nil
+	if r.replaced {
+		return nil, nil
 	}
-	if _, sameName := byName(list, r.identity.Name); sameName {
+	ad, ok := byName(list, r.identity.Name)
+	if !ok {
+		return nil, nil
+	}
+	if (r.identity.GUID != "" && !strings.EqualFold(strings.TrimSpace(ad.GUID), r.identity.GUID)) ||
+		r.identity.Check(ad) != "" {
 		r.replaced = true
+		return nil, nil
 	}
-	return nil, nil
+	return list, nil
 }
 
 func (r *identityRead) update([]netcfg.Adapter) {
@@ -711,19 +714,23 @@ func (r *identityRead) update([]netcfg.Adapter) {
 	}
 }
 
-// executeDNSWrite calls the executor's DNS writer, accepting both the legacy
-// list-only seam and the mode-aware request seam.
-func executeDNSWrite(write any, name string, req netcfg.Request) ([]string, error) {
-	switch fn := write.(type) {
-	case nil:
-		return nil, fmt.Errorf("DNS 写入器未配置")
-	case func(netcfg.Request) ([]string, error):
-		return fn(req)
-	case func(string, []string) ([]string, error):
-		return fn(name, req.DNS)
-	default:
-		return nil, fmt.Errorf("不支持的 DNS 写入器类型：%T", write)
+func (ex Executor) executeDNSWrite(req netcfg.Request) ([]string, error) {
+	if ex.WriteDNSRequest != nil {
+		return ex.WriteDNSRequest(req)
 	}
+	if ex.WriteDNS == nil {
+		return nil, fmt.Errorf("DNS 写入器未配置")
+	}
+	switch req.ResolveDNS() {
+	case model.ModeAuto:
+		return ex.WriteDNS(req.Adapter, nil)
+	case model.ModeManual:
+		if len(cleanAll(req.DNS)) == 0 {
+			return nil, fmt.Errorf("旧版 DNS 写入器不支持手动空列表")
+		}
+		return ex.WriteDNS(req.Adapter, req.DNS)
+	}
+	return nil, nil
 }
 
 // byName returns the adapter called name in list.

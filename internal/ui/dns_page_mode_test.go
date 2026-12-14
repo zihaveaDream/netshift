@@ -258,7 +258,7 @@ func TestDNSPageModeExecutionIsolated(t *testing.T) {
 			var captured []netcfg.Request
 			app.Apply.exec = &configsvc.Executor{
 				Read: next,
-				WriteDNS: func(r netcfg.Request) ([]string, error) {
+				WriteDNSRequest: func(r netcfg.Request) ([]string, error) {
 					captured = append(captured, r)
 					return netcfg.DNSCommands(r)
 				},

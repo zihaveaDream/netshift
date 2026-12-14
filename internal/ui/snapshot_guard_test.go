@@ -400,7 +400,7 @@ func TestGuardRestoreCancelStopsLaterSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldWrite, oldList, oldLimit, oldEvery := writeRequest, readbackList, staticPollLimit, staticPollEvery
-	oldAddress, oldGateway, oldDNS := writeAddress, writeGateway, writeDNS
+	oldAddress, oldGateway, oldDNS := writeAddress, writeGateway, writeDNSRequest
 	staticPollLimit, staticPollEvery = 150*time.Millisecond, 5*time.Millisecond
 	var mu sync.Mutex
 	var writes []netcfg.Request
@@ -427,9 +427,7 @@ func TestGuardRestoreCancelStopsLaterSteps(t *testing.T) {
 	writeGateway = func(adapter string, gateways []model.Gateway) ([]string, error) {
 		return record(netcfg.Request{Adapter: adapter, Gateways: gateways})
 	}
-	writeDNS = func(adapter string, servers []string) ([]string, error) {
-		return record(netcfg.Request{Adapter: adapter, DNS: servers})
-	}
+	writeDNSRequest = record
 	readbackList = func() ([]netcfg.Adapter, error) {
 		mu.Lock()
 		wrote := len(writes) > 0
@@ -442,7 +440,7 @@ func TestGuardRestoreCancelStopsLaterSteps(t *testing.T) {
 	t.Cleanup(func() {
 		unblock()
 		writeRequest, readbackList, staticPollLimit, staticPollEvery = oldWrite, oldList, oldLimit, oldEvery
-		writeAddress, writeGateway, writeDNS = oldAddress, oldGateway, oldDNS
+		writeAddress, writeGateway, writeDNSRequest = oldAddress, oldGateway, oldDNS
 	})
 
 	app.RestoreSnapshot(id, true)

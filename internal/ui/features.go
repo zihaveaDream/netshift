@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -47,20 +46,9 @@ var (
 	writeRequest    = netcfg.Apply          // executeApplyReq, applyProfile, advancedApply, rollbackSnapshot
 	writeAddress    = netcfg.ApplyAddresses // the IP address page
 	writeGateway    = netcfg.ApplyGateways  // the gateway page
-	writeDNS        = netcfg.ApplyDNS       // legacy server-list DNS seam (kept compatible)
 	writeDNSRequest = netcfg.ApplyDNSRequest
 	readbackList    = netcfg.List // what waitAdapterStatic polls
 )
-
-// dnsWriteRequest is the mode-aware DNS writer of the unified executor. A
-// test that still replaces the legacy writeDNS seam keeps intercepting that
-// seam, so no test can reach the real writer through the default path.
-func dnsWriteRequest(r netcfg.Request) ([]string, error) {
-	if writeDNS != nil && reflect.ValueOf(writeDNS).Pointer() != reflect.ValueOf(netcfg.ApplyDNS).Pointer() {
-		return writeDNS(r.Adapter, r.DNS)
-	}
-	return writeDNSRequest(r)
-}
 
 // cancelAdapterSync stops the background adapter wait and bumps the generation
 // stamp, so a goroutine still running drops its late UI updates instead of

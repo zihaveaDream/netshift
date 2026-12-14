@@ -92,7 +92,7 @@ type snapFake struct {
 // metric alone, the gateways alone and the DNS alone are one write each.
 func installFake(t *testing.T, app *App, f *snapFake, live, restored *[]netcfg.Adapter) {
 	t.Helper()
-	oldWrite, oldAddress, oldGateway, oldDNS := writeRequest, writeAddress, writeGateway, writeDNS
+	oldWrite, oldAddress, oldGateway, oldDNS := writeRequest, writeAddress, writeGateway, writeDNSRequest
 	oldList, oldLimit, oldEvery := readbackList, staticPollLimit, staticPollEvery
 	staticPollLimit, staticPollEvery = 150*time.Millisecond, 5*time.Millisecond
 	record := func(r netcfg.Request) ([]string, error) {
@@ -107,9 +107,7 @@ func installFake(t *testing.T, app *App, f *snapFake, live, restored *[]netcfg.A
 	writeGateway = func(adapter string, gateways []model.Gateway) ([]string, error) {
 		return record(netcfg.Request{Adapter: adapter, Gateways: gateways})
 	}
-	writeDNS = func(adapter string, servers []string) ([]string, error) {
-		return record(netcfg.Request{Adapter: adapter, DNS: servers})
-	}
+	writeDNSRequest = record
 	readbackList = func() ([]netcfg.Adapter, error) {
 		if f.okWrites > 0 {
 			return append([]netcfg.Adapter(nil), (*restored)...), nil
@@ -117,7 +115,7 @@ func installFake(t *testing.T, app *App, f *snapFake, live, restored *[]netcfg.A
 		return append([]netcfg.Adapter(nil), (*live)...), nil
 	}
 	t.Cleanup(func() {
-		writeRequest, writeAddress, writeGateway, writeDNS = oldWrite, oldAddress, oldGateway, oldDNS
+		writeRequest, writeAddress, writeGateway, writeDNSRequest = oldWrite, oldAddress, oldGateway, oldDNS
 		readbackList, staticPollLimit, staticPollEvery = oldList, oldLimit, oldEvery
 	})
 }

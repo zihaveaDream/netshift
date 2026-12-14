@@ -423,7 +423,7 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 			// The DHCP history is the recorder's own record (1C): its save
 			// failure is reported beside the configuration's success, never
 			// folded into it, and as often as it happens.
-			a.recordDHCPFromAdapters(out.Lease.List, r.history, job.plan.Identity.Name)
+			a.recordDHCPFromAdapters(finalShowableList(out), r.history, job.plan.Identity.Name)
 			histErr = a.dhcpHistoryErr
 		}
 	}
@@ -438,7 +438,10 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 // finalShowableList is the final sample of the outcome when it is a timely,
 // valid picture of the adapter (see Result.Showable / LeaseResult.Showable).
 func finalShowableList(out configsvc.Outcome) []netcfg.Adapter {
-	if out.Lease.Status != configsvc.LeaseNone {
+	if out.Result.Replaced || out.Lease.Replaced {
+		return nil
+	}
+	if out.Lease.Status != configsvc.LeaseNone && out.Result.AdapterName == "" {
 		if out.Lease.Showable() {
 			return out.Lease.List
 		}
@@ -465,12 +468,12 @@ func (a *App) applyExecutor() configsvc.Executor {
 		save = a.saveSnapshotBeforeApply
 	}
 	return configsvc.Executor{
-		Write:         writeRequest,
-		WriteAddr:     writeAddress,
-		WriteGateways: writeGateway,
-		WriteDNS:      dnsWriteRequest,
-		Read:          readbackList,
-		SaveSnapshot:  save,
+		Write:           writeRequest,
+		WriteAddr:       writeAddress,
+		WriteGateways:   writeGateway,
+		WriteDNSRequest: writeDNSRequest,
+		Read:            readbackList,
+		SaveSnapshot:    save,
 	}
 }
 

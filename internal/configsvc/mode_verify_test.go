@@ -238,6 +238,36 @@ func TestModeEmptyAndInvalidPlansExecuteNothing(t *testing.T) {
 	}
 }
 
+func TestReadbackPreservesOtherAdapters(t *testing.T) {
+	old := staticSample("192.0.2.7", "255.255.255.0", nil, []string{"192.0.2.53"})
+	old.GUID = "primary"
+	other := old
+	other.Name, other.GUID = "WLAN", "other"
+	for _, dhcp := range []bool{false, true} {
+		r := netcfg.Request{Adapter: old.Name, AddressMode: model.ModeManual, DNSMode: model.ModeKeep,
+			IPv4: []string{"192.0.2.8"}, Masks: old.Masks}
+		if dhcp {
+			r.AddressMode, r.DHCP, r.IPv4, r.Masks = model.ModeAuto, true, nil, nil
+		}
+		next := old
+		next.DHCP, next.IPv4 = dhcp, []string{"192.0.2.8"}
+		f := &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
+			if n == 1 {
+				return []netcfg.Adapter{old, other}, nil
+			}
+			return []netcfg.Adapter{next, other}, nil
+		}}
+		o := Execute(context.Background(), NewPlan(intentOf(WriteFull, r, old), old), f.exec(), fastOpts())
+		list := o.Result.List
+		if dhcp {
+			list = o.Lease.List
+		}
+		if !o.Success() || len(list) != 2 || list[1].GUID != other.GUID {
+			t.Errorf("DHCP=%v: success=%v, visible adapters after verification=%d", dhcp, o.Success(), len(list))
+		}
+	}
+}
+
 // TestModeDHCPVerifiesDNSAndMetricBesideTheSwitch covers a DHCP write with
 // manual DNS and a manual interface metric: success requires both the switch
 // and the DNS/metric read-back; wrong, unread or mismatching values are not a

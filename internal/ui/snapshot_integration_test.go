@@ -207,7 +207,15 @@ func TestIntegrationSnapshotUsesLastDHCPVerification(t *testing.T) {
 	if out.Success() || snapshotResultIsSuccess(snapshotResultText(out)) {
 		t.Fatalf("跃点不一致却计为成功：%s", snapshotResultText(out))
 	}
+	out.Lease.List = []netcfg.Adapter{lease}
+	out.Result.List = []netcfg.Adapter{final}
+	if list := finalShowableList(out); len(list) != 1 || list[0].InterfaceMetric != final.InterfaceMetric {
+		t.Error("界面仍展示旧租约而非最终回读")
+	}
 	out.Result.Late = true
+	if list := finalShowableList(out); len(list) != 0 {
+		t.Error("迟到回读仍刷新界面")
+	}
 	if _, _, timely, _ := snapshotOutcomeSample(out); timely {
 		t.Error("过期的最终样本不能用较早的成功租约代替")
 	}
