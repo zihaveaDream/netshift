@@ -116,6 +116,8 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 
 | Utility | Highlights |
 |---|---|
+| **Adapter overview** | Inspect addresses, gateways, DNS, metrics and the default route. Favorite, compare, or double-click to edit an adapter. The split-routing wizard is available in the routing window. |
+| **Network environments** | Combine several adapters, split routes and proxy settings. Review the changes before applying them. On quit, keep a loaded active environment or restore the original values. |
 | **Configuration history and recovery** | Snapshots in `snapshots/` are grouped by adapter GUID. Compare changes, annotate or lock records, save a preset, and set timed or session-only changes. Keep, extend or restore while the app is running. After a restart, unfinished plans await your decision. |
 | **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / offline / pending), hover RTT tooltip, click-to-reprobe single host, one-click **Set as Static IP**, and copy all online IPs |
 | **Connectivity Diagnostics** | Concurrent checks for Default Gateway (ICMP), DNS resolution, and Public Internet (ICMP with automatic TCP:53 fallback); custom host + TCP port tester with quick chips for `22 / 80 / 443 / 445 / 3306 / 3389` |
