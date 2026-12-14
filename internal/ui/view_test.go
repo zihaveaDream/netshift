@@ -1407,7 +1407,8 @@ func TestRouteViewMultiTargetRenders(t *testing.T) {
 
 // TestSeedRouteTargetsDefaults checks the first open of the screen: the first
 // candidate is selected, the custom field stays empty, the mask and gateway
-// are set, and the preview is ready. Later opens keep the selection.
+// are set, the preview is ready, and the default route is kept (B1). Later
+// opens keep the selection and the user's choice for the default route.
 func TestSeedRouteTargetsDefaults(t *testing.T) {
 	app := newTestApp(t)
 	eth := netcfg.Adapter{Name: "以太网", Index: 12, Up: true, IfType: 6, Category: netcfg.CategoryEthernet,
@@ -1422,16 +1423,30 @@ func TestSeedRouteTargetsDefaults(t *testing.T) {
 	if app.Route.Net != "" || app.Route.Mask != "255.255.255.0" || app.Route.MaskChoice != maskLabel("255.255.255.0") {
 		t.Errorf("custom field = %q, mask = %q, choice = %q", app.Route.Net, app.Route.Mask, app.Route.MaskChoice)
 	}
-	// 192.168.0.0/16 is not the adapter's own /24: delete and add.
-	if app.Route.Gateway != "192.168.1.1" || app.Route.Err != "" || len(app.Route.Preview) != 2 ||
-		!strings.HasPrefix(app.Route.Preview[0], "route delete") || !strings.Contains(app.Route.Preview[1], "192.168.0.0 mask 255.255.0.0") {
+	// The default route is kept by default: 192.168.0.0/16 is not the
+	// adapter's own /24, so the preview is that one add and no delete.
+	if !app.Route.KeepDefault {
+		t.Error("the first open should keep the default route")
+	}
+	if app.Route.Gateway != "192.168.1.1" || app.Route.Err != "" || len(app.Route.Preview) != 1 ||
+		!strings.HasPrefix(app.Route.Preview[0], "route add ") || !strings.Contains(app.Route.Preview[0], "192.168.0.0 mask 255.255.0.0") {
 		t.Errorf("gateway %q, err %q, preview %v", app.Route.Gateway, app.Route.Err, app.Route.Preview)
 	}
-	// A second open keeps what was selected and only refreshes the preview.
+	// A second open keeps what was selected and the box ticked: two adds,
+	// still no delete.
 	app.Route.Targets = append(app.Route.Targets, routing.Target{Net: "10.0.0.0", Mask: "255.0.0.0"})
 	app.seedRouteTargets()
-	if len(app.Route.Targets) != 2 || len(app.Route.Preview) != 3 {
-		t.Errorf("second open: targets %+v, preview %v", app.Route.Targets, app.Route.Preview)
+	if len(app.Route.Targets) != 2 || !app.Route.KeepDefault || len(app.Route.Preview) != 2 ||
+		!strings.HasPrefix(app.Route.Preview[0], "route add 192.168.0.0 ") || !strings.HasPrefix(app.Route.Preview[1], "route add 10.0.0.0 ") {
+		t.Errorf("second open: targets %+v, keep %v, preview %v", app.Route.Targets, app.Route.KeepDefault, app.Route.Preview)
+	}
+	// Unticking the box is the user's choice and survives reopening: the
+	// delete is back, in front of the adds.
+	app.Route.KeepDefault = false
+	app.seedRouteTargets()
+	if app.Route.KeepDefault || len(app.Route.Preview) != 3 ||
+		!strings.HasPrefix(app.Route.Preview[0], "route delete 0.0.0.0") || len(app.Route.Targets) != 2 {
+		t.Errorf("after unticking and reopening: keep %v, targets %+v, preview %v", app.Route.KeepDefault, app.Route.Targets, app.Route.Preview)
 	}
 	// Without an adapter there is nothing to plan.
 	app2 := newTestApp(t)
