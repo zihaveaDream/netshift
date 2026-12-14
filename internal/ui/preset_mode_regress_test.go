@@ -148,16 +148,17 @@ func TestMetricChoiceSurvivesEditorAndMain(t *testing.T) {
 		t.Errorf("a read metric on the adapter is not taken over: %+v", app.Adv.MetricRead)
 	}
 	// A stale answer is dropped: a later read, or another adapter.
+	guid := app.currentAdapter().GUID
 	app.Adv.MetricReadGen = 7
-	if !app.metricReadCurrent(7, app.currentAdapter().GUID, app.currentAdapter().Index) {
+	if !app.metricReadCurrent(7, guid, app.currentAdapter().Index) {
 		t.Error("the current read is not current")
 	}
 	app.Adv.MetricReadGen = 8
-	if app.metricReadCurrent(7, app.currentAdapter().GUID, app.currentAdapter().Index) {
+	if app.metricReadCurrent(7, guid, app.currentAdapter().Index) {
 		t.Error("an answer for an earlier read passes")
 	}
 	app.Adv.MetricReadGen = 7
-	if app.metricReadCurrent(7, "{other-guid}", app.currentAdapter().Index) || app.metricReadCurrent(7, "", app.currentAdapter().Index+1) {
+	if app.metricReadCurrent(7, "{other-guid}", app.currentAdapter().Index) || app.metricReadCurrent(7, guid, app.currentAdapter().Index+1) {
 		t.Error("an answer for another adapter passes")
 	}
 }

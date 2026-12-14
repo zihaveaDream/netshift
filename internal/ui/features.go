@@ -513,11 +513,18 @@ func (a *App) countProfileUse(name string) error {
 	return nil
 }
 
-// AdapterSnapshot captures an adapter's live IPv4 settings right before a
-// modification so the user can roll back with one click.
+// AdapterSnapshot is an adapter's latest change as the main window's
+// 回退上次 needs it: the state recorded right before the change, and the id
+// of the record in the configuration history when the adapter could be
+// identified by its GUID; "" when it could not, and the snapshot lives in
+// memory for this session only.
 type AdapterSnapshot struct {
+	ID      string
+	GUID    string
+	Name    string // the connection name the adapter had when the record was taken
 	At      time.Time
-	Request netcfg.Request
+	State   model.ConfigState // the recorded state; its readings decide what a restore may set
+	Request netcfg.Request    // the same state as the one-click rollback request
 	Summary string
 }
 
@@ -556,85 +563,109 @@ type SysNetState struct {
 	NewHostNote   string
 }
 
-// captureSnapshot saves the adapter's current live IPv4 configuration before applying changes.
+// captureSnapshot records the adapter's current configuration before a
+// change: in the configuration history, persisted before anything is
+// written, and as the adapter's latest for 回退上次. The change is recorded
+// with every field in scope and no named source: the callers are the
+// one-click paths; the unified pipeline calls SaveSnapshotBefore with what
+// it knows. An adapter without a GUID, or a history file that cannot be
+// written, keeps its snapshot in memory only, and the history window says
+// so; the one-click paths go on as they did.
 func (a *App) captureSnapshot(adapterName string) {
 	if adapterName == "" {
 		return
 	}
-	var ad netcfg.Adapter
-	found := false
-	for _, item := range a.adapters {
-		if item.Name == adapterName {
-			ad = item
-			found = true
-			break
-		}
-	}
+	ad, found := a.cachedAdapter(adapterName)
 	if !found {
 		return
 	}
+	// Keep the in-memory rollback snapshot first: the one-click paths go on
+	// as they did even when the history file cannot be written or the
+	// adapter has no GUID.
 	a.snapshotAdapter(ad)
+	// Then persist it before the change; SaveSnapshotBefore remembers the
+	// stored record as the latest when it succeeds, and leaves the in-memory
+	// snapshot and the history window's error when it fails.
+	_, _ = a.SaveSnapshotBefore(ad, model.ScopeAll, snapshotSourceChange, a.profileLocation(), nil)
+}
+
+// rollbackRequest turns a recorded state back into the request a one-click
+// rollback writes. A DNS source or metric mode that was not read is left
+// unresolved or kept, never guessed; the lists themselves are the record's.
+func rollbackRequest(adapter string, cs model.ConfigState) netcfg.Request {
+	req := netcfg.Request{Adapter: adapter, DHCP: cs.DHCP}
+	req.IPv4 = append([]string(nil), cs.IPv4...)
+	req.Masks = append([]string(nil), cs.Masks...)
+	req.Gateways = append([]model.Gateway(nil), cs.Gateways...)
+	req.DNS = append([]string(nil), cs.DNS...)
+	if cs.DHCP {
+		req.AddressMode = model.ModeAuto
+	} else {
+		req.AddressMode = model.ModeManual
+	}
+	req.DNSMode = cs.DNSMode()
+	if req.DNSMode != model.ModeManual {
+		req.DNS = nil
+	}
+	if metric := cs.MetricSetting(); metric.Mode != model.ModeKeep {
+		req.InterfaceMetric = metric
+	} else {
+		req.InterfaceMetric = model.MetricSetting{Mode: model.ModeKeep}
+	}
+	return req
 }
 
 // snapshotAdapter records ad as the configuration to roll back to, from
-// the live sample taken right before a write (not the UI's cache).
-func (a *App) snapshotAdapter(ad netcfg.Adapter) {
-	if ad.Name == "" {
+// the live sample taken right before a write (not the UI's cache). A
+// rejected, skipped or drifted plan never reaches it, so it cannot move the
+// previous valid snapshot.
+func (a *App) snapshotAdapter(ad netcfg.Adapter) { a.snapshotAdapterRecord(ad, "") }
+
+// snapshotAdapterRecord records ad as the latest snapshot and, when id is
+// the persistent record saved before the write, links the two so rollback
+// and the history agree on the same record.
+func (a *App) snapshotAdapterRecord(ad netcfg.Adapter, id string) {
+	if strings.TrimSpace(ad.Name) == "" {
 		return
 	}
-	req := netcfg.Request{
-		Adapter:     ad.Name,
-		DHCP:        ad.DHCP,
-		AddressMode: model.ModeAuto,
-		IPv4:        append([]string(nil), ad.IPv4...),
-		Masks:       append([]string(nil), ad.Masks...),
-		DNS:         append([]string(nil), ad.DNS...),
+	state := stateOf(ad)
+	next := AdapterSnapshot{
+		ID:      id,
+		GUID:    ad.GUID,
+		Name:    ad.Name,
+		At:      a.clock(),
+		State:   state,
+		Request: rollbackRequest(ad.Name, state),
+		Summary: state.Summary(),
 	}
-	if !ad.DHCP {
-		req.AddressMode = model.ModeManual
-	}
-	// Capture the settings that actually decide the adapter's state: an
-	// explicit DNS source (manual with an empty list included) and a known
-	// interface metric, so the rollback writes what was there, not a guess
-	// from the lists.
-	if ad.DNSMode.Known() {
-		req.DNSMode = ad.DNSMode.Mode
-		if req.DNSMode == model.ModeManual {
-			req.DNS = append([]string(nil), ad.DNS...)
-		} else {
-			req.DNS = nil
+	if id != "" {
+		if _, rec := a.recordOf(id); rec != nil {
+			next.At = rec.At
 		}
 	}
-	if ad.InterfaceMetric.Read {
-		switch ad.InterfaceMetric.Automatic {
-		case netcfg.Yes:
-			req.InterfaceMetric = model.MetricSetting{Mode: model.ModeAuto}
-		case netcfg.No:
-			req.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: ad.InterfaceMetric.Value}
-		}
-	}
-	for _, gw := range ad.Gateways {
-		req.Gateways = append(req.Gateways, model.Gateway{Addr: gw})
-	}
-	summary := "DHCP 自动获取"
-	if !ad.DHCP {
-		if ip := ad.CurrentIP(); ip != "" {
-			summary = ip
-		} else {
-			summary = "静态（无 IP）"
-		}
-	}
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
 	if a.snapshots == nil {
 		a.snapshots = map[string]AdapterSnapshot{}
 	}
-	a.snapshots[ad.Name] = AdapterSnapshot{
-		At:      time.Now(),
-		Request: req,
-		Summary: summary,
+	a.snapshots[ad.Name] = next
+}
+
+// cachedAdapter finds the adapter in the lists the last refresh produced.
+func (a *App) cachedAdapter(adapterName string) (netcfg.Adapter, bool) {
+	for _, list := range [][]netcfg.Adapter{a.adapters, a.allAdapters} {
+		for _, ad := range list {
+			if ad.Name == adapterName {
+				return ad, true
+			}
+		}
 	}
+	return netcfg.Adapter{}, false
 }
 
 func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
 	if a.snapshots == nil || a.adapter == "" {
 		return AdapterSnapshot{}, false
 	}
@@ -643,9 +674,10 @@ func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 }
 
 // rollbackSnapshot restores the adapter to the configuration captured right
-// before the last applied change: the restore entry of the in-memory
-// snapshot (2E keeps the interface and the storage). It is a confirmed plan
-// like any other, with the form reloaded from the restored state.
+// before the last applied change: a confirmed plan like any other, with the
+// form reloaded from the restored state. The snapshot carries both the
+// persistent record and the in-memory request, so one-click rollback works
+// whether or not the adapter could be persisted.
 func (a *App) rollbackSnapshot() {
 	snap, ok := a.currentSnapshot()
 	if !ok {
@@ -653,7 +685,14 @@ func (a *App) rollbackSnapshot() {
 		return
 	}
 	req := snap.Request
+	if req.Adapter == "" || (len(req.IPv4) == 0 && len(req.Gateways) == 0 && len(req.DNS) == 0 && !req.DHCP) {
+		req = rollbackRequest(snap.Name, snap.State)
+	}
 	adapterName := req.Adapter
+	if adapterName == "" {
+		adapterName = snap.Name
+		req.Adapter = adapterName
+	}
 	ad := a.currentAdapter()
 	if ad.Name != adapterName {
 		ad = netcfg.Adapter{Name: adapterName}

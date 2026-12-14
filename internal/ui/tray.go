@@ -182,11 +182,9 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 		&mygo.MenuItem{
 			Label: "退出程序",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				a.Shutdown()
-				if a.tray != nil {
-					a.tray.Destroy()
-				}
-				mygo.App.Quit()
+				// Temporary configurations pending: the main window asks what to
+				// do with them first (RequestQuit); otherwise quitApp at once.
+				a.RequestQuit(a.quitApp)
 			},
 		},
 	)

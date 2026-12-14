@@ -89,6 +89,7 @@ func newApp(dir, version string) *App {
 		Conflict:  ConflictState{Enabled: true},
 		Diag:      DiagState{DNSArg: "www.baidu.com", InternetArg: "223.5.5.5", PortHost: "192.168.1.1", PortNum: "80"},
 		Loading:   true,
+		Snap:      newSnapshotState(),
 	}
 }
 
@@ -98,15 +99,16 @@ func newApp(dir, version string) *App {
 func NewShell(dir, version string) *App { return newApp(dir, version) }
 
 // Start loads everything in the background and applies each result on the
-// UI thread: profiles (with the legacy import), the DHCP history and the
-// computer name are read in parallel, the adapters are listed once the
-// history is applied — the first list records leases into it, and a save
-// before the load would lose the protections the load sets up — and the
-// form is adopted when the adapters and the computer name are both in. When
-// the last part is applied Loading ends, the tray menu is rebuilt and
-// onLoaded runs, all on the UI thread. Without a window (tests) each result
-// is applied as it arrives, on the reader's goroutine. A second Start is a
-// no-op, during the load and after it.
+// UI thread: profiles (with the legacy import), the DHCP history, the
+// computer name and the configuration histories are read in parallel, the
+// adapters are listed once the history is applied — the first list records
+// leases into it, and a save before the load would lose the protections the
+// load sets up — and the form is adopted when the adapters and the computer
+// name are both in. When the last part is applied Loading ends, the
+// unfinished temporary configurations of the last run are announced, the
+// tray menu is rebuilt and onLoaded runs, all on the UI thread. Without a
+// window (tests) each result is applied as it arrives, on the reader's
+// goroutine. A second Start is a no-op, during the load and after it.
 func (a *App) Start(onLoaded func()) {
 	a.mu.Lock()
 	if a.loaded || a.starting {
@@ -115,7 +117,7 @@ func (a *App) Start(onLoaded func()) {
 	}
 	a.starting = true
 	a.Loading = true
-	a.startParts = 4
+	a.startParts = 5
 	a.onLoaded = onLoaded
 	a.mu.Unlock()
 	a.invalidateAll()
@@ -126,6 +128,12 @@ func (a *App) Start(onLoaded func()) {
 	go func() { profilesCh <- a.loadProfiles() }()
 	go func() { historyCh <- a.loadHistory() }()
 	go func() { hostCh <- a.loadHost() }()
+	// The configuration histories are files like the others: read in the
+	// background, applied when read, never in the way of the first frame.
+	go func() {
+		histories, errs := a.readSnapshots()
+		a.postStartup(func() { a.applySnapshots(histories, errs) })
+	}()
 	go func() {
 		// The adapters wait for the history: the first list's leases are
 		// recorded into it, and the store's protections for an unreadable
@@ -179,6 +187,9 @@ func (a *App) postStartup(fn func()) {
 				a.onLoaded = nil
 				onLoaded()
 			}
+			// Ready only once onLoaded ran, so a caller that waits for Ready
+			// never sees the load without its callback.
+			a.markLoaded()
 		}
 	}
 	if a.main == nil {
@@ -209,7 +220,9 @@ func (a *App) adoptWhenReady() {
 	a.adoptInitialForm()
 }
 
-// finishLoad ends the startup: the status bar's default line, Loading off.
+// finishLoad ends the startup: the status bar's default line, the
+// unfinished temporary configurations of the last run announced over it,
+// Loading off.
 func (a *App) finishLoad() {
 	a.mu.Lock()
 	if a.status == "" {
@@ -222,11 +235,20 @@ func (a *App) finishLoad() {
 			a.status = "就绪"
 		}
 	}
-	a.loaded = true
 	a.Loading = false
 	a.mu.Unlock()
+	a.announceUnfinishedSnapshots()
 	a.lastAdapterFP = adapterFingerprint(a.allAdapters)
 	a.adapterGUID = a.currentAdapter().GUID
+}
+
+// markLoaded is the end of the synchronous load: Ready from here on. The
+// background load marks it after onLoaded ran (postStartup), so a caller
+// that waits for Ready never sees the load without its callback.
+func (a *App) markLoaded() {
+	a.mu.Lock()
+	a.loaded = true
+	a.mu.Unlock()
 }
 
 // loadProfiles reads the saved profiles and, when there are none and the
@@ -418,6 +440,8 @@ func (a *App) Shutdown() {
 	a.closed = true
 	a.refreshGen++ // every refresh in flight is stale from here on
 	a.mu.Unlock()
+	a.CancelApply()
+	a.stopSnapshotTimer()
 	a.cancelAdapterSync()
 	a.stopNetworkWatch()
 }

@@ -9,6 +9,7 @@ import (
 	"netshift/internal/assets"
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
+	"netshift/internal/store"
 )
 
 // fitToWorkArea clamps a desired window size (and minimum size) to the current
@@ -235,6 +236,28 @@ func (a *App) openLog() {
 // openDHCPHistory shows the DHCP lease history window.
 func (a *App) openDHCPHistory() {
 	a.openWindow("dhcp-history", "DHCP 历史记录 - NetShift", 920, 640, 800, 500, a.DHCPHistoryView)
+}
+
+// openSnapshotHistory shows the configuration history window, with the
+// records of the selected adapter's history in view.
+func (a *App) openSnapshotHistory() {
+	a.snapshotHistoryFocus()
+	a.openWindow("snapshots", "配置历史与恢复 - NetShift", 1000, 720, 820, 520, a.SnapshotHistoryView)
+}
+
+// snapshotHistoryFocus narrows the history window to the selected adapter
+// when that adapter has a history; otherwise the filter stays as it was.
+func (a *App) snapshotHistoryFocus() {
+	ad := a.currentAdapter()
+	if ad.Name == "" {
+		return
+	}
+	for _, h := range a.snapshotHistories() {
+		if store.SnapshotKey(h.Adapter.GUID) == store.SnapshotKey(ad.GUID) {
+			a.Snap.Adapter = ad.Name
+			return
+		}
+	}
 }
 
 // openAbout shows the about window.

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -304,6 +306,8 @@ func (a *App) runPlan(job applyJob) {
 			return "", nil
 		}
 		out := configsvc.Execute(ctx, plan, ex, opts)
+		// 结果持久化先于界面投递，窗口关闭或任务过期也有完整的执行记录。
+		snapshotErr := a.finishApplySnapshot(out)
 		// finish: the one UI-thread consumer of the outcome.
 		finish := func() {
 			if !release() {
@@ -325,6 +329,9 @@ func (a *App) runPlan(job applyJob) {
 			// recorder then sees the lease as the adapter's latest and adds
 			// no twin.
 			a.applyOutcome(out, job, report)
+			if snapshotErr != nil {
+				a.setStatus(a.statusText() + "；配置历史保存失败：" + snapshotErr.Error())
+			}
 			if list := finalShowableList(out); len(list) > 0 {
 				a.postAdapterRefreshIf(gen, list, job.overwriteForm)
 			}
@@ -398,10 +405,10 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 		return
 	}
 	// The rollback snapshot follows a write that changed something, from
-	// the live pre-write state; a refused, drifted or skipped plan leaves
-	// the previous recoverable snapshot as it was.
-	if out.Changed {
-		a.snapshotAdapter(out.PreWrite)
+	// the live pre-write state; a refused, failed-before-write, drifted or
+	// skipped plan leaves the previous recoverable snapshot as it was.
+	if out.Changed && out.PreWrite.Name != "" {
+		a.snapshotAdapterRecord(out.PreWrite, out.SnapshotID)
 	}
 	var logErr, countErr error
 	histErr := ""
@@ -444,10 +451,18 @@ func finalShowableList(out configsvc.Outcome) []netcfg.Adapter {
 }
 
 // applyExecutor builds the system boundary of an execution from the seams
-// (tests) or the package's write and read functions (production).
+// (tests) or the package's write and read functions (production). A
+// simulated executor installed through Apply.exec is returned untouched and
+// never reaches the persistent snapshot or a real write. Production uses
+// the configured hook when a test replaced it, else persists the snapshot
+// from the live sample the executor just read.
 func (a *App) applyExecutor() configsvc.Executor {
 	if a.Apply.exec != nil {
 		return *a.Apply.exec
+	}
+	save := a.Apply.snapshot
+	if save == nil {
+		save = a.saveSnapshotBeforeApply
 	}
 	return configsvc.Executor{
 		Write:         writeRequest,
@@ -455,8 +470,186 @@ func (a *App) applyExecutor() configsvc.Executor {
 		WriteGateways: writeGateway,
 		WriteDNS:      writeDNS,
 		Read:          readbackList,
-		SaveSnapshot:  a.Apply.snapshot,
+		SaveSnapshot:  save,
 	}
+}
+
+// saveSnapshotBeforeApply is the persistent snapshot hook of the unified
+// apply path: it records the live pre-write sample with the plan's scope,
+// source, location and target. A failure blocks the write in Execute.
+func (a *App) saveSnapshotBeforeApply(plan configsvc.Plan, live netcfg.Adapter) (string, error) {
+	source := strings.TrimSpace(plan.Source)
+	if source == "" {
+		source = snapshotSourceChange
+	}
+	location := strings.TrimSpace(plan.Site)
+	if location == "" {
+		location = strings.TrimSpace(plan.Profile.Location)
+	}
+	return a.saveSnapshotBefore(live, snapshotScopeOfPlan(plan), source, location, snapshotTargetOfPlan(plan), false)
+}
+
+// Switching to DHCP also replaces the previous static addresses and gateways.
+func snapshotScopeOfPlan(plan configsvc.Plan) model.Scope {
+	scope := model.Scope(plan.Target.Scope) & model.ScopeEverything
+	if scope&model.ScopeMode != 0 && plan.Target.AddressMode == model.ModeAuto {
+		scope |= model.ScopeAddresses | model.ScopeGateways
+	}
+	return scope
+}
+
+// snapshotTargetOfPlan records what the plan asked for, field by field.
+func snapshotTargetOfPlan(plan configsvc.Plan) *model.ConfigState {
+	t := plan.Target
+	cs := model.ConfigState{}
+	if t.Scope&configsvc.ScopeMode != 0 {
+		cs.DHCP = t.DHCP
+	}
+	if t.Scope&configsvc.ScopeAddresses != 0 {
+		cs.IPv4 = append([]string(nil), t.IPv4...)
+		cs.Masks = append([]string(nil), t.Masks...)
+	}
+	if t.Scope&configsvc.ScopeGateways != 0 {
+		cs.Gateways = append([]model.Gateway(nil), t.Gateways...)
+	}
+	if t.Scope&configsvc.ScopeDNS != 0 {
+		cs.DNS = append([]string(nil), t.DNS...)
+		if t.DNSAuto {
+			cs.DNSSource = model.DNSSourceAuto
+		} else {
+			cs.DNSSource = model.DNSSourceManual
+		}
+	}
+	if t.Scope&configsvc.ScopeMetric != 0 {
+		switch t.Metric.Effective() {
+		case model.ModeAuto:
+			cs.Metric = model.MetricRecord{Mode: model.MetricModeAuto}
+		case model.ModeManual:
+			cs.Metric = model.MetricRecord{Mode: model.MetricModeManual, Value: t.Metric.Value}
+		}
+	}
+	return &cs
+}
+
+// finishApplySnapshot records the execution's verdict and its own read-back
+// sample in the persistent record once, from the worker goroutine, so a
+// dropped UI callback cannot lose it. Only a sample that still names the
+// record's adapter by GUID is recorded as After; nothing is guessed from
+// the request or the pre-write sample.
+func (a *App) finishApplySnapshot(out configsvc.Outcome) error {
+	if out.SnapshotID == "" {
+		return nil
+	}
+	after, exists, timely, why := snapshotOutcomeSample(out)
+	result := snapshotResultText(out)
+	key, _, idOK := splitSnapshotID(out.SnapshotID)
+	trusted := false
+	if exists && timely && idOK && store.SnapshotKey(after.GUID) != "" && store.SnapshotKey(after.GUID) == key {
+		trusted = true
+	}
+	if exists && timely && !trusted {
+		switch {
+		case !idOK || store.SnapshotKey(after.GUID) == "":
+			result = "未验证：回读网卡身份无法确认（缺少 GUID）"
+		default:
+			result = "未验证：回读网卡身份不符（GUID 不同）"
+		}
+	} else if exists && !timely {
+		if snapshotResultIsSuccess(result) {
+			result = "未验证：回读样本" + why + "，不可作为完成依据"
+		}
+	} else if !exists && snapshotResultIsSuccess(result) {
+		result = "未验证：没有可确认的回读样本"
+	}
+	if out.Result.Replaced || out.Lease.Replaced {
+		if snapshotResultIsSuccess(result) || result == "回读未知" {
+			result = "未验证：回读网卡身份已变化（名称相同但 GUID 不同）"
+		}
+	}
+	if !trusted {
+		after = netcfg.Adapter{}
+	}
+	return a.FinishSnapshot(out.SnapshotID, after, result)
+}
+
+// snapshotOutcomeSample returns the execution's final read-back sample, whether
+// a sample exists at all, whether it is timely and not a cancelled/replaced
+// read, and why it is not usable as the record's After when it is not.
+func snapshotOutcomeSample(out configsvc.Outcome) (netcfg.Adapter, bool, bool, string) {
+	// 带 DNS 或跃点的 DHCP 计划还有第二次回读，不能用早先租约替代。
+	if out.Lease.Status != configsvc.LeaseNone && out.Result.AdapterName == "" {
+		ad := out.Lease.Adapter
+		exists := strings.TrimSpace(ad.Name) != "" || out.Lease.Found || out.Lease.Seen
+		if out.Lease.Status == configsvc.LeaseCanceled {
+			return ad, exists, false, "已取消"
+		}
+		if out.Lease.Late {
+			return ad, exists, false, "迟到"
+		}
+		if out.Lease.Replaced {
+			return ad, exists, false, "网卡身份已变化"
+		}
+		timely := out.Lease.Found && strings.TrimSpace(ad.Name) != ""
+		return ad, exists, timely, ""
+	}
+	ad := out.Result.Adapter
+	exists := strings.TrimSpace(ad.Name) != "" || out.Result.Found || out.Result.Seen
+	if out.Result.Status == configsvc.StatusCanceled {
+		return ad, exists, false, "已取消"
+	}
+	if out.Result.Late {
+		return ad, exists, false, "迟到"
+	}
+	if out.Result.Replaced {
+		return ad, exists, false, "网卡身份已变化"
+	}
+	timely := out.Result.Found && strings.TrimSpace(ad.Name) != ""
+	return ad, exists, timely, ""
+}
+
+func snapshotResultIsSuccess(result string) bool {
+	return strings.HasPrefix(result, "已验证")
+}
+
+// snapshotResultText is the record's verdict for an execution's outcome.
+func snapshotResultText(out configsvc.Outcome) string {
+	if out.Result.Status == configsvc.StatusCanceled || out.Lease.Status == configsvc.LeaseCanceled || errors.Is(out.Err, context.Canceled) {
+		return "已取消"
+	}
+	if errors.Is(out.Err, context.DeadlineExceeded) || out.Result.Status == configsvc.StatusTimeout || (out.Lease.Status == configsvc.LeaseUnknown && out.Lease.Late) {
+		return "验证超时"
+	}
+	if out.Err != nil {
+		return "失败：" + out.Err.Error()
+	}
+	if out.Blocked {
+		return "未执行"
+	}
+	if out.NothingToDo {
+		return "未修改"
+	}
+	if out.Lease.Status != configsvc.LeaseNone && out.Result.AdapterName != "" && !out.Success() {
+		return out.Summary()
+	}
+	if out.Lease.Status != configsvc.LeaseNone {
+		switch out.Lease.Status {
+		case configsvc.LeaseVerified, configsvc.LeaseSameAddress:
+			return "已验证"
+		case configsvc.LeaseAPIPA, configsvc.LeaseWaiting, configsvc.LeaseDisconnected:
+			if out.Lease.Success() {
+				return "已验证"
+			}
+		case configsvc.LeaseNotSwitched:
+			return "未生效"
+		case configsvc.LeaseUnknown:
+			return "回读未知"
+		}
+		return out.Lease.Summary()
+	}
+	if out.Result.AdapterName != "" || out.Result.Samples > 0 || out.Result.Status != configsvc.StatusVerified {
+		return out.Result.Status.String()
+	}
+	return "未记录回读"
 }
 
 // applyOptions carries the UI's poll timings into the execution's read-backs.
