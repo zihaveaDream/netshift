@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"time"
+
 	"netshift/internal/model"
 	"netshift/internal/store"
 )
@@ -89,6 +92,9 @@ func (a *App) rollbackDHCPAsyncFailure(errText string, fallback model.DHCPHistor
 // flushDHCPHistory commits queued DHCP history writes and drains any
 // headless result callbacks; Shutdown calls the store flush directly.
 func (a *App) flushDHCPHistory() error {
+	if a.store == nil {
+		return nil
+	}
 	err := a.store.FlushDHCPHistory()
 	for {
 		a.dhcpResultMu.Lock()
@@ -103,5 +109,22 @@ func (a *App) flushDHCPHistory() error {
 		for _, fn := range pending {
 			fn()
 		}
+	}
+}
+
+// reportDHCPFlushFailure records a Shutdown flush failure in the error state
+// and in the operation log. It is safe without a store and after the app is
+// marked closed.
+func (a *App) reportDHCPFlushFailure(err error) {
+	if err == nil {
+		return
+	}
+	msg := "退出前保存 DHCP 历史失败：" + err.Error()
+	a.dhcpHistoryErr = msg
+	a.mu.Lock()
+	a.status = "✗ " + msg
+	a.mu.Unlock()
+	if a.store != nil {
+		_ = a.store.AppendLog(fmt.Sprintf("[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), msg))
 	}
 }

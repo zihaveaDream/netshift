@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -286,7 +287,8 @@ func TestDHCPAsyncQueueFileSerialization(t *testing.T) {
 		}(i)
 		go func(i int) {
 			defer wg.Done()
-			if err := a.SaveDHCPHistoryAtVersion(asyncLease(fmt.Sprintf("10.3.0.%d", i), i), a.BeginDHCPHistorySave()); err != nil {
+			err := a.SaveDHCPHistoryAtVersion(asyncLease(fmt.Sprintf("10.3.0.%d", i), i), a.BeginDHCPHistorySave())
+			if err != nil && !errors.Is(err, ErrDHCPHistorySuperseded) {
 				t.Errorf("sync save: %v", err)
 			}
 		}(i)

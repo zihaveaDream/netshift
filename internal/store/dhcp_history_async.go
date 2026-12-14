@@ -1,10 +1,17 @@
 package store
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 
 	"netshift/internal/model"
 )
+
+// ErrDHCPHistorySuperseded is returned by a synchronous save whose version
+// was already superseded by a newer request before it reached the file lock.
+// The file is left untouched.
+var ErrDHCPHistorySuperseded = errors.New("DHCP 历史保存版本已过期，未写入")
 
 // DHCPHistorySaveResult reports how one versioned DHCP history write ended.
 // Superseded means a newer version was requested before this one reached the
@@ -34,6 +41,7 @@ type dhcpPendingWrite struct {
 	version uint64
 	history model.DHCPHistory
 	done    func(DHCPHistorySaveResult)
+	store   *Store // the store instance that queued this snapshot
 }
 
 // dhcpPathQueue is the writer for one dhcp_history.json path. It serializes
@@ -122,9 +130,17 @@ func (s *Store) SaveDHCPHistoryAtVersion(h model.DHCPHistory, version uint64) er
 	q.mu.Unlock()
 
 	q.writeMu.Lock()
+	q.mu.Lock()
+	if version < q.latest || version <= q.written {
+		latest, written := q.latest, q.written
+		q.mu.Unlock()
+		q.writeMu.Unlock()
+		return fmt.Errorf("%w（版本 %d，最新请求 %d，已写入 %d）", ErrDHCPHistorySuperseded, version, latest, written)
+	}
+	q.mu.Unlock()
 	err := s.saveDHCPHistoryLocked(h)
-	q.writeMu.Unlock()
-
+	// Update the committed state in commit order while still holding the
+	// file lock, so a later (or late-reported) version never overwrites it.
 	q.mu.Lock()
 	if err == nil {
 		if version > q.written {
@@ -137,6 +153,7 @@ func (s *Store) SaveDHCPHistoryAtVersion(h model.DHCPHistory, version uint64) er
 	}
 	q.cond.Broadcast()
 	q.mu.Unlock()
+	q.writeMu.Unlock()
 	return err
 }
 
@@ -195,7 +212,7 @@ func (s *Store) EnqueueDHCPHistorySave(h model.DHCPHistory, version uint64, done
 			})
 		}
 	}
-	q.pending = append(q.pending, &dhcpPendingWrite{version: version, history: h, done: done})
+	q.pending = append(q.pending, &dhcpPendingWrite{version: version, history: h, done: done, store: s})
 	if len(q.pending) > q.maxPend {
 		q.maxPend = len(q.pending)
 	}
@@ -211,6 +228,8 @@ func (s *Store) EnqueueDHCPHistorySave(h model.DHCPHistory, version uint64, done
 }
 
 // drain writes pending snapshots one at a time until the queue is empty.
+// Each snapshot is written through the Store instance that queued it, even
+// when several stores share the same file path.
 func (q *dhcpPathQueue) drain(s *Store) {
 	for {
 		q.mu.Lock()
@@ -234,13 +253,37 @@ func (q *dhcpPathQueue) drain(s *Store) {
 		if hook := dhcpWriteHook; hook != nil {
 			hook(p.version)
 		}
+		owner := p.store
+		if owner == nil {
+			owner = s
+		}
 		q.writeMu.Lock()
 		q.mu.Lock()
 		stale := p.version < q.latest || p.version <= q.written
 		q.mu.Unlock()
 		var err error
 		if !stale {
-			err = s.saveDHCPHistoryLocked(p.history)
+			err = owner.saveDHCPHistoryLocked(p.history)
+			// Record commit order under the file lock before any later
+			// snapshot can commit or a late callback can run.
+			q.mu.Lock()
+			if err == nil {
+				if p.version > q.written {
+					q.written = p.version
+				}
+				q.writes++
+				q.lastErr = nil
+			} else {
+				q.lastErr = err
+			}
+			q.cond.Broadcast()
+			q.mu.Unlock()
+		} else {
+			// A stale snapshot is no commit: it must leave written and
+			// lastErr of the newer committed state untouched.
+			q.mu.Lock()
+			q.dropped++
+			q.mu.Unlock()
 		}
 		q.writeMu.Unlock()
 
@@ -251,17 +294,6 @@ func (q *dhcpPathQueue) drain(s *Store) {
 
 		q.mu.Lock()
 		q.active = false
-		if stale {
-			q.dropped++
-		} else if err == nil {
-			if p.version > q.written {
-				q.written = p.version
-			}
-			q.writes++
-			q.lastErr = nil
-		} else {
-			q.lastErr = err
-		}
 		q.cond.Broadcast()
 		q.mu.Unlock()
 	}
