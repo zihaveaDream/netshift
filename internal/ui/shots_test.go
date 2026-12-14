@@ -166,6 +166,12 @@ func TestCaptureFrames(t *testing.T) {
 		view func(*ui.Context)
 	}{
 		{"main", mainW, mainH, app.MainView},
+		{"main-compact", 780, 580, app.MainView},
+		{"main-narrow", 680, 540, app.MainView},
+		{"overview", 1020, 720, app.OverviewView},
+		{"route-wizard", 900, 720, app.RouteWizardView},
+		{"environments", 1020, 720, app.EnvironmentsView},
+		{"appearance", 780, 720, app.AppearanceView},
 		{"advanced-ip", advW, advH, app.AdvancedView},
 		{"advanced-gw", advW, advH, app.AdvancedView},
 		{"advanced-dns", advW, advH, app.AdvancedView},

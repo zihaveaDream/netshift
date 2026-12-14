@@ -30,33 +30,41 @@ func nearly(a, b float32) bool {
 	return d < 0.5
 }
 
-// TestMainLayoutOnTheGrid checks the geometry the design depends on: labels on
-// one column, buttons of a row the same size, the two columns separated, and
-// the row rhythm of the IPv4 panel even. It is the machine-checkable half of
-// the visual review.
+// newLayoutApp builds a deterministic main window app whose form matches its
+// scripted adapter, so layout tests do not depend on the machine they run on.
+func newLayoutApp(t *testing.T) *App {
+	t.Helper()
+	app := headlessApp(t)
+	app.version = "test"
+	app.adoptAdapter(app.currentAdapter())
+	return app
+}
+
+// TestMainLayoutOnTheGrid checks the geometry the design depends on at the
+// standard 1020 DIP width: the left column carries adapter truth, presets,
+// draft diff and system settings; the right column carries the IPv4/DNS form
+// with one label column and even row rhythm; buttons of a row share a line;
+// the status bar is last.
 func TestMainLayoutOnTheGrid(t *testing.T) {
-	app := newTestApp(t)
-	tt := ui.NewTester(app.MainView, 900, 560)
+	app := newLayoutApp(t)
+	tt := ui.NewTester(app.MainView, 1020, 620)
+	if app.work.Layout != layoutStandard {
+		t.Fatalf("1020 DIP layout = %s, want standard", workspaceLayoutName(app.work.Layout))
+	}
 
-	// Section titles of the left column start on one x.
 	hardware := bounds(t, tt, "选择硬件")
-	computer := bounds(t, tt, "计算机信息")
-	mac := bounds(t, tt, "网卡 MAC 地址管理")
-	if !nearly(hardware.X, computer.X) || !nearly(computer.X, mac.X) {
-		t.Errorf("section titles do not share x: %v %v %v", hardware.X, computer.X, mac.X)
+	real := bounds(t, tt, "真实配置")
+	presets := bounds(t, tt, "常用方案")
+	draft := bounds(t, tt, "草稿差异")
+	system := bounds(t, tt, "系统设置")
+	if !nearly(hardware.X, real.X) || !nearly(real.X, presets.X) || !nearly(presets.X, draft.X) || !nearly(draft.X, system.X) {
+		t.Errorf("left column section titles do not share x: %v %v %v %v %v", hardware.X, real.X, presets.X, draft.X, system.X)
 	}
-	if !(hardware.Y < computer.Y && computer.Y < mac.Y) {
-		t.Errorf("sections are not stacked: %v %v %v", hardware.Y, computer.Y, mac.Y)
-	}
-
-	// The labels of a two-field row share the line.
-	nameLabel := bounds(t, tt, "计算机名:")
-	groupLabel := bounds(t, tt, "工作组:")
-	if !nearly(nameLabel.Y, groupLabel.Y) || !nearly(nameLabel.H, groupLabel.H) {
-		t.Errorf("labels of a row are not on one line: %+v %+v", nameLabel, groupLabel)
+	if !(hardware.Y < real.Y && real.Y < presets.Y && presets.Y < draft.Y && draft.Y < system.Y) {
+		t.Errorf("left sections are not stacked in priority order: %v %v %v %v %v", hardware.Y, real.Y, presets.Y, draft.Y, system.Y)
 	}
 
-	// A row of buttons: same y, same height, left to right.
+	// A row of hardware buttons: same y, same height, left to right.
 	row := []string{"启用网卡", "禁用网卡", "打开网络连接"}
 	first := bounds(t, tt, row[0])
 	prev := first
@@ -64,22 +72,6 @@ func TestMainLayoutOnTheGrid(t *testing.T) {
 		r := bounds(t, tt, label)
 		if !nearly(r.Y, first.Y) || !nearly(r.H, first.H) {
 			t.Errorf("%q is off the button row: %+v vs %+v", label, r, first)
-		}
-		if r.X <= prev.X {
-			t.Errorf("%q is not right of the previous button (x %v after %v)", label, r.X, prev.X)
-		}
-		prev = r
-	}
-	// The next row is one row height below, and its buttons stay on one line.
-	second := bounds(t, tt, "随机生成计算机名")
-	if second.Y <= first.Y {
-		t.Errorf("the second button row is not below the first: %v %v", second.Y, first.Y)
-	}
-	prev = second
-	for _, label := range []string{"修改计算机名", "修改工作组"} {
-		r := bounds(t, tt, label)
-		if !nearly(r.Y, second.Y) || !nearly(r.H, second.H) {
-			t.Errorf("%q is off its row: %+v vs %+v", label, r, second)
 		}
 		if r.X <= prev.X {
 			t.Errorf("%q is not right of the previous button (x %v after %v)", label, r.X, prev.X)
@@ -94,8 +86,8 @@ func TestMainLayoutOnTheGrid(t *testing.T) {
 	gateway := bounds(t, tt, "默认网关:")
 	dns1 := bounds(t, tt, "首选 DNS:")
 	dns2 := bounds(t, tt, "备用 DNS:")
-	if ip.X <= mac.X {
-		t.Errorf("the IPv4 panel is not right of the left column: %v vs %v", ip.X, mac.X)
+	if ip.X <= real.X {
+		t.Errorf("the IPv4 panel is not right of the left column: %v vs %v", ip.X, real.X)
 	}
 	for _, r := range []ui.Rect{mask, gateway, dns1, dns2} {
 		if !nearly(r.X, ip.X) || !nearly(r.W, ip.W) {
@@ -110,11 +102,96 @@ func TestMainLayoutOnTheGrid(t *testing.T) {
 	if step1 < 24 || step1 > 40 {
 		t.Errorf("IPv4 row step %v is off the grid", step1)
 	}
+	for _, label := range []string{"DNS 保持不变", "应用配置", "恢复自动获取", "工具箱"} {
+		r := bounds(t, tt, label)
+		if r.Y+r.H > 620 {
+			t.Errorf("%q is not in view at 1020x620: %+v", label, r)
+		}
+	}
 
 	// The status bar is the last line of the window.
 	version := bounds(t, tt, "vtest")
 	if version.Y <= dns2.Y {
 		t.Errorf("the status bar is not below the content: %v vs %v", version.Y, dns2.Y)
+	}
+}
+
+// TestMainLayoutBreakpoints checks the G1 responsive breakpoints: full dual
+// column at 1100+, standard dual column 944..1099, compact dual column
+// 780..943 and one scrolling column below 780. At every width the right form
+// stays beside the left column (or below it in single mode) without running
+// past the window edge.
+func TestMainLayoutBreakpoints(t *testing.T) {
+	cases := []struct {
+		width  int
+		layout workspaceLayout
+	}{
+		{780, layoutCompact}, {900, layoutCompact}, {944, layoutStandard},
+		{1020, layoutStandard}, {1100, layoutFull}, {760, layoutSingle},
+	}
+	for _, tc := range cases {
+		app := newLayoutApp(t)
+		tt := ui.NewTester(app.MainView, tc.width, 620)
+		if app.work.Layout != tc.layout {
+			t.Errorf("w%d: layout = %s, want %s", tc.width, workspaceLayoutName(app.work.Layout), workspaceLayoutName(tc.layout))
+		}
+		left := bounds(t, tt, "选择硬件")
+		right := bounds(t, tt, "IPv4 与 DNS")
+		if tc.layout == layoutSingle {
+			if right.Y >= left.Y {
+				t.Errorf("w%d: single column should put the form first: form %v, hardware %v", tc.width, right, left)
+			}
+			if app.work.SingleScroll.MaxY <= 0 {
+				t.Errorf("w%d: single column is not scrollable (MaxY=%v)", tc.width, app.work.SingleScroll.MaxY)
+			}
+			continue
+		}
+		if right.X <= left.X {
+			t.Errorf("w%d: form is not right of the left column: %v vs %v", tc.width, right, left)
+		}
+		if right.X+app.work.RightScroll.MaxX > float32(tc.width) {
+			t.Errorf("w%d: form runs past the window edge", tc.width)
+		}
+		// The right form controls stay inside the window at 620 height.
+		if r := bounds(t, tt, "应用配置"); r.X+r.W > float32(tc.width) {
+			t.Errorf("w%d: 应用配置 ends at %v, past %d", tc.width, r.X+r.W, tc.width)
+		}
+		// The left column must be scrollable when its content is taller
+		// than the viewport (true at every compact/standard height).
+		if app.work.LeftScroll.MaxY <= 0 {
+			t.Errorf("w%d: left column has no scrollable overflow (MaxY=%v)", tc.width, app.work.LeftScroll.MaxY)
+		}
+	}
+}
+
+// TestMainViewSmallScreenScrollReachesFoldedSections checks that a small
+// window's scroll really reaches the lower left panels: scrolling the left
+// column brings the folded system settings into view and expanding them
+// reveals the MAC controls.
+func TestMainViewSmallScreenScrollReachesFoldedSections(t *testing.T) {
+	app := newLayoutApp(t)
+	tt := ui.NewTester(app.MainView, 780, 560)
+	before := bounds(t, tt, "系统设置")
+	tt.Scroll(200, 300, 0, 600)
+	tt.Frame()
+	after := bounds(t, tt, "系统设置")
+	if after.Y >= before.Y {
+		t.Errorf("scroll did not move the left column: before %v, after %v", before, after)
+	}
+	if app.work.LeftScroll.Y <= 0 {
+		t.Errorf("left scroll offset stayed 0: %+v", app.work.LeftScroll)
+	}
+	if err := tt.Click("计算机与 MAC 系统设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !app.work.SystemOpen {
+		t.Error("clicking the disclosure did not expand system settings")
+	}
+	for _, want := range []string{"计算机信息", "网卡 MAC 地址管理"} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded system settings missing %q", want)
+		}
 	}
 }
 

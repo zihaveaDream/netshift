@@ -166,11 +166,8 @@ func (a *App) overviewEditAdapter(ad netcfg.Adapter) {
 		a.setStatus("✗ 网卡 [" + ad.Name + "] 已不在可见列表中，无法编辑")
 		return
 	}
-	a.cancelAdapterSync()
-	a.adapter = target.Name
-	a.adapterGUID = target.GUID
-	a.adapterLabel = target.Label()
-	a.adoptAdapter(target)
+	a.selectAdapterByLabel(target.Label())
+	a.RefreshTrayMenu()
 	a.Overview.Selected = overviewKey(target)
 	if a.Overview.edit != nil {
 		a.Overview.edit(target)

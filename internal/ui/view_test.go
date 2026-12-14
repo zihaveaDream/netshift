@@ -26,24 +26,42 @@ func newTestApp(t *testing.T) *App {
 
 func TestMainViewBuilds(t *testing.T) {
 	app := newTestApp(t)
-	tt := ui.NewTester(app.MainView, 820, 460)
+	tt := ui.NewTester(app.MainView, 1020, 620)
 	for _, want := range []string{
 		"选择硬件", "网络适配器:", "启用网卡", "禁用网卡", "刷新数据",
-		"计算机信息", "计算机名:", "工作组:", "修改计算机名", "修改工作组",
-		"网卡 MAC 地址管理", "MAC 地址:", "随机生成MAC地址", "还原MAC地址",
+		"真实配置", "常用方案", "草稿差异", "系统设置", "计算机与 MAC 系统设置",
 		"IPv4 与 DNS", "自动获取地址", "使用以下地址",
 		"IP 地址:", "子网掩码:", "默认网关:", "首选 DNS:", "备用 DNS:",
 		"应用配置", "恢复自动获取", "导入配置", "保存当前配置", "高级选项", "工具箱", "DHCP 历史",
+		"智能粘贴…", "放弃全部修改",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("main window is missing %q", want)
+		}
+	}
+	// Computer name, workgroup and MAC live in the folded system settings.
+	tt.Scroll(200, 300, 0, 700)
+	tt.Frame()
+	if err := tt.Click("计算机与 MAC 系统设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"计算机信息", "计算机名:", "工作组:", "修改计算机名", "修改工作组",
+		"网卡 MAC 地址管理", "MAC 地址:", "随机生成MAC地址", "还原MAC地址",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded system settings are missing %q", want)
 		}
 	}
 }
 
 func TestRandomMACButton(t *testing.T) {
 	app := newTestApp(t)
-	tt := ui.NewTester(app.MainView, 820, 460)
+	app.work.SystemOpen = true
+	tt := ui.NewTester(app.MainView, 1020, 620)
+	tt.Scroll(200, 300, 0, 900)
+	tt.Frame()
 	if err := tt.Click("随机生成MAC地址"); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +75,10 @@ func TestRandomMACButton(t *testing.T) {
 
 func TestRandomComputerNameButton(t *testing.T) {
 	app := newTestApp(t)
-	tt := ui.NewTester(app.MainView, 820, 460)
+	app.work.SystemOpen = true
+	tt := ui.NewTester(app.MainView, 1020, 620)
+	tt.Scroll(200, 300, 0, 900)
+	tt.Frame()
 	if err := tt.Click("随机生成计算机名"); err != nil {
 		t.Fatal(err)
 	}

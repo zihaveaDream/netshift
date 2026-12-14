@@ -78,7 +78,7 @@ func main() {
 	}
 	wantW, wantH := app.IdealMainSize()
 	mygo.App.WhenReady(func() {
-		geom := app.MainWindowGeometry(wantW, wantH, 920, 580)
+		geom := app.MainWindowGeometry(wantW, wantH, 680, 480)
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     appTitle,
 			X:         geom.X,
@@ -145,11 +145,13 @@ func windowSize(wantW, wantH int) (int, int) {
 	if maxH := h - 48; height > maxH {
 		height = maxH
 	}
-	if width < 780 {
-		width = 780
+	// The main view is responsive down to a single scrolling column; keep
+	// the window usable on small or highly scaled screens.
+	if width < 680 {
+		width = 680
 	}
-	if height < 520 {
-		height = 520
+	if height < 480 {
+		height = 480
 	}
 	if os.Getenv("NETSHIFT_NO_ELEVATE") != "" {
 		log.Printf("窗口 %dx%d DIP（理想 %dx%d）：可用工作区 %dx%d DIP（缩放 %v）", width, height, wantW, wantH, w, h, scale)

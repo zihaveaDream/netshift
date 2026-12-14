@@ -205,7 +205,7 @@ func Compute(env EnvironmentIdentity, profiles []model.Profile, prefs model.Prof
 		pref := prefs.Pref(name)
 		c := Candidate{ProfileName: name}
 		bound := false
-		totalUse := p.Usage + pref.UseCount
+		totalUse := max(p.Usage, pref.UseCount)
 
 		// Explicit bindings for this profile matching the current signature.
 		for _, b := range state.Bindings {

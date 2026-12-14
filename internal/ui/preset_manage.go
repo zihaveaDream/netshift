@@ -128,14 +128,9 @@ func (a *App) profileMatchesType(p model.Profile, filter string, dups map[string
 	return true
 }
 
-// profileUseTotal is the successful-use count of a profile: the count kept
-// in ip.dat plus the recent-use statistic in profile_preferences.
+// 同一次验证成功会同时增加两处计数，取较大值，避免重复计算。
 func profileUseTotal(p model.Profile, pref model.ProfilePreference) int {
-	total := p.Usage + pref.UseCount
-	if total < 0 {
-		return 0
-	}
-	return total
+	return max(0, p.Usage, pref.UseCount)
 }
 
 // sortProfilesForDisplay orders list in place for the selected sort mode.

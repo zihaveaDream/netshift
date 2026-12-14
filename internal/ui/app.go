@@ -470,6 +470,12 @@ type App struct {
 	// palette/system-probe boundary (appearance_state.go).
 	Appearance AppearanceState
 
+	// work holds the main window's per-GUID drafts and responsive layout
+	// state, paste the smart paste preview, and keys the form undo stack.
+	work  workspaceState
+	paste PasteState
+	keys  keyboardState
+
 	LogText        string
 	ConfirmRestart bool
 
@@ -648,8 +654,8 @@ func (a *App) IdealMainSize() (int, int) {
 	}
 	// Left panel inner chrome: panelPad*2 (26) + labelW (88) + gaps (18) +
 	// select padding/chevron (56) + refresh button (92) = 280 DIP.
-	// Outer window chrome + right panel: windowPad*2 (28) + colGap (14) + rightCol (374) = 416 DIP.
-	neededW := int(maxTextPx) + 280 + 416
+	// Outer window chrome + gap + full-width right column: 28 + 14 + 420 = 462 DIP.
+	neededW := int(maxTextPx) + 280 + 462
 	if neededW < minWantW {
 		neededW = minWantW
 	}
@@ -777,13 +783,17 @@ func (a *App) adapterChoice() string {
 func (a *App) selectAdapterByLabel(label string) {
 	for _, ad := range a.adapters {
 		if ad.Label() == label {
-			if ad.Name != a.adapter {
+			if ad.Name != a.adapter || ad.GUID != a.adapterGUID {
+				a.saveCurrentDraft()
 				a.cancelAdapterSync()
 				a.adapter = ad.Name
 				a.adapterGUID = ad.GUID
 				a.adapterLabel = ad.Label()
-				a.adoptAdapter(ad)
-				a.setStatus("已切换网卡：" + ad.Name)
+				msg := "已切换网卡：" + ad.Name
+				if a.restoreDraftFor(ad) {
+					msg += "（已恢复该网卡未提交的草稿）"
+				}
+				a.setStatus(msg)
 			}
 			return
 		}
@@ -805,6 +815,7 @@ func (a *App) adoptAdapter(ad netcfg.Adapter) {
 		a.Sub.PrefixText = strconv.Itoa(p)
 	}
 	a.recalcSubnet()
+	a.resetFormUndo()
 }
 
 // virtualToggleButtonLabel is the text of the virtual/VPN switch in the
@@ -1399,6 +1410,19 @@ func (a *App) applyDHCP() {
 // is not carried over silently: the new adapter's live settings fill the
 // form and the status bar says what became of the draft.
 func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overwriteForm bool) {
+	prevAd, hadPrev := a.currentAdapterOK()
+	prevLive := workspaceLive{}
+	hadDraft := false
+	if hadPrev {
+		prevLive = a.workspaceLiveFor(prevAd)
+		hadDraft = a.draftDiffers(prevLive)
+		if hadDraft && !overwriteForm {
+			// Keep the uncommitted edit under the adapter's own GUID key
+			// before the list (and possibly the selection) changes.
+			a.saveDraftFor(prevAd, prevLive)
+		}
+	}
+	prevKey := draftKey(prevAd)
 	a.applyAdapters(list)
 	if host.Name != "" {
 		a.host = host
@@ -1410,47 +1434,51 @@ func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overw
 	}
 	if from := a.switchedFrom; from != "" {
 		draft := strings.TrimSpace(a.Form.IP)
-		a.adoptAdapter(ad)
-		a.setStatus(fmt.Sprintf("⚠ 网卡 [%s] 已不存在，其未提交的修改（IP %s）未应用到 [%s]；已切换到 [%s]，请核对后重新填写", from, emptyDash(draft), ad.Name, ad.Name))
-		return
-	}
-	if overwriteForm {
-		a.Form.LoadFromAdapter(ad, a.host)
-		a.loadAdvancedFromAdapter(ad)
-		a.Sub.IP = ad.CurrentIP()
-		if a.Sub.IP == "" {
-			a.Sub.IP = "192.168.1.10"
+		if hadPrev {
+			if d := a.work.drafts[prevKey]; d != nil {
+				draft = strings.TrimSpace(d.Form.IP)
+			}
 		}
-		a.recalcSubnet()
+		restored := a.restoreDraftFor(ad)
+		msg := fmt.Sprintf("⚠ 网卡 [%s] 已不存在，其未提交的修改（IP %s）未应用到 [%s]；已切换到 [%s]，请核对后重新填写", from, emptyDash(draft), ad.Name, ad.Name)
+		if restored {
+			msg += "（已恢复该网卡此前保存的草稿）"
+		}
+		a.setStatus(msg)
 		return
 	}
-	keepDHCP := a.Form.Mode == formAddressAuto
-	keep := a.Form
-	loaded := Form{}
-	loaded.LoadFromAdapter(ad, a.host)
-	if keepDHCP {
-		a.Form.Mode = loaded.Mode
+	key := draftKey(ad)
+	newLive := a.workspaceLiveFor(ad)
+	sameAdapter := hadPrev && prevKey == key
+	if sameAdapter {
+		if overwriteForm {
+			// A post-write sample (apply, restore, rollback): the real values
+			// are the new truth; drop the submitted draft and show them.
+			a.Form.LoadFromAdapter(ad, a.host)
+			a.loadAdvancedFromAdapter(ad)
+			a.Sub.IP = ad.CurrentIP()
+			if a.Sub.IP == "" {
+				a.Sub.IP = "192.168.1.10"
+			}
+			a.recalcSubnet()
+			a.resetFormUndo()
+			if a.work.drafts != nil {
+				delete(a.work.drafts, key)
+			}
+			if a.work.externalNote != nil {
+				delete(a.work.externalNote, key)
+			}
+		} else {
+			// External or explicit refresh: refresh the real values while
+			// keeping every uncommitted edit as it was typed.
+			a.protectDraftOnRefresh(prevLive, newLive, ad)
+		}
+	} else {
+		a.restoreDraftFor(ad)
 	}
-	a.Form.Computer = loaded.Computer
-	a.Form.Workgroup = loaded.Workgroup
-	a.Form.MAC = loaded.MAC
-	if keep.IP == "" || keepDHCP {
-		a.Form.IP = loaded.IP
-		a.Form.Mask = loaded.Mask
-		a.Form.Gateway = loaded.Gateway
-	}
-	if keep.DNSChoice() == model.ModeAuto {
-		a.Form.DNS1 = loaded.DNS1
-		a.Form.DNS2 = loaded.DNS2
-		a.loadAdvancedDNS(ad)
-	}
-	if keepDHCP {
-		// 续租只刷新地址和网关，保留独立的手动 DNS 与接口跃点草稿。
-		a.loadAdvancedAddresses(ad)
-	}
-	if ad.InterfaceMetric.Read {
-		a.Adv.MetricRead = ad.InterfaceMetric
-	}
+	liveMoved := prevKey == key && (formDiffers(prevLive.Form, newLive.Form) ||
+		extraIPsDiffer(prevLive.IPs, newLive.IPs) || extraGWsDiffer(prevLive.GWs, newLive.GWs) || extraDNSDiffer(prevLive.DNS, newLive.DNS))
+	a.markDraftAfterRefresh(ad, newLive, hadDraft, liveMoved)
 }
 
 // toggleAdapter enables or disables the selected adapter.
@@ -1513,7 +1541,7 @@ func (a *App) refreshData() {
 		}
 		h := a.loadHost()
 		visible, hidden := netcfg.FilterAdapters(list, showVirtual)
-		a.postRefresh(gen, list, h, true, true)
+		a.postRefresh(gen, list, h, false, true)
 		// Every adapter hidden hands the whole list back: same test as
 		// applyAdapters, on this goroutine's own sample.
 		fallback := !showVirtual && hidden > 0 && len(visible) == len(list)
