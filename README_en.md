@@ -133,6 +133,7 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 | **Backup and import** | Export profiles or sites to local JSON, optionally archiving preferences, DHCP history and named environments. Verify the checksum, preview conflicts, choose skip, overwrite or rename, and rebind source GUIDs to local adapters. Only the profile library is imported. Hostname, workgroup and MAC are excluded by default. |
 | **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, fonts, text size and layout density. Saved positions adapt to the available displays. |
 | **Local network status** | The diagnostics window separates the selected adapter’s IPv4 addresses, APIPA, DNS source and last configuration record from the system default route. Refresh the route reading on demand. |
+| **IPv6 addresses and DNS** | Read the selected adapter’s addresses, prefixes, origins, scopes, gateways and DNS. Preview manual address and DNS changes, save a recovery record in `ipv6_restore/` and verify changes. Recovery leaves unrelated changes intact. |
 | **Operation Log** | Starts with the last 300 lines of `network_config.log`. File export streams the entire log using the current filters. Clear filters to export all entries. Copying the whole log to the clipboard has a 64 MiB limit. Optional rotation applies to the current session and is off by default. |
 
 ---
@@ -156,31 +157,18 @@ Designed as a **high-contrast Windows 11 Fluent utility** with text contrast exc
 
 - Runtime OS: **Windows 10 Version 1607 (Build 14393) / Windows Server 2016 or later (`x64`)**, including Win10 LTSC and Windows 11 (no WebView2 / .NET / VC++ required; automatic WARP software fallback without a GPU)
 - Build Toolchain: `Go 1.27.3` or newer
-- Privileges: Modifying NIC IP/DNS/MAC, routes, hostname, workgroup, and system `hosts` requires Administrator rights (NetShift automatically prompts for UAC elevation at startup)
+- Privileges: NetShift opens as a standard user. For changes to adapters, routing, system Hosts or WinHTTP, save your drafts, open Appearance → Startup, privileges and closing, then request a restart as administrator. The new instance does not replay actions.
 
-### Commands
+### Offline build and release checks
+
+Run in a clean Git checkout using PowerShell 7 and the existing Go and NSIS tool caches. The script checks the committed source in a staging directory, runs the filtered tests, Go and mygo checks, builds both packages and verifies the application version and PE headers. Existing output directories are preserved. The script does not install, launch or upload the packages.
 
 ```powershell
-# Optional: keep the first two lines when building offline from local module cache
-$env:GOPROXY = 'off'
-$env:GOSUMDB = 'off'
-$env:GOFLAGS = '-mod=mod'
+# Verify and package in a unique .tmp subdirectory
+pwsh -NoProfile -File scripts/release.ps1 -StageOnly
 
-# 1. Compile all packages
-go build ./...
-
-# 2. Run all unit and UI view tests (11 test packages)
-go test -count=1 ./...
-
-# 3. Run mygo build-time static checks
-go tool mygo vet .
-
-# 4. Build standalone executable and NSIS installer into build/windows-amd64/
-go tool mygo build
-
-# 5. Rename release artifacts to versioned filenames
-Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.2.0.exe
-Move-Item -Force build\windows-amd64\netshift-setup-0.2.0-amd64.exe build\windows-amd64\netshift-setup-v0.2.0-amd64.exe
+# Produce the local deliverables when build/windows-amd64 does not exist
+pwsh -NoProfile -File scripts/release.ps1
 ```
 
 Release artifacts in `build/windows-amd64/`:
@@ -188,12 +176,13 @@ Release artifacts in `build/windows-amd64/`:
 ```text
 build/windows-amd64/netshift-v0.2.0.exe                  Standalone executable
 build/windows-amd64/netshift-setup-v0.2.0-amd64.exe      NSIS installer
+build/windows-amd64/SHA256SUMS.txt                       SHA-256 for both files
 ```
 
 ### Debug & Verification Flags
 
 ```powershell
-# Skip automatic UAC elevation during UI development
+# Disable explicit requests to restart as administrator
 $env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.2.0.exe
 
 # Read-only verification of live local NIC enumeration (GetAdaptersAddresses)
@@ -205,7 +194,8 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 
 ### Runtime Notes
 
-- Enforces single-instance execution via the named mutex `Local\NetShiftNativeUI`.
+- A second launch in the same session brings forward the window using that data directory. Close to tray and start at sign-in are off by default. Configure them in Appearance. If no tray icon is available, closing the window follows the usual quit flow.
+- Select Simplified Chinese or English in Appearance → Language. Main navigation, menus and common actions are localized. Some detailed descriptions, state labels and errors remain in Chinese. User-supplied names are preserved.
 - All external system utilities run with hidden console windows and convert output from the system OEM code page (e.g., CP936 on Chinese Windows) to UTF-8.
 - Portable builds default to the executable directory and new installations use `%LOCALAPPDATA%\NetShift`. Existing `ip.dat` or legacy `ip_history.txt` files take precedence in the program directory. The appearance settings page shows the active directory.
 - Schedule migration to the current account from the original directory. The next start copies profiles, settings, DHCP history, environments, snapshots and the current log. NetShift keeps the source, verifies a copy under `backups/before-migration/` and switches only after verification. An existing destination blocks migration. Cancel before restarting if needed.
@@ -251,7 +241,7 @@ netshift/
 | **Config Format** | `ip.dat` (INI with obfuscated keys) | Human-readable INI `ip.dat` with `Location` / `Adapter` / `DHCP` / `Usage` / `UpdatedAt`; imports `ip_history.txt` |
 | **Safety & Recovery** | Direct write, no conflict check or rollback | Pre-apply ARP + ICMP conflict pre-check + automatic snapshot one-click rollback |
 | **Operations Suite** | Subnet calculator, C-class ping | Adds Split Routing & IPv4 Route Manager, Connectivity Diagnostics & TCP Probe, System Proxy, Hosts Manager, Audit Log, Tray Quick Switch |
-| **Elevation** | PE manifest `requireAdministrator` | Self-check + `ShellExecute runas` relaunch (`NETSHIFT_NO_ELEVATE=1` bypass for dev) |
+| **Elevation** | PE manifest `requireAdministrator` | Standard startup, explicit Windows UAC restart on request. Set `NETSHIFT_NO_ELEVATE=1` to disable this request. |
 | **Per-Tab Apply** | `AC` shortcut button on Gateway tab | Explicit **Apply This Tab Only** and **Apply All** actions |
 
 ---

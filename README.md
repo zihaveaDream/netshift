@@ -123,6 +123,7 @@
 |---|---|
 | **网卡总览** | 按网卡显示地址、网关、DNS、跃点和默认出口，可收藏、对比两张网卡或双击进入编辑。分流向导在「内网分流路由」窗口中打开 |
 | **本机网络状态** | 在诊断窗口查看所选网卡的 IPv4、自动专用地址、DNS 来源和最近配置记录。系统默认出口单独显示，点「刷新默认出口」重新读取路由表 |
+| **IPv6 地址与 DNS** | 读取所选网卡的地址、前缀、来源、作用域、网关与 DNS。预览并确认手动地址及 DNS 变更，写入前保存 `ipv6_restore/` 恢复记录，回读不一致时保留无法确认归属的外部修改 |
 | **外观与窗口** | 预览并保存浅色、深色、跟随系统或高对比度主题，设置字体、字号和布局密度。再次打开窗口时按当前显示器工作区调整保存的位置 |
 | **网络环境** | 将多张网卡、分流和代理组合为命名环境。确认差异后按顺序应用，保留原值用于退出恢复。关闭程序时可选择保留或恢复已加载的活动环境 |
 | **配置历史与恢复** | 按网卡 GUID 保存至 `snapshots/`，查看变更前后数据、备注、锁定或另存预设。可将变更设为定时或本次会话有效，选择保留、延长或立即恢复。程序退出后计时停止，重新启动时提示处理遗留计划 |
@@ -156,31 +157,18 @@
 
 - 运行系统：**Windows 10 版本 1607 (Build 14393) / Windows Server 2016 及以上 64 位系统**（含 Win10 LTSC / Windows 11），无需安装 WebView2 / .NET / VC++ 运行库，无独立显卡自动回退 WARP 软件渲染
 - 构建工具链：`Go 1.27.3` 或更高版本
-- 权限要求：修改网卡 IP/DNS/MAC、路由表、计算机名、工作组与系统 `hosts` 均需要管理员权限（程序启动时会自动检测并触发 UAC 提权）
+- 权限要求：默认以普通账户启动。修改网卡、路由、系统 Hosts 或 WinHTTP 前，先保存草稿，在「外观与窗口 → 启动、权限与关闭行为」中点击「请求管理员模式（重启）」，确认标准 Windows UAC 提示。新实例不会自动重放操作。
 
-### 常用命令
+### 离线构建与发布检查
+
+在工作树干净的 Git 仓库中使用 PowerShell 7 和现有 Go、NSIS 工具缓存。脚本在隔离目录中检查已提交源码，执行筛选测试、Go 和 mygo 静态检查，构建两个文件并核对程序版本与 PE 文件头。输出目录已存在时停止并保留原产物。脚本不安装、启动或上传生成的程序。
 
 ```powershell
-# 如需离线使用本机模块缓存，可保留前两行环境变量；允许联网拉取依赖时可省略
-$env:GOPROXY = 'off'
-$env:GOSUMDB = 'off'
-$env:GOFLAGS = '-mod=mod'
+# 仅在 .tmp 独立子目录中验证和打包
+pwsh -NoProfile -File scripts/release.ps1 -StageOnly
 
-# 1. 编译全部包
-go build ./...
-
-# 2. 运行全部单元测试与 UI 视图测试（共 11 个测试包）
-go test -count=1 ./...
-
-# 3. mygo 构建期检查
-go tool mygo vet .
-
-# 4. 打包独立可执行文件与 NSIS 安装包（输出至 build/windows-amd64/）
-go tool mygo build
-
-# 5. 按发布命名整理交付产物
-Move-Item -Force build\windows-amd64\netshift.exe build\windows-amd64\netshift-v0.2.0.exe
-Move-Item -Force build\windows-amd64\netshift-setup-0.2.0-amd64.exe build\windows-amd64\netshift-setup-v0.2.0-amd64.exe
+# 当 build/windows-amd64 尚不存在时生成本地交付物
+pwsh -NoProfile -File scripts/release.ps1
 ```
 
 交付产物位于 `build/windows-amd64/`：
@@ -188,12 +176,13 @@ Move-Item -Force build\windows-amd64\netshift-setup-0.2.0-amd64.exe build\window
 ```text
 build/windows-amd64/netshift-v0.2.0.exe                  独立可执行文件
 build/windows-amd64/netshift-setup-v0.2.0-amd64.exe      NSIS 安装包
+build/windows-amd64/SHA256SUMS.txt                       两个文件的 SHA-256
 ```
 
 ### 调试与验证开关
 
 ```powershell
-# 开发期跳过 UAC 自动提权（以标准权限启动界面预览）
+# 禁用界面中的管理员重启请求
 $env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.2.0.exe
 
 # 只读实测本机真实网卡枚举（GetAdaptersAddresses）
@@ -205,7 +194,8 @@ $env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v .
 
 ### 运行时注意事项
 
-- 程序使用命名互斥锁 `Local\NetShiftNativeUI` 保证单实例运行。
+- 同一会话中，重复启动会唤起已使用该数据目录的窗口。关闭到托盘和当前账户登录启动默认关闭，均可在「外观与窗口」设置。托盘不可用时关闭窗口走正常退出流程。
+- 「外观与窗口 → 界面语言」支持简体中文与英文。主窗口、菜单和常用操作可切换语言；部分详细说明、业务状态和错误信息仍以中文显示。用户输入的名称保持原文。
 - 所有系统命令行工具通过隐藏窗口执行，控制台输出按当前系统 OEM 代码页（中文 Windows 为 CP936/GBK）自动转换为 UTF-8。
 - 便携版默认使用程序目录，新安装版使用 `%LOCALAPPDATA%\NetShift`。程序目录已有 `ip.dat` 或旧版 `ip_history.txt` 时优先沿用原目录。通过「外观与窗口 → 数据目录」查看或打开当前目录。
 - 在原目录模式下可选择「迁移至当前账户」。下次启动时复制方案、设置、租约历史、命名环境、配置快照与当前日志，校验成功后切换，原文件保留。迁移备份位于新目录的 `backups/before-migration/`。目标目录已存在时停止迁移；重启前可取消计划。
@@ -251,7 +241,7 @@ netshift/
 | **配置文件格式** | `ip.dat`（INI 结构，键名被混淆） | `ip.dat`（人类可读 INI 键名），新增 `Location` / `Adapter` / `DHCP` / `Usage` / `UpdatedAt`，兼容导入 `ip_history.txt` |
 | **防错与回退** | 直接写入，无冲突预检与快照回退 | 应用前 ARP + ICMP 冲突预检 + 修改前自动快照一键回退 |
 | **运维扩展工具** | 子网计算器、C 网群 Ping | 新增内网分流路由与可视化路由表管理、连通性诊断与 TCP 端口探测、系统代理开关、Hosts 管理、操作日志、系统托盘快捷切换 |
-| **提权方式** | PE 清单 `requireAdministrator` | 启动时自检权限，未提权则通过 `ShellExecute runas` 自动提权重启（开发期支持 `NETSHIFT_NO_ELEVATE=1` 跳过） |
+| **提权方式** | PE 清单 `requireAdministrator` | 普通账户启动，用户主动确认后请求标准 UAC 重启；`NETSHIFT_NO_ELEVATE=1` 禁用此请求 |
 | **高级选项局部生效** | 网关页提供 `AC` 快捷按钮 | 统一提供「仅应用本页设置」与「应用」两个明确操作 |
 
 ---
