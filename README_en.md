@@ -98,6 +98,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
 | **IPv4 & DNS** | Select automatic, manual, or unchanged settings independently for IP and DNS. Supports DHCP with manual DNS, quick fills, conflict checks, change previews, read-back verification, and rollback. |
 | **Live settings and drafts** | Compare changes with current readings. Keep separate drafts by adapter GUID for this session, revert individual changes or discard them all. Preview pasted settings before filling the form. |
+| **Quick fills** | Save up to eight custom entries and six recent entries each for masks and DNS. A DNS group holds one to four IPv4 addresses. A quick fill changes the manual draft only. Copy the full group to reuse it through the paste preview. |
 | **System Tray** | Click to restore the main window. Right-click to select an adapter, browse matching profiles, preview an environment switch, restore DHCP or open tools. |
 
 Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in common-profile order, `Ctrl+Z` to undo a form edit and `Ctrl+Enter` to preview changes. `Ctrl+O` opens presets and `Ctrl+S` saves the current configuration. `Ctrl+H`, `Ctrl+D` and `Ctrl+L` open configuration history, DHCP history and the operation log respectively.
@@ -112,6 +113,7 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 ### Presets Manager (`ip.dat`)
 
 - Pin, favorite, annotate, label or duplicate profiles, change sites in bulk and identify duplicate settings. Search across all addresses, gateways and DNS servers. Review the reasons for recommendations and bind, ignore or remove matches. Profile preferences, recommendation rules, window positions and appearance share `settings.json`.
+- Filter profiles by associated adapter type. Profiles without a local match appear under Unknown. DNS suffix and connected Wi-Fi name matching are off by default. Opt in and explicitly request a reading for the selected adapter. Results expire after two minutes. New bindings and ignore rules store digests of these two values.
 - **Site Inheritance**: Click **Inherit Same-Site Settings** to reuse the mask, gateway, and DNS from the most-used profile at the same site while keeping or editing your host IP.
 - **Legacy Import**: When `ip.dat` is absent, NetShift verifies a byte-for-byte backup of `ip_history.txt`, saves and reads back the profiles, then archives the original. A failed write leaves the original and backup intact. Retries reuse identical backups. Skipped or incomplete records are reported with counts, sample line numbers and reasons.
 
@@ -129,7 +131,8 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 | **DHCP Lease History** | Automatically records valid DHCP IP/mask/gateway/DNS leases per NIC into `dhcp_history.json` (defaults to 50 entries; configurable to any positive number or unlimited); supports search, per-adapter filtering, manual capture, one-click fill into the static IP form, single/all copy, and confirmed clear |
 | **Proxy & Hosts Manager** | **System Proxy**: Reads/writes HKCU `Internet Settings` and broadcasts `InternetSetOptionW` so browsers pick up changes immediately, with `:7890`/`:10809`/LAN-bypass chips and one-click disable; **Hosts Manager**: Structured list with search, checkbox enable/disable, add/delete rows, comment preservation, automatic `.netshift.bak` backup, and automatic DNS flush on save |
 | **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, fonts, text size and layout density. Saved positions adapt to the available displays. |
-| **Operation Log** | Starts with the last 300 lines of `network_config.log`. Load older entries, filter by date, adapter or action, copy the visible text or export the full log. Optional rotation applies to the current session and is off by default. |
+| **Local network status** | The diagnostics window separates the selected adapter’s IPv4 addresses, APIPA, DNS source and last configuration record from the system default route. Refresh the route reading on demand. |
+| **Operation Log** | Starts with the last 300 lines of `network_config.log`. File export streams the entire log using the current filters. Clear filters to export all entries. Copying the whole log to the clipboard has a 64 MiB limit. Optional rotation applies to the current session and is off by default. |
 
 ---
 
