@@ -133,6 +133,9 @@ func (s *Store) backupDHCPMigration(raw []byte) error {
 // A file that cannot be read at all is never written over either, until a
 // load has read it.
 func (s *Store) LoadDHCPHistory() (model.DHCPHistory, error) {
+	q := dhcpQueueFor(s.DHCPHistoryPath())
+	q.writeMu.Lock()
+	defer q.writeMu.Unlock()
 	raw, err := os.ReadFile(s.DHCPHistoryPath())
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -259,7 +262,7 @@ func (s *Store) backupDamaged() error {
 // damaged file that could not be backed up is not overwritten until its
 // backup succeeds, and a file that could not be read is not overwritten at
 // all until a load has read it.
-func (s *Store) SaveDHCPHistory(h model.DHCPHistory) error {
+func (s *Store) saveDHCPHistoryLocked(h model.DHCPHistory) error {
 	if s.unreadable {
 		if _, err := os.Stat(s.DHCPHistoryPath()); !os.IsNotExist(err) {
 			return fmt.Errorf("%s 上次无法读取，已阻止覆盖以免丢失未读出的内容；请关闭占用该文件的程序后重启 NetShift", DHCPHistoryFile)

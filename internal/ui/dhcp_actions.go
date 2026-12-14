@@ -94,8 +94,8 @@ func (a *App) toggleDHCPFavorite(row dhcpHistoryRow) {
 		a.setStatus("⚠ 该记录已不存在（列表已更新），未修改收藏")
 		return
 	}
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory = before
+	if err := a.saveDHCPHistorySync(); err != nil {
+		a.restoreDHCPAfterFailedSave(before)
 		a.setStatus("✗ 保存 DHCP 历史失败，已恢复修改前的收藏状态：" + err.Error())
 		return
 	}
@@ -136,8 +136,8 @@ func (a *App) saveDHCPNote(row dhcpHistoryRow) {
 		a.cancelDHCPNoteEdit()
 		return
 	}
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory = before
+	if err := a.saveDHCPHistorySync(); err != nil {
+		a.restoreDHCPAfterFailedSave(before)
 		a.setStatus("✗ 保存 DHCP 历史失败，已恢复修改前的备注：" + err.Error())
 		return
 	}
@@ -168,8 +168,8 @@ func (a *App) deleteDHCPRows(row dhcpHistoryRow) {
 		a.setStatus("⚠ 该记录已不存在（列表已更新），未删除任何记录")
 		return
 	}
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory = before
+	if err := a.saveDHCPHistorySync(); err != nil {
+		a.restoreDHCPAfterFailedSave(before)
 		a.setStatus("✗ 保存 DHCP 历史失败，已恢复删除前的记录：" + err.Error())
 		return
 	}

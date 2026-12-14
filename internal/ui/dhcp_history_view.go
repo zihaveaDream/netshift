@@ -12,6 +12,7 @@ import (
 	"netshift/internal/macaddr"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
+	"netshift/internal/store"
 )
 
 const dhcpAdapterFilterAll = "全部网卡"
@@ -143,11 +144,55 @@ func (a *App) filteredDHCPHistory() []dhcpHistoryRow {
 	for i, j := range indices {
 		e := a.dhcpHistory.Entries[j]
 		row := dhcpHistoryRow{index: j, entry: e, firstAt: e.EffectiveFirstAt(), lastAt: e.EffectiveLastAt(),
-			count: e.EffectiveCount(), indices: []int{j}, entries: []model.DHCPHistoryEntry{e}, allFavorite: e.Favorite}
+			count: e.EffectiveCount(), allFavorite: e.Favorite}
 		if e.Favorite {
 			row.favorites = 1
 		}
 		out[i] = row
+	}
+	return out
+}
+
+// dhcpHistoryRowsForIndices builds rows for just the given slice of filtered
+// indices; the view calls it with the current page only so a frame costs one
+// page, not the whole history. Single rows carry no per-row entry slices: only
+// merged groups need them for group actions.
+func (a *App) dhcpHistoryRowsForIndices(indices []int) []dhcpHistoryRow {
+	out := make([]dhcpHistoryRow, 0, len(indices))
+	for _, j := range indices {
+		if j < 0 || j >= len(a.dhcpHistory.Entries) {
+			continue
+		}
+		e := a.dhcpHistory.Entries[j]
+		row := dhcpHistoryRow{index: j, entry: e, firstAt: e.EffectiveFirstAt(), lastAt: e.EffectiveLastAt(),
+			count: e.EffectiveCount(), allFavorite: e.Favorite}
+		if e.Favorite {
+			row.favorites = 1
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// dhcpHistoryRowsForGroups builds page rows from merged groups that were
+// already cut to the current page.
+func (a *App) dhcpHistoryRowsForGroups(groups []model.DHCPLeaseGroup) []dhcpHistoryRow {
+	out := make([]dhcpHistoryRow, 0, len(groups))
+	for _, g := range groups {
+		rep := g.Entry
+		rep.FirstAt, rep.LastAt, rep.Count = g.FirstAt, g.LastAt, g.Count
+		row := dhcpHistoryRow{entry: rep, firstAt: g.FirstAt, lastAt: g.LastAt, count: g.Count,
+			merged: true, favorites: g.Favorites, allFavorite: g.AllFavorite}
+		if len(g.Indices) > 0 {
+			row.index = g.Indices[0]
+		}
+		row.entries = make([]model.DHCPHistoryEntry, 0, len(g.Indices))
+		for _, j := range g.Indices {
+			if j >= 0 && j < len(a.dhcpHistory.Entries) {
+				row.entries = append(row.entries, a.dhcpHistory.Entries[j])
+			}
+		}
+		out = append(out, row)
 	}
 	return out
 }
@@ -192,7 +237,19 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 	if a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll && !stringInList(options, a.DHCPHist.AdapterFilter) {
 		a.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
 	}
-	rows := a.filteredDHCPHistory()
+	indices := a.dhcpHistoryFilteredIndices()
+	rawCount := len(indices)
+	totalRows := rawCount
+	var rows []dhcpHistoryRow
+	if a.DHCPHist.MergeSameConfig {
+		groups := a.dhcpHistory.MergeConfigs(indices)
+		totalRows = len(groups)
+		start, end := a.dhcpHistoryPage(totalRows)
+		rows = a.dhcpHistoryRowsForGroups(groups[start:end])
+	} else {
+		start, end := a.dhcpHistoryPage(totalRows)
+		rows = a.dhcpHistoryRowsForIndices(indices[start:end])
+	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
@@ -226,7 +283,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 					hint(c, "上限为任意正整数（如 100、1000、10000），勾选「无限制」则永不裁剪；快捷值立即生效。收藏的记录永不裁剪；首次/最近时间与获取次数按同一网卡同一配置累计，被动刷新不会增加次数。")
 					note(c, a.dhcpHistoryErr)
 				})
-				a.dhcpHistoryListPanel(c, rows)
+				a.dhcpHistoryListPanel(c, rows, rawCount, totalRows)
 			})
 		})
 		footerBar(c, func() {
@@ -273,7 +330,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 // dhcpHistoryListPanel draws the entries: a header row with the filter's
 // pills and the pager, and one card per entry of the current page with its
 // lease and the 填入静态 / 复制 / 删除 buttons.
-func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
+func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow, rawCount, totalRows int) {
 	// The header and the rows share these column widths.
 	const (
 		colTime   float32 = 132
@@ -282,18 +339,16 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 		colGw     float32 = 100
 		colAction float32 = 172
 	)
-	start, end := a.dhcpHistoryPage(len(rows))
 	headerRight := func() {
-		rawCount := len(a.dhcpHistoryFilteredIndices())
 		filtered := strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll || a.DHCPHist.FavoritesOnly
 		if a.DHCPHist.MergeSameConfig && len(a.dhcpHistory.Entries) > 0 {
-			pill(c, fmt.Sprintf("筛选出 %d 条 · 合并为 %d 组", rawCount, len(rows)), colWarn, colWarnBg, colWarnBorder)
+			pill(c, fmt.Sprintf("筛选出 %d 条 · 合并为 %d 组", rawCount, totalRows), colWarn, colWarnBg, colWarnBorder)
 		} else if filtered && len(a.dhcpHistory.Entries) > 0 {
-			pill(c, fmt.Sprintf("筛选出 %d 条", len(rows)), colWarn, colWarnBg, colWarnBorder)
+			pill(c, fmt.Sprintf("筛选出 %d 条", totalRows), colWarn, colWarnBg, colWarnBorder)
 		}
 		if len(a.dhcpHistory.Entries) > 0 {
 			if filtered {
-				quickChip(c, "复制筛选", false, func() { a.copyFilteredDHCPHistory(c, rows) })
+				quickChip(c, "复制筛选", false, func() { a.copyFilteredDHCPHistory(c, a.filteredDHCPHistory()) })
 			}
 			quickChip(c, "导出筛选", false, a.startDHCPExport)
 		}
@@ -304,7 +359,7 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 				a.DHCPHist.FavoritesOnly = false
 			})
 		}
-		if pages := (len(rows) + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize; pages > 1 {
+		if pages := (totalRows + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize; pages > 1 {
 			quickChip(c, "‹ 上一页", a.DHCPHist.Page == 0, func() { a.DHCPHist.Page-- })
 			pill(c, fmt.Sprintf("第 %d / %d 页", a.DHCPHist.Page+1, pages), colSurfaceSubtle, colSurface, colBorderSoft)
 			quickChip(c, "下一页 ›", a.DHCPHist.Page >= pages-1, func() { a.DHCPHist.Page++ })
@@ -337,7 +392,7 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 			})
 		default:
 			ui.Column(c).Gap(4).Children(func() {
-				for _, row := range rows[start:end] {
+				for _, row := range rows {
 					a.dhcpHistoryRow(c, row, colTime, colIf, colIP, colGw, colAction)
 				}
 			})
@@ -385,11 +440,13 @@ func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, 
 		})
 		// Acquisition summary, DHCP server and lease expiry, with 未知 shown
 		// explicitly when the lease does not carry them.
+		summary := dhcpSummaryText(row)
+		leaseInfo := dhcpLeaseInfoText(e)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, dhcpSummaryText(row)).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
-				SingleLine().Ellipsis("…").Tooltip(dhcpSummaryText(row))
-			ui.Text(c, dhcpLeaseInfoText(e)).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
-				SingleLine().Ellipsis("…").Tooltip(dhcpLeaseInfoText(e))
+			ui.Text(c, summary).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
+				SingleLine().Ellipsis("…").Tooltip(summary)
+			ui.Text(c, leaseInfo).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
+				SingleLine().Ellipsis("…").Tooltip(leaseInfo)
 			ui.Spacer(c).Grow(1)
 			if row.allFavorite {
 				quickChip(c, "取消收藏", a.busyNow(), func() { a.toggleDHCPFavorite(row) }).Tooltip("收藏的记录不参与上限裁剪")
@@ -465,9 +522,8 @@ func (a *App) saveDHCPHistoryLimit() {
 		return
 	}
 	a.syncDHCPHistLimit()
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory = before
-		a.syncDHCPHistLimit()
+	if err := a.saveDHCPHistorySync(); err != nil {
+		a.restoreDHCPAfterFailedSave(before)
 		a.setStatus("✗ 保存 DHCP 历史失败，已恢复修改前的上限和记录：" + err.Error())
 		return
 	}
@@ -612,8 +668,8 @@ func (a *App) deleteDHCPEntry(entry model.DHCPHistoryEntry) {
 	if !a.dhcpHistory.Delete(entry) {
 		return
 	}
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory = before
+	if err := a.saveDHCPHistorySync(); err != nil {
+		a.restoreDHCPAfterFailedSave(before)
 		a.setStatus("✗ 保存 DHCP 历史失败，已恢复删除前的记录：" + err.Error())
 		return
 	}
@@ -630,8 +686,8 @@ func (a *App) clearDHCPHistory() {
 	n := len(a.dhcpHistory.Entries)
 	before := a.dhcpHistory.Clone()
 	a.dhcpHistory.Clear()
-	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.dhcpHistory = before
+	if err := a.saveDHCPHistorySync(); err != nil {
+		a.restoreDHCPAfterFailedSave(before)
 		a.setStatus("✗ 保存 DHCP 历史失败，已恢复清空前的记录：" + err.Error())
 		return
 	}
@@ -660,6 +716,10 @@ func (a *App) collectDHCPNow() {
 		if len(list) == 0 {
 			list = a.adapters
 		}
+		if a.dhcpPersistAsync() {
+			a.collectDHCPAsync(list, a.host, false)
+			return
+		}
 		// Recorded before the refresh so the passive recorder adds no twin.
 		a.recordDHCPFromAdapters(list, "手动采集", name)
 		forcedErr := a.dhcpHistoryErr
@@ -674,6 +734,10 @@ func (a *App) collectDHCPNow() {
 		}
 		host, _ := hostsys.Current()
 		a.post(func() {
+			if a.dhcpPersistAsync() {
+				a.collectDHCPAsync(list, host, true)
+				return
+			}
 			a.recordDHCPFromAdapters(list, "手动采集", name)
 			forcedErr := a.dhcpHistoryErr
 			a.applyRefreshedData(list, host, false)
@@ -682,6 +746,36 @@ func (a *App) collectDHCPNow() {
 		})
 		return "", nil
 	})
+}
+
+// collectDHCPAsync records the lease with the asynchronous writer, applies
+// the refreshed list, and lets the completion callback set the final status
+// (success or a retryable failure with the lease read back).
+func (a *App) collectDHCPAsync(list []netcfg.Adapter, host hostsys.Info, tray bool) {
+	added := a.recordDHCPFromAdaptersDone(list, "手动采集", a.adapter, func(_ int, res store.DHCPHistorySaveResult) {
+		if res.Version != a.dhcpVersion {
+			// A newer change owns the status now; only settle our own
+			// pending indicator when it is still the one showing.
+			if strings.HasPrefix(a.statusText(), "正在保存 DHCP 历史") {
+				a.setStatus(a.dhcpCollectReport(list))
+			}
+			return
+		}
+		if res.Err != nil && !res.Superseded {
+			a.setStatus(a.dhcpCollectStatus(list, res.Err.Error()))
+			return
+		}
+		a.setStatus(a.dhcpCollectReport(list))
+	})
+	a.applyRefreshedData(list, host, false)
+	if tray && a.main != nil {
+		a.RefreshTrayMenu()
+	}
+	if added == 0 {
+		a.setStatus(a.dhcpCollectReport(list))
+	} else {
+		a.setStatus("正在保存 DHCP 历史…")
+	}
 }
 
 // dhcpCollectStatus is the status of 立即采集当前 after the record and the

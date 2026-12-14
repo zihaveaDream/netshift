@@ -1032,16 +1032,7 @@ func orUnset(s string) string {
 
 // AppendLog appends text to the log file.
 func (s *Store) AppendLog(text string) error {
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(s.LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.WriteString(text)
-	return err
+	return s.appendLog(text)
 }
 
 // ReadRecentLog returns up to the last maxLines lines of network_config.log,

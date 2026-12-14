@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"netshift/internal/store"
 )
 
 // ToolboxView draws the toolbox window as clean descriptive action cards.
@@ -272,15 +274,13 @@ func (a *App) PingView(c *ui.Context) {
 // Where the shown lines sit in the file comes from the store's last read.
 func (a *App) LogView(c *ui.Context) {
 	useTheme(c)
-	tail, known := a.store.LastLogTail()
+	tail, known := a.logTail()
 	rangeText := logRangeText(tail)
-	refresh := func() {
-		a.reloadLog()
-		if tail, _ := a.store.LastLogTail(); tail.Err != "" {
-			a.setStatus("✗ 读取日志失败：" + tail.Err)
-			return
-		}
-		a.setStatus(fmt.Sprintf("✓ 日志已刷新：%s", logRangeText(tail)))
+	shownText, matched, total, filtered := a.displayedLogText()
+	rotCfg, rotNotice, _ := a.logRotationActive()
+	rotLabel := "日志轮换：关"
+	if rotCfg.Enabled {
+		rotLabel = fmt.Sprintf("日志轮换：开 (%s × %d 份)", byteSizeText(rotCfg.MaxBytes), rotCfg.Keep)
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
@@ -288,9 +288,12 @@ func (a *App) LogView(c *ui.Context) {
 				if known && rangeText != "" && tail.Err == "" {
 					pill(c, rangeText, colInfo, colInfoBg, colInfoBorder)
 				}
-				quickChip(c, "刷新", false, refresh)
+				quickChip(c, "刷新", false, a.refreshLog)
 			}, func() {
 				ui.Text(c, logFileText(a.store.LogPath(), tail, known)).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+				if a.Log.Loading {
+					hint(c, "正在读取日志…")
+				}
 				if tail.Err != "" {
 					note(c, rangeText)
 				}
@@ -300,14 +303,51 @@ func (a *App) LogView(c *ui.Context) {
 				if refusal := logWholeRefusal(tail, known); refusal != "" {
 					hint(c, refusal)
 				}
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					quickChip(c, "导出完整日志", a.Log.exporting, a.startLogExport)
+					quickChip(c, rotLabel, false, func() {
+						if rotCfg.Enabled {
+							a.disableLogRotation()
+							return
+						}
+						a.Log.ConfirmRotation = true
+					})
+					if rotNotice != "" {
+						ui.Text(c, rotNotice).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").Tooltip(rotNotice)
+					}
+				})
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "筛选:").FontSize(hintSize).TextColor(colTextMuted)
+					ui.Text(c, "日期").FontSize(hintSize).TextColor(colTextMuted)
+					inlineField(c, &a.Log.FilterDate, 108, rowH-4, bodySize)
+					ui.Text(c, "网卡").FontSize(hintSize).TextColor(colTextMuted)
+					inlineField(c, &a.Log.FilterAdapter, 108, rowH-4, bodySize)
+					ui.Text(c, "操作").FontSize(hintSize).TextColor(colTextMuted)
+					inlineField(c, &a.Log.FilterOperation, 116, rowH-4, bodySize)
+					if filtered {
+						pill(c, fmt.Sprintf("筛选出 %d / %d 条", matched, total), colWarn, colWarnBg, colWarnBorder)
+						quickChip(c, "清除筛选", false, func() {
+							a.Log.FilterDate = ""
+							a.Log.FilterAdapter = ""
+							a.Log.FilterOperation = ""
+							a.Log.invalidateFilter()
+						})
+					}
+				})
+				hint(c, "筛选仅作用于已加载的日志：日期如 2026-12-14，网卡和操作按包含匹配；完整导出默认导出整个文件，设有筛选时导出全部匹配记录。")
 				ui.Scroll(c).Grow(1).Background(colCodeBg).Radius(ctrlRadius).Padding(10).Children(func() {
 					ui.Column(c).Gap(2).Children(func() {
-						if strings.TrimSpace(a.LogText) == "" {
+						if strings.TrimSpace(shownText) == "" {
+							if filtered && strings.TrimSpace(a.LogText) != "" {
+								ui.Text(c, "没有匹配当前筛选条件的记录。").
+									Font(monoFont).FontSize(hintSize).TextColor(colCodeMuted)
+								return
+							}
 							ui.Text(c, "暂无操作日志记录。应用 IP 配置或内网分流路由后会自动写入此处。").
 								Font(monoFont).FontSize(hintSize).TextColor(colCodeMuted)
 							return
 						}
-						for _, line := range strings.Split(a.LogText, "\n") {
+						for _, line := range strings.Split(shownText, "\n") {
 							ui.Text(c, line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).SingleLine()
 						}
 					})
@@ -315,18 +355,51 @@ func (a *App) LogView(c *ui.Context) {
 			}).Grow(1)
 		})
 		footerBar(c, func() {
-			button(c, "刷新日志", 104, refresh)
+			button(c, "刷新日志", 104, a.refreshLog)
 			// At the top budget 加载更早 cannot reach further back; the hint says so.
-			if known && tail.Truncated && tail.Err == "" && !tail.BudgetMaxed {
+			if known && tail.Truncated && tail.Err == "" && !tail.BudgetMaxed && !a.Log.Loading {
 				button(c, "加载更早 300 行", 132, a.loadMoreLog)
 			}
-			button(c, "复制当前显示", 124, func() { a.copyShownLog(c) }).Disabled(a.LogText == "")
+			button(c, "复制当前显示", 124, func() { a.copyShownLog(c) }).Disabled(shownText == "" && a.LogText == "")
 			button(c, logWholeLabel(tail, known), 0, func() { a.copyWholeLog(c) }).Disabled(!logWholeAllowed(tail, known))
 			ui.Spacer(c).Grow(1)
 			button(c, "关闭", 84, func() { a.closeWindow("log") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
+	if a.Log.ConfirmRotation {
+		res := ui.AlertDialog(c, &a.Log.ConfirmRotation, "启用日志轮换",
+			fmt.Sprintf("当前默认关闭。启用后（仅本次运行有效，重启后恢复关闭）：\n\n· 当日志达到 %s 时，先把 network_config.log 复制为同目录的时间戳备份并回读校验，然后开始新日志。\n· 保留数：最多创建 %d 份轮换备份；达到 %d 份后停止轮换，不会自动删除任何备份或已有用户文件。\n· 影响：审计日志会分散在多个文件中，查看更早记录需打开备份文件；已有备份与文件不会被覆盖。\n\n确定启用日志轮换吗？", byteSizeText(store.DefaultLogRotationBytes), store.DefaultLogRotationKeep, store.DefaultLogRotationKeep),
+			"取消", "确认开启")
+		switch res {
+		case 1:
+			a.enableLogRotation()
+		case 0:
+			a.setStatus("已取消启用日志轮换，保持默认关闭")
+		}
+	}
+	if a.Log.ConfirmExport {
+		path := a.Log.PendingExport
+		res := ui.AlertDialog(c, &a.Log.ConfirmExport, "确认覆盖导出文件",
+			fmt.Sprintf("文件已存在：\n%s\n\n覆盖后该文件原有内容将被替换，确定覆盖吗？", path),
+			"取消", "确认覆盖")
+		switch res {
+		case 1:
+			doc := a.Log.exportDoc
+			a.Log.exportDoc = nil
+			a.Log.PendingExport = ""
+			a.writeLogExport(path, doc, true)
+		case 0:
+			a.Log.exportDoc = nil
+			a.Log.PendingExport = ""
+			a.setStatus("已取消导出，原文件保持不变")
+		default:
+			if !a.Log.ConfirmExport {
+				a.Log.exportDoc = nil
+				a.Log.PendingExport = ""
+			}
+		}
+	}
 }
 
 // legend draws one colour of the ping grid with its meaning.

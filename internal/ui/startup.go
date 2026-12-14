@@ -445,6 +445,9 @@ func (a *App) Shutdown() {
 	a.stopSnapshotTimer()
 	a.cancelAdapterSync()
 	a.stopNetworkWatch()
+	if err := a.flushDHCPHistory(); err != nil {
+		a.reportDHCPFlushFailure(err)
+	}
 }
 
 // isClosed reports whether Shutdown ran.
