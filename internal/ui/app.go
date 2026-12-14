@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"netshift/internal/configsvc"
 	"netshift/internal/hostsys"
 	"netshift/internal/macaddr"
 	"netshift/internal/model"
@@ -1310,33 +1311,36 @@ func (a *App) applyProfile(p model.Profile) {
 	if p.DHCP {
 		prevStatic = a.prevStaticIP(adapterName)
 	}
-	targetIP := ""
-	if !p.DHCP && len(p.IPv4) > 0 {
-		targetIP = strings.TrimSpace(p.IPv4[0])
-	}
 	a.async("正在应用方案 ["+p.Name+"]…", func() (string, error) {
-		if _, err := netcfg.Apply(req); err != nil {
+		if _, err := writeRequest(req); err != nil {
 			return "", err
 		}
-		_ = a.store.AppendLog(store.LogFormat(time.Now(), site, sysName, adapterName, p))
+		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, p)
 		a.post(func() {
-			for i := range a.profiles {
-				if a.profiles[i].Name == p.Name {
-					a.profiles[i].Usage++
-				}
-			}
-			model.SortProfiles(a.profiles)
-			_ = a.store.Save(a.profiles)
 			a.Form.LoadFrom(p)
 			a.loadAdvancedFromProfile(p)
 			a.RefreshTrayMenu()
 		})
 		if p.DHCP {
+			// The lease arrives seconds after netsh returns; the DHCP wait reports
+			// it. The switch itself is in effect, so the use is counted now; a
+			// failed save is not reported here, as the DHCP wait owns the status.
+			_ = a.store.AppendLog(logEntry)
+			a.post(func() { _ = a.countProfileUse(p.Name) })
 			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用方案")
 			return "", nil
 		}
-		a.waitAdapterStatic(adapterName, targetIP, false)
-		return "已应用方案 " + p.Name, nil
+		// A static profile counts as used, and its use is saved, only once the
+		// read-back verified every field the write asked for.
+		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
+		return a.reportStatic(res, staticReport{
+			done: "已应用方案 " + p.Name,
+			log:  logEntry,
+			onVerified: func() error {
+				defer a.RefreshTrayMenu()
+				return a.countProfileUse(p.Name)
+			},
+		})
 	})
 }
 
@@ -1720,24 +1724,27 @@ func (a *App) advancedApply(pageOnly bool) {
 	if req.DHCP {
 		prevStatic = a.prevStaticIP(adapterName)
 	}
-	targetIP := ""
-	if !req.DHCP && len(req.IPv4) > 0 {
-		targetIP = strings.TrimSpace(req.IPv4[0])
-	}
 	a.async(fmt.Sprintf("正在设置 [%s] 跃点数为 %d 并应用配置…", adapterName, metric), func() (string, error) {
 		if err := netcfg.SetAdapterMetric(adapterName, metric); err != nil {
 			return "", err
 		}
-		if _, err := netcfg.Apply(req); err != nil {
+		if _, err := writeRequest(req); err != nil {
 			return "", err
 		}
-		_ = a.store.AppendLog(store.LogFormat(time.Now(), profile.Location, profile.Computer, adapterName, profile))
+		logEntry := store.LogFormat(time.Now(), profile.Location, profile.Computer, adapterName, profile)
 		if req.DHCP {
+			// The lease arrives seconds after netsh returns; the DHCP wait reports it.
+			_ = a.store.AppendLog(logEntry)
 			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用配置")
 			return "", nil
 		}
-		a.waitAdapterStatic(adapterName, targetIP, false)
-		return "跃点数与配置已应用", nil
+		// The interface metric is not in the adapter list, so only the
+		// configuration is read back; the metric's report is netsh's own.
+		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
+		return a.reportStatic(res, staticReport{
+			done: fmt.Sprintf("跃点数已设为 %d，配置已应用到 [%s]", metric, adapterName),
+			log:  logEntry,
+		})
 	})
 }
 
@@ -1764,11 +1771,12 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 			}
 		}
 		a.async("正在仅应用 IP 地址页…", func() (string, error) {
-			if _, err := netcfg.ApplyAddresses(req); err != nil {
+			if _, err := writeAddress(req); err != nil {
 				return "", err
 			}
-			a.waitAdapterStatic(ad.Name, firstOr(req.IPv4), false)
-			return "已应用 IP 地址页（DNS 未改动）", nil
+			// The page sets the addresses and the gateways beside them, not DNS.
+			res := a.waitAdapterStatic(configsvc.AddressTarget(req), false)
+			return a.reportStatic(res, staticReport{done: "已应用 IP 地址页（DNS 未改动）"})
 		})
 	case 1:
 		if len(a.Adv.GWs) == 0 {
@@ -1799,13 +1807,11 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 		a.captureSnapshot(ad.Name)
 		a.cancelAdapterSync()
 		a.async("正在仅应用网关地址页…", func() (string, error) {
-			if _, err := netcfg.ApplyGateways(ad.Name, gateways); err != nil {
+			if _, err := writeGateway(ad.Name, gateways); err != nil {
 				return "", err
 			}
-			list, _ := netcfg.List()
-			host, _ := hostsys.Current()
-			a.post(func() { a.applyRefreshedData(list, host, false) })
-			return fmt.Sprintf("已应用 %d 个网关", len(gateways)), nil
+			res := a.waitAdapterStatic(configsvc.GatewayTarget(ad.Name, gateways), false)
+			return a.reportStatic(res, staticReport{done: fmt.Sprintf("已应用 %d 个网关", len(gateways))})
 		})
 	case 2:
 		var servers []string
@@ -1817,16 +1823,15 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 		a.captureSnapshot(ad.Name)
 		a.cancelAdapterSync()
 		a.async("正在仅应用 DNS 服务器页…", func() (string, error) {
-			if _, err := netcfg.ApplyDNS(ad.Name, servers); err != nil {
+			if _, err := writeDNS(ad.Name, servers); err != nil {
 				return "", err
 			}
-			list, _ := netcfg.List()
-			host, _ := hostsys.Current()
-			a.post(func() { a.applyRefreshedData(list, host, false) })
+			done := fmt.Sprintf("已应用 %d 个 DNS 服务器", len(servers))
 			if len(servers) == 0 {
-				return "已恢复自动获取 DNS", nil
+				done = "已恢复自动获取 DNS"
 			}
-			return fmt.Sprintf("已应用 %d 个 DNS 服务器", len(servers)), nil
+			res := a.waitAdapterStatic(configsvc.DNSTarget(ad.Name, servers), false)
+			return a.reportStatic(res, staticReport{done: done})
 		})
 	default:
 		a.setStatus("✗ 「其他功能」页没有可单独应用的列表")
