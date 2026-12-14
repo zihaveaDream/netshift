@@ -1,0 +1,434 @@
+package ui
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"netshift/internal/configsvc"
+	"netshift/internal/model"
+	"netshift/internal/netcfg"
+	"netshift/internal/store"
+)
+
+// These tests run the static apply paths against a simulated write and a
+// scripted read-back: nothing reaches netsh, nothing is read from the
+// machine, and the outcome the status bar shows is checked against what the
+// read-back said.
+
+// fakeSystem replaces the write and the read-back boundaries for one test
+// and restores them at the end. write records every request it is given.
+type fakeSystem struct {
+	writes []netcfg.Request
+	err    error // the write's error
+}
+
+func (f *fakeSystem) install(t *testing.T, a *App, samples ...netcfg.Adapter) {
+	t.Helper()
+	oldWrite, oldList, oldLimit, oldEvery := writeRequest, readbackList, staticPollLimit, staticPollEvery
+	writeRequest = func(r netcfg.Request) ([]string, error) {
+		f.writes = append(f.writes, r)
+		return nil, f.err
+	}
+	calls := 0
+	readbackList = func() ([]netcfg.Adapter, error) {
+		i := calls
+		if i >= len(samples) {
+			i = len(samples) - 1
+		}
+		calls++
+		return append([]netcfg.Adapter(nil), samples[i]), nil
+	}
+	// The waits end quickly; the read-back logic is the same.
+	staticPollLimit, staticPollEvery = 150*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() {
+		writeRequest, readbackList, staticPollLimit, staticPollEvery = oldWrite, oldList, oldLimit, oldEvery
+	})
+}
+
+// waitIdle waits for every async job of a to finish.
+func waitIdle(t *testing.T, a *App) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for a.busyNow() {
+		if time.Now().After(deadline) {
+			t.Fatal("the job did not finish")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// staticEth is a static 以太网 holding ips/masks, gateways and dns.
+func staticEth(ips, masks, gateways, dns []string) netcfg.Adapter {
+	return netcfg.Adapter{Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: false, IfType: 6,
+		IPv4: ips, Masks: masks, Gateways: gateways, DNS: dns}
+}
+
+func targetReq() netcfg.Request {
+	return netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
+		Gateways: []model.Gateway{{Addr: "192.168.1.1"}}, DNS: []string{"223.5.5.5", "114.114.114.114"}}
+}
+
+func appliedEth() netcfg.Adapter {
+	return staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"223.5.5.5", "114.114.114.114"})
+}
+
+func logExists(a *App) bool {
+	_, err := os.Stat(a.store.LogPath())
+	return err == nil
+}
+
+// TestWaitAdapterStaticReturnsTheVerdict is the regression for the static
+// wait discarding AwaitAdapter's result: a read-back that never shows the
+// address must come back as a non-verified verdict, not as nothing.
+func TestWaitAdapterStaticReturnsTheVerdict(t *testing.T) {
+	app := newTestApp(t)
+	old := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"223.5.5.5", "114.114.114.114"})
+	f := &fakeSystem{}
+	f.install(t, app, old)
+	useAdapters(app, []netcfg.Adapter{old})
+
+	res := app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false)
+	// Mode, gateway and DNS already agree; the address does not and the old
+	// one is extra: partial, and the wait ran to its limit.
+	if res.Status != configsvc.StatusPartial || res.Superseded || !res.Found || res.Elapsed < 150*time.Millisecond {
+		t.Errorf("never confirmed = %+v", res)
+	}
+	if res.Diff.Compared() != 5 || !strings.Contains(res.Summary(), "部分生效（3/5 项符合）：地址 目标 192.168.1.10/255.255.255.0，当前 无；地址 目标 无，当前 192.168.1.20/255.255.255.0（多出 1 个地址）") {
+		t.Errorf("summary = %q compared=%d", res.Summary(), res.Diff.Compared())
+	}
+
+	// The state settles on the second sample: verified, and the UI holds the
+	// new sample.
+	f.install(t, app, old, appliedEth())
+	useAdapters(app, []netcfg.Adapter{old})
+	res = app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false)
+	if res.Status != configsvc.StatusVerified || res.Samples != 2 || res.Superseded {
+		t.Errorf("settled = %+v", res)
+	}
+	if app.currentAdapter().CurrentIP() != "192.168.1.10" || app.adapterLabel != "以太网 (192.168.1.10)" {
+		t.Errorf("the UI kept the old sample: %+v / %q", app.currentAdapter(), app.adapterLabel)
+	}
+	// overwriteForm reloads the form from the sample.
+	res = app.waitAdapterStatic(configsvc.AddressTarget(targetReq()), true)
+	if res.Status != configsvc.StatusVerified || app.Form.IP != "192.168.1.10" || app.Form.Gateway != "192.168.1.1" {
+		t.Errorf("overwriteForm = %+v form %+v", res, app.Form)
+	}
+}
+
+// TestWaitAdapterStaticSuperseded checks the generation guard: a newer sync
+// cancels the wait, the result says so, and reportStatic then leaves the
+// status bar and the log to the newer operation.
+func TestWaitAdapterStaticSuperseded(t *testing.T) {
+	app := newTestApp(t)
+	old := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)
+	f := &fakeSystem{}
+	f.install(t, app, old)
+	useAdapters(app, []netcfg.Adapter{old})
+	app.setStatus("新操作的状态")
+
+	done := make(chan configsvc.Result, 1)
+	go func() { done <- app.waitAdapterStatic(configsvc.FullTarget(targetReq()), false) }()
+	time.Sleep(20 * time.Millisecond)
+	app.cancelAdapterSync()
+	select {
+	case res := <-done:
+		if res.Status != configsvc.StatusCanceled || !res.Superseded {
+			t.Errorf("superseded wait = %+v", res)
+		}
+		if msg, err := app.reportStatic(res, staticReport{done: "x", log: "x"}); msg != "" || err != nil {
+			t.Errorf("reportStatic returned %q, %v for a superseded wait", msg, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wait did not stop when superseded")
+	}
+	if got := app.statusText(); got != "新操作的状态" {
+		t.Errorf("status = %q, want the newer operation's", got)
+	}
+	if logExists(app) {
+		t.Error("a superseded wait wrote a log entry")
+	}
+}
+
+// TestExecuteApplyReqReportsWhatTheReadbackSaw is the regression for the
+// apply path reporting a bare success and writing the log whatever the
+// read-back said: the log and the check mark now follow the verdict.
+func TestExecuteApplyReqReportsWhatTheReadbackSaw(t *testing.T) {
+	app := newTestApp(t)
+	useAdapters(app, []netcfg.Adapter{staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)})
+	app.Form = Form{Mode: 1, IP: "192.168.1.10", Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS1: "223.5.5.5", DNS2: "114.114.114.114"}
+	req := targetReq()
+	profile := app.buildFullProfile("办公室", "北京")
+
+	// Never confirmed: the write ran, no log, no check mark, the old
+	// address is named.
+	f := &fakeSystem{}
+	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil))
+	app.executeApplyReq(req, profile)
+	waitIdle(t, app)
+	if len(f.writes) != 1 || f.writes[0].IPv4[0] != "192.168.1.10" {
+		t.Fatalf("writes = %+v", f.writes)
+	}
+	got := app.statusText()
+	if !strings.HasPrefix(got, "✗ 已写入 [以太网]，未生效") && !strings.HasPrefix(got, "⚠ 已写入 [以太网]，部分生效") {
+		t.Errorf("status = %q", got)
+	}
+	if !strings.Contains(got, "地址 目标 192.168.1.10/255.255.255.0，当前 无") || !strings.Contains(got, "未记录日志") {
+		t.Errorf("status = %q", got)
+	}
+	if logExists(app) {
+		t.Error("an unconfirmed write was logged")
+	}
+	if _, ok := app.currentSnapshot(); !ok {
+		t.Error("the snapshot was not captured before the write")
+	}
+
+	// Confirmed: check mark, the verified values, the log entry.
+	f = &fakeSystem{}
+	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil), appliedEth())
+	app.executeApplyReq(req, profile)
+	waitIdle(t, app)
+	want := "✓ 已应用配置到 [以太网]，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 已记录"
+	if got := app.statusText(); got != want {
+		t.Errorf("status = %q\nwant     %q", got, want)
+	}
+	logged, err := os.ReadFile(app.store.LogPath())
+	if err != nil || !strings.Contains(string(logged), "IP地址：192.168.1.10") || !strings.Contains(string(logged), "首选 DNS：223.5.5.5") {
+		t.Errorf("log = %q, %v", logged, err)
+	}
+
+	// The read-back cannot see the adapter: unknown, still no log.
+	f = &fakeSystem{}
+	f.install(t, app, netcfg.Adapter{Name: "WLAN", Up: true})
+	app.executeApplyReq(req, profile)
+	waitIdle(t, app)
+	if got := app.statusText(); !strings.HasPrefix(got, "✗ 已写入 [以太网]，回读未知：网卡 [以太网] 未出现在网卡列表中；未记录日志") {
+		t.Errorf("status = %q", got)
+	}
+
+	// The write itself fails: async's own error line, no wait at all.
+	f = &fakeSystem{err: errors.New("netsh 失败")}
+	f.install(t, app, appliedEth())
+	app.executeApplyReq(req, profile)
+	waitIdle(t, app)
+	if got := app.statusText(); got != "✗ netsh 失败" {
+		t.Errorf("status = %q", got)
+	}
+}
+
+// TestExecuteApplyReqReportsLogFailureSeparately checks that a verified
+// write whose log cannot be written is still reported as verified, with the
+// log failure named on its own.
+func TestExecuteApplyReqReportsLogFailureSeparately(t *testing.T) {
+	app := newTestApp(t)
+	useAdapters(app, []netcfg.Adapter{appliedEth()})
+	// A directory where the log file should be makes the append fail.
+	if err := os.MkdirAll(app.store.LogPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeSystem{}
+	f.install(t, app, appliedEth())
+	app.executeApplyReq(targetReq(), app.buildFullProfile("办公室", "北京"))
+	waitIdle(t, app)
+	got := app.statusText()
+	if !strings.HasPrefix(got, "✓ 已应用配置到 [以太网]，已验证：") || !strings.Contains(got, "network_config.log 写入失败：") {
+		t.Errorf("status = %q", got)
+	}
+}
+
+// TestApplyProfileCountsUseOnlyWhenVerified checks that a profile's use
+// count, like its log entry, follows the read-back and not netsh's exit.
+func TestApplyProfileCountsUseOnlyWhenVerified(t *testing.T) {
+	app := newTestApp(t)
+	useAdapters(app, []netcfg.Adapter{staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)})
+	app.profiles = []model.Profile{{Name: "办公室", Location: "北京", Adapter: "以太网", IPv4: []string{"192.168.1.10"},
+		Masks: []string{"255.255.255.0"}, Gateways: []model.Gateway{{Addr: "192.168.1.1"}}, DNS: []string{"223.5.5.5", "114.114.114.114"}}}
+
+	f := &fakeSystem{}
+	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"}))
+	app.applyProfile(app.profiles[0])
+	waitIdle(t, app)
+	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已写入 [以太网]，部分生效（2/5 项符合）：地址 目标 192.168.1.10/255.255.255.0，当前 无") ||
+		!strings.Contains(got, "网关 目标 192.168.1.1，当前 192.168.1.254") {
+		t.Errorf("status = %q", got)
+	}
+	if app.profiles[0].Usage != 0 || logExists(app) {
+		t.Errorf("an unconfirmed profile counted as used: usage=%d log=%v", app.profiles[0].Usage, logExists(app))
+	}
+
+	f = &fakeSystem{}
+	f.install(t, app, appliedEth())
+	app.applyProfile(app.profiles[0])
+	waitIdle(t, app)
+	if got := app.statusText(); !strings.HasPrefix(got, "✓ 已应用方案 办公室，已验证：") {
+		t.Errorf("status = %q", got)
+	}
+	if app.profiles[0].Usage != 1 || !logExists(app) {
+		t.Errorf("verified profile: usage=%d log=%v", app.profiles[0].Usage, logExists(app))
+	}
+	if len(f.writes) != 1 || f.writes[0].DNS[0] != "223.5.5.5" || f.writes[0].IPv4[0] != "192.168.1.10" {
+		t.Errorf("write = %+v", f.writes)
+	}
+}
+
+// TestApplyCurrentPageVerifiesEachPage checks the page-only writes: the IP
+// page reads back addresses and gateways, the gateway page the gateways, the
+// DNS page the servers in order, and the DNS page set to automatic says so
+// instead of pretending to have verified it.
+func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
+	app := newTestApp(t)
+	old := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"114.114.114.114", "223.5.5.5"})
+	useAdapters(app, []netcfg.Adapter{old})
+
+	// IP page: the address lands, the gateway stays the old one.
+	app.Adv.Tab = 0
+	app.Adv.IPs = []AddressRow{{Value: "192.168.1.10", Mask: "255.255.255.0"}}
+	app.Adv.GWs = []AddressRow{{Value: "192.168.1.1"}}
+	f := &fakeSystem{}
+	f.install(t, app, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"114.114.114.114", "223.5.5.5"}))
+	ran := 0
+	oldAddrWrite := writeAddress
+	writeAddress = func(r netcfg.Request) ([]string, error) { ran++; return nil, nil }
+	t.Cleanup(func() { writeAddress = oldAddrWrite })
+	app.applyCurrentPage(app.currentAdapter())
+	waitIdle(t, app)
+	if ran != 1 {
+		t.Fatalf("address page wrote %d times", ran)
+	}
+	got := app.statusText()
+	if !strings.HasPrefix(got, "⚠ 已写入 [以太网]，部分生效（2/3 项符合）：网关 目标 192.168.1.1，当前 192.168.1.254") {
+		t.Errorf("ip page status = %q", got)
+	}
+	if strings.Contains(got, "DNS") {
+		t.Errorf("the IP page must not judge DNS: %q", got)
+	}
+
+	// Gateway page: the gateway lands.
+	app.Adv.Tab = 1
+	app.Adv.GWs = []AddressRow{{Value: "192.168.1.1", Metric: "5"}}
+	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"114.114.114.114", "223.5.5.5"}))
+	ran = 0
+	oldGwWrite := writeGateway
+	writeGateway = func(string, []model.Gateway) ([]string, error) { ran++; return nil, nil }
+	t.Cleanup(func() { writeGateway = oldGwWrite })
+	app.applyCurrentPage(app.currentAdapter())
+	waitIdle(t, app)
+	if ran != 1 {
+		t.Fatalf("gateway page wrote %d times", ran)
+	}
+	if got := app.statusText(); got != "✓ 已应用 1 个网关，已验证：网关 192.168.1.1；未验证：网关跃点数 192.168.1.1|5" {
+		t.Errorf("gateway page status = %q", got)
+	}
+
+	// DNS page with servers in an order the adapter does not hold.
+	app.Adv.Tab = 2
+	app.Adv.DNS = []AddressRow{{Value: "223.5.5.5"}, {Value: "114.114.114.114"}}
+	ran = 0
+	oldDNSWrite := writeDNS
+	writeDNS = func(string, []string) ([]string, error) { ran++; return nil, nil }
+	t.Cleanup(func() { writeDNS = oldDNSWrite })
+	app.applyCurrentPage(app.currentAdapter())
+	waitIdle(t, app)
+	if ran != 1 {
+		t.Fatalf("dns page wrote %d times", ran)
+	}
+	if got := app.statusText(); !strings.HasPrefix(got, "✗ 已写入 [以太网]，未生效（0/1 项符合）：DNS 目标 223.5.5.5, 114.114.114.114，当前 114.114.114.114, 223.5.5.5（等待 ") ||
+		!strings.HasSuffix(got, " 秒）") || strings.Contains(got, "日志") {
+		t.Errorf("dns page status = %q", got)
+	}
+
+	// DNS page back to automatic: nothing the list can confirm, said so.
+	app.Adv.DNS = nil
+	app.applyCurrentPage(app.currentAdapter())
+	waitIdle(t, app)
+	if got := app.statusText(); got != "✓ 已恢复自动获取 DNS（未回读验证：DNS 来源 自动获取）" {
+		t.Errorf("dns auto status = %q", got)
+	}
+}
+
+// TestRollbackSnapshotVerifiesTheRestore checks the rollback path: the
+// restored configuration is read back, the form is reloaded from it, and the
+// log entry follows the verdict.
+func TestRollbackSnapshotVerifiesTheRestore(t *testing.T) {
+	app := newTestApp(t)
+	before := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"114.114.114.114"})
+	useAdapters(app, []netcfg.Adapter{before})
+	app.captureSnapshot("以太网")
+	// The adapter now holds something else; the rollback puts it back.
+	now := staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, nil, nil)
+	app.adapters = []netcfg.Adapter{now}
+	f := &fakeSystem{}
+	f.install(t, app, now, before)
+	app.rollbackSnapshot()
+	waitIdle(t, app)
+	if len(f.writes) != 1 || f.writes[0].IPv4[0] != "192.168.1.20" || f.writes[0].Gateways[0].Addr != "192.168.1.254" {
+		t.Fatalf("rollback write = %+v", f.writes)
+	}
+	want := "✓ 已回退 [以太网] 至 192.168.1.20，已验证：静态；地址 192.168.1.20/255.255.255.0；网关 192.168.1.254；DNS 114.114.114.114；network_config.log 已记录"
+	if got := app.statusText(); got != want {
+		t.Errorf("status = %q\nwant     %q", got, want)
+	}
+	// overwriteForm: the form shows the restored configuration.
+	if app.Form.IP != "192.168.1.20" || app.Form.Gateway != "192.168.1.254" || app.Form.DNS1 != "114.114.114.114" {
+		t.Errorf("form after rollback = %+v", app.Form)
+	}
+	if logged, err := os.ReadFile(app.store.LogPath()); err != nil || !strings.Contains(string(logged), "IP地址：192.168.1.20") ||
+		!strings.Contains(string(logged), "网关：192.168.1.254") {
+		t.Errorf("log = %q, %v", logged, err)
+	}
+}
+
+// TestStaticStatusLine checks the line for every verdict and the log part.
+func TestStaticStatusLine(t *testing.T) {
+	target := configsvc.FullTarget(targetReq())
+	live := appliedEth()
+	diff := configsvc.Compare(target, live)
+	cases := []struct {
+		name string
+		res  configsvc.Result
+		rep  staticReport
+		log  error
+		want string
+	}{
+		{"verified with log", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Diff: diff},
+			staticReport{done: "已应用配置到 [以太网]", log: "x"}, nil,
+			"✓ 已应用配置到 [以太网]，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 已记录"},
+		{"verified, log fails", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网", Diff: diff},
+			staticReport{done: "已应用配置到 [以太网]", log: "x"}, errors.New("拒绝访问"),
+			"✓ 已应用配置到 [以太网]，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 写入失败：拒绝访问"},
+		{"verified, nothing to read back", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网",
+			Diff: configsvc.Compare(configsvc.DNSTarget("以太网", nil), live)},
+			staticReport{done: "已恢复自动获取 DNS"}, nil,
+			"✓ 已恢复自动获取 DNS（未回读验证：DNS 来源 自动获取）"},
+		{"verified, nothing at all", configsvc.Result{Status: configsvc.StatusVerified, AdapterName: "以太网"},
+			staticReport{done: "完成"}, nil, "✓ 完成（无回读项）"},
+		{"canceled", configsvc.Result{Status: configsvc.StatusCanceled, AdapterName: "以太网"},
+			staticReport{done: "x", log: "x"}, nil, "已取消 [以太网] 的回读等待"},
+		{"unknown", configsvc.Result{Status: configsvc.StatusUnknown, AdapterName: "以太网", Seen: true, Found: false, LatestOK: true, Sampled: true},
+			staticReport{done: "x", log: "x"}, nil, "✗ 已写入 [以太网]，回读未知：网卡 [以太网] 不在最新列表中；未记录日志"},
+		{"partial", configsvc.Result{Status: configsvc.StatusPartial, AdapterName: "以太网", Found: true, Adapter: live,
+			Elapsed: 2500 * time.Millisecond,
+			Diff:    configsvc.Compare(target, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.254"}, []string{"223.5.5.5", "114.114.114.114"}))},
+			staticReport{done: "x", log: "x"}, nil,
+			"⚠ 已写入 [以太网]，部分生效（3/4 项符合）：网关 目标 192.168.1.1，当前 192.168.1.254（等待 2.5 秒）；未记录日志"},
+		{"mismatch without a log entry", configsvc.Result{Status: configsvc.StatusMismatch, AdapterName: "以太网", Found: true, Adapter: live,
+			Elapsed: 200 * time.Millisecond,
+			Diff:    configsvc.Compare(configsvc.DNSTarget("以太网", []string{"223.5.5.5"}), staticEth(nil, nil, nil, []string{"114.114.114.114", "223.5.5.5"}))},
+			staticReport{done: "x"}, nil,
+			"✗ 已写入 [以太网]，未生效（0/1 项符合）：DNS 目标 223.5.5.5，当前 114.114.114.114, 223.5.5.5（等待 0.2 秒）"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := staticStatusLine(tc.res, tc.rep, tc.log); got != tc.want {
+				t.Errorf("line = %q\nwant   %q", got, tc.want)
+			}
+		})
+	}
+	// The DHCP lease path still hands the status to syncAdapterDHCP; the
+	// file name in the line is the one the app writes.
+	if store.LogFile != "network_config.log" {
+		t.Errorf("LogFile = %q", store.LogFile)
+	}
+}

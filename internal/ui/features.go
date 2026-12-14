@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"netshift/internal/configsvc"
 	"netshift/internal/hostsys"
 	"netshift/internal/macaddr"
 	"netshift/internal/model"
@@ -24,11 +25,28 @@ const (
 	dhcpSampleDelay = 400 * time.Millisecond // first look after switching to DHCP
 	syncPollTimeout = 12 * time.Second       // how long a background wait follows an adapter
 	syncPollEvery   = 500 * time.Millisecond
-	staticPollLimit = 2500 * time.Millisecond // a static address shows up quickly
-	staticPollEvery = 250 * time.Millisecond
 	enableStartWait = 500 * time.Millisecond // an adapter restarts after enable/MAC change
 	disablePollWait = 3 * time.Second
 	disablePollRate = 250 * time.Millisecond
+)
+
+// A static address shows up quickly; the limit is a variable so tests can
+// shorten the wait, and the DHCP wait uses it as the age from which a lease
+// equal to the released static address counts as a fresh one.
+var (
+	staticPollLimit = 2500 * time.Millisecond
+	staticPollEvery = 250 * time.Millisecond
+)
+
+// The system boundaries of the apply paths, as variables so tests run a
+// simulated write against a scripted read-back instead of the machine's
+// adapters. Production leaves them alone.
+var (
+	writeRequest = netcfg.Apply          // executeApplyReq, applyProfile, advancedApply, rollbackSnapshot
+	writeAddress = netcfg.ApplyAddresses // the IP address page
+	writeGateway = netcfg.ApplyGateways  // the gateway page
+	writeDNS     = netcfg.ApplyDNS       // the DNS page
+	readbackList = netcfg.List           // what waitAdapterStatic polls
 )
 
 // cancelAdapterSync stops the background adapter wait and bumps the generation
@@ -138,16 +156,6 @@ func adapterByName(list []netcfg.Adapter, name string) (netcfg.Adapter, bool) {
 		}
 	}
 	return netcfg.Adapter{}, false
-}
-
-// containsAddress reports whether list holds ip.
-func containsAddress(list []string, ip string) bool {
-	for _, v := range list {
-		if strings.TrimSpace(v) == ip {
-			return true
-		}
-	}
-	return false
 }
 
 // dhcpWaitingFor reports whether a background DHCP wait is following name's
@@ -441,28 +449,124 @@ func (a *App) syncAdapterDisabled(adapterName string) {
 	a.postAdapterRefreshIf(gen, list, false)
 }
 
-// waitAdapterStatic waits out the short delay before a just-applied static
-// address shows up in the adapter list, refreshing the UI as soon as it does so
-// neither the form nor the badge keeps showing the replaced address.
-func (a *App) waitAdapterStatic(adapterName, targetIP string, overwriteForm bool) {
-	targetIP = strings.TrimSpace(targetIP)
-	if targetIP == "" {
-		a.cancelAdapterSync()
-		list, _ := netcfg.List()
-		a.postAdapterRefresh(list, overwriteForm)
-		return
-	}
+// waitAdapterStatic reads the adapter back until it matches target, within
+// the scope target says the write changed, refreshing the UI as the state
+// changes, and returns what the read-back learned. It reports nothing itself:
+// the caller turns the result into the status line and the log entry, so a
+// write the adapter never reports back is never shown as a plain success.
+// A wait that a newer adapter sync superseded comes back marked Superseded;
+// its caller then says nothing, as the newer operation owns the status bar.
+func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) configsvc.Result {
 	ctx, cancel, gen := a.startAdapterSync(staticPollLimit)
 	defer cancel()
-	list, _, _ := netcfg.AwaitAdapter(ctx, adapterName, staticPollEvery,
-		func(ad netcfg.Adapter) bool { return !ad.DHCP && containsAddress(ad.IPv4, targetIP) },
-		func(list []netcfg.Adapter, _ netcfg.Adapter) {
-			a.postAdapterRefreshIf(gen, list, overwriteForm)
-		})
-	if len(list) == 0 {
-		return
+	res := configsvc.Wait(ctx, target, readbackList, configsvc.Options{
+		Interval: staticPollEvery,
+		OnUpdate: func(list []netcfg.Adapter) { a.postAdapterRefreshIf(gen, list, overwriteForm) },
+	})
+	if len(res.List) > 0 {
+		a.postAdapterRefreshIf(gen, res.List, overwriteForm)
 	}
-	a.postAdapterRefreshIf(gen, list, overwriteForm)
+	res.Superseded = !a.syncValid(gen)
+	return res
+}
+
+// staticReport is what the caller of waitAdapterStatic adds to its result:
+// the words the verified status line starts with, the log entry to write
+// once the read-back confirms the configuration ("" writes none), and what
+// to run on the UI thread once it is verified.
+type staticReport struct {
+	done       string // "已应用方案 办公室"
+	log        string // the network_config.log entry, written only when verified
+	onVerified func() // on the UI thread, once verified: the use count of a profile
+}
+
+// reportStatic shows a static write's outcome in the status bar and writes
+// its log entry only once the read-back confirmed the configuration: a write
+// the adapter does not report back is neither recorded as applied nor
+// counted as a use. The outcome is told apart as verified, partial, not in
+// effect, unknown (no fresh sample) or cancelled. It returns "", nil: the
+// status is its own, as the DHCP wait's is, so async must not prefix a bare
+// success over a partial or an unconfirmed write.
+func (a *App) reportStatic(res configsvc.Result, r staticReport) (string, error) {
+	if res.Superseded {
+		return "", nil
+	}
+	var logErr error
+	if res.Status == configsvc.StatusVerified && r.log != "" {
+		logErr = a.store.AppendLog(r.log)
+	}
+	show := func() {
+		if res.Status == configsvc.StatusVerified && r.onVerified != nil {
+			r.onVerified()
+		}
+		a.setStatus(staticStatusLine(res, r, logErr))
+	}
+	if a.main == nil {
+		show()
+		return "", nil
+	}
+	a.post(show)
+	return "", nil
+}
+
+// staticStatusLine is the status bar text of a static write's read-back.
+// Only a verified write gets the check mark; a partial one the warning, an
+// unconfirmed or unreadable one the cross, each with what the adapter listed
+// instead, and none but the verified one a log entry.
+func staticStatusLine(res configsvc.Result, r staticReport, logErr error) string {
+	name := res.AdapterName
+	var logPart string
+	switch {
+	case r.log == "":
+	case logErr != nil:
+		logPart = "；" + store.LogFile + " 写入失败：" + logErr.Error()
+	default:
+		logPart = "；" + store.LogFile + " 已记录"
+	}
+	// Only a caller with a log entry speaks of the log: a page-only write
+	// never writes one, confirmed or not.
+	unlogged := ""
+	if r.log != "" {
+		unlogged = "；未记录日志"
+	}
+	switch res.Status {
+	case configsvc.StatusCanceled:
+		return "已取消 [" + name + "] 的回读等待"
+	case configsvc.StatusVerified:
+		s := "✓ " + r.done
+		switch {
+		case res.Diff.Compared() > 0:
+			s += "，" + res.Summary()
+		case len(res.Unverified()) > 0:
+			s += "（未回读验证：" + strings.Join(res.Unverified(), "、") + "）"
+		default:
+			s += "（无回读项）"
+		}
+		return s + logPart
+	default:
+		wait := fmt.Sprintf("等待 %.1f 秒", res.Elapsed.Seconds())
+		if res.Status == configsvc.StatusUnknown {
+			return "✗ 已写入 [" + name + "]，" + res.Summary() + unlogged
+		}
+		mark := "✗ "
+		if res.Status == configsvc.StatusPartial {
+			mark = "⚠ "
+		}
+		return mark + "已写入 [" + name + "]，" + res.Summary() + "（" + wait + "）" + unlogged
+	}
+}
+
+// countProfileUse adds one use to the profile named name, keeps the list
+// sorted by use and saves it. It runs on the UI thread, as the list is the
+// UI's.
+func (a *App) countProfileUse(name string) {
+	for i := range a.profiles {
+		if a.profiles[i].Name == name {
+			a.profiles[i].Usage++
+		}
+	}
+	model.SortProfiles(a.profiles)
+	_ = a.store.Save(a.profiles)
 }
 
 // AdapterSnapshot captures an adapter's live IPv4 settings right before a
@@ -588,21 +692,22 @@ func (a *App) rollbackSnapshot() {
 	if req.DHCP {
 		prevStatic = a.prevStaticIP(adapterName)
 	}
-	targetIP := ""
-	if !req.DHCP && len(req.IPv4) > 0 {
-		targetIP = req.IPv4[0]
-	}
 	a.async(fmt.Sprintf("正在回退 [%s] 至 %s…", adapterName, snap.Summary), func() (string, error) {
-		if _, err := netcfg.Apply(req); err != nil {
+		if _, err := writeRequest(req); err != nil {
 			return "", err
 		}
-		_ = a.store.AppendLog(store.LogFormat(time.Now(), site, sysName, adapterName, profile))
+		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, profile)
 		if req.DHCP {
+			// The lease arrives seconds after netsh returns; the DHCP wait reports it.
+			_ = a.store.AppendLog(logEntry)
 			a.syncAdapterDHCP(adapterName, prevStatic, true, "快照回退")
 			return "", nil
 		}
-		a.waitAdapterStatic(adapterName, targetIP, true)
-		return fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary), nil
+		res := a.waitAdapterStatic(configsvc.FullTarget(req), true)
+		return a.reportStatic(res, staticReport{
+			done: fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary),
+			log:  logEntry,
+		})
 	})
 }
 
@@ -653,24 +758,21 @@ func (a *App) executeApplyReq(req netcfg.Request, profile model.Profile) {
 	if req.DHCP {
 		prevStatic = a.prevStaticIP(adapterName)
 	}
-	targetIP := ""
-	if !req.DHCP && len(req.IPv4) > 0 {
-		targetIP = req.IPv4[0]
-	}
 	a.captureSnapshot(adapterName)
 	a.async("正在应用配置到 ["+adapterName+"]…", func() (string, error) {
-		if _, err := netcfg.Apply(req); err != nil {
+		if _, err := writeRequest(req); err != nil {
 			return "", err
 		}
-		_ = a.store.AppendLog(store.LogFormat(time.Now(), site, sysName, adapterName, profile))
+		logEntry := store.LogFormat(time.Now(), site, sysName, adapterName, profile)
 		if req.DHCP {
 			// The lease arrives seconds after netsh returns: report and follow it
 			// instead of reading the adapter once and showing an empty address.
+			_ = a.store.AppendLog(logEntry)
 			a.syncAdapterDHCP(adapterName, prevStatic, false, "应用配置")
 			return "", nil
 		}
-		a.waitAdapterStatic(adapterName, targetIP, false)
-		return "已应用配置，" + store.LogFile + " 已记录", nil
+		res := a.waitAdapterStatic(configsvc.FullTarget(req), false)
+		return a.reportStatic(res, staticReport{done: "已应用配置到 [" + adapterName + "]", log: logEntry})
 	})
 }
 

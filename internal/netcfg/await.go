@@ -7,6 +7,45 @@ import (
 	"time"
 )
 
+// AwaitStatus is how an adapter wait ended.
+type AwaitStatus int
+
+const (
+	AwaitMet      AwaitStatus = iota // pred accepted the adapter of the latest sample
+	AwaitTimeout                     // the context hit its deadline first
+	AwaitCanceled                    // the context was canceled before its deadline
+)
+
+// String names the status for logs.
+func (s AwaitStatus) String() string {
+	switch s {
+	case AwaitMet:
+		return "met"
+	case AwaitCanceled:
+		return "canceled"
+	default:
+		return "timeout"
+	}
+}
+
+// AwaitResult is what awaitAdapterResult learned while waiting. List and
+// Target are the freshest successful sample, for callers that show the
+// state on a timeout; whether that sample is also the latest read, and
+// whether it lists the adapter, is what Found and LatestOK say.
+type AwaitResult struct {
+	Status   AwaitStatus
+	Met      bool      // Status == AwaitMet: a fresh sample satisfied pred
+	List     []Adapter // the latest successful sample; nil when every read failed
+	Target   Adapter   // the adapter as it was last seen in a successful sample
+	Seen     bool      // Target was listed by some successful sample
+	Found    bool      // the latest read succeeded and listed the adapter
+	LatestOK bool      // the latest read succeeded
+	Sampled  bool      // at least one read succeeded
+	LastErr  error     // the latest read's error; nil when the latest read succeeded
+	Samples  int       // reads taken
+	Failed   int       // reads that failed
+}
+
 // awaitAdapterWith polls listFn until pred accepts the adapter named name, and
 // calls onUpdate every time that adapter's state changes.
 //
@@ -16,45 +55,68 @@ import (
 // a failing listFn does not abort the wait: the next sample retries. It returns
 // the last successful sample and whether pred was met, so callers can report a
 // timeout with the freshest state instead of nothing.
+//
+// pred is only ever shown the adapter as the latest successful sample lists
+// it: a failed read or a list without the adapter says nothing about the state
+// now, so an earlier sample is never judged again in their place. Callers that
+// need to tell a stale sample from a fresh one use AwaitAdapterResult.
 func awaitAdapterWith(ctx context.Context, name string, interval time.Duration, listFn func() ([]Adapter, error), pred func(Adapter) bool, onUpdate func([]Adapter, Adapter)) ([]Adapter, Adapter, bool) {
+	res := AwaitAdapterResult(ctx, name, interval, listFn, pred, onUpdate)
+	return res.List, res.Target, res.Met
+}
+
+// AwaitAdapterResult is awaitAdapterWith with everything the wait learned.
+// It takes the list function as a parameter, so a caller can supply its own
+// read (a scripted one in tests) and needs no platform entry of its own.
+func AwaitAdapterResult(ctx context.Context, name string, interval time.Duration, listFn func() ([]Adapter, error), pred func(Adapter) bool, onUpdate func([]Adapter, Adapter)) AwaitResult {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
 	}
 	var (
-		lastList   []Adapter
-		lastTarget Adapter
-		lastPrint  string
-		haveTarget bool
+		res       AwaitResult
+		lastPrint string
 	)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		list, err := listFn()
+		res.Samples++
+		res.LatestOK = err == nil
+		res.LastErr = err
+		res.Found = false
 		if err == nil {
-			lastList = list
+			res.Sampled = true
+			res.List = list
 			for _, ad := range list {
 				if ad.Name != name {
 					continue
 				}
-				lastTarget = ad
-				haveTarget = true
+				res.Target, res.Seen, res.Found = ad, true, true
 				break
 			}
+		} else {
+			res.Failed++
 		}
-		if haveTarget {
-			if pred != nil && pred(lastTarget) {
-				return lastList, lastTarget, true
+		if res.Found {
+			if pred != nil && pred(res.Target) {
+				res.Status, res.Met = AwaitMet, true
+				return res
 			}
-			if fp := adapterFingerprint(lastTarget); fp != lastPrint {
+			if fp := adapterFingerprint(res.Target); fp != lastPrint {
 				lastPrint = fp
 				if onUpdate != nil {
-					onUpdate(lastList, lastTarget)
+					onUpdate(list, res.Target)
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return lastList, lastTarget, false
+			if ctx.Err() == context.DeadlineExceeded {
+				res.Status = AwaitTimeout
+			} else {
+				res.Status = AwaitCanceled
+			}
+			return res
 		case <-ticker.C:
 		}
 	}
