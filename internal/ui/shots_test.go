@@ -188,7 +188,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"diag", 680, 600, app.DiagView},
 		{"sysnet-proxy", 760, 580, app.SysNetView},
 		{"sysnet-hosts", 760, 580, app.SysNetView},
-		{"subnet", 540, 620, app.SubnetView},
+		{"subnet", 760, 760, app.SubnetView},
 		{"ping", 772, 712, app.PingView},
 		{"route", routeW, routeH, app.RouteView},
 		{"route-table", routeW, routeH, app.RouteView},

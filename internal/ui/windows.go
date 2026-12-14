@@ -170,7 +170,8 @@ func (a *App) openSysNet() {
 // openSubnet shows the subnet calculator.
 func (a *App) openSubnet() {
 	a.recalcSubnet()
-	a.openWindow("subnet", "子网掩码计算器 - NetShift", 540, 620, 480, 560, a.SubnetView)
+	a.ensureSubnetRecent()
+	a.openWindow("subnet", "子网掩码计算器 - NetShift", 760, 760, 620, 500, a.SubnetView)
 }
 
 // openPing shows the C-class ping screen.
