@@ -166,6 +166,8 @@ var catalogEn = map[string]string{
 	"main.mac.restore":                   "Restore MAC",
 	"main.mac.hint":                      "Changing or restoring briefly disables and re-enables the adapter; allow 2–5 seconds.",
 	"main.about.title":                   "NetShift · Network Configuration Toolbox",
+	"main.paste.title":                   "Smart paste preview",
+	"main.paste.fill":                    "Fill form",
 
 	// Toolbox.
 	"toolbox.title":              "Toolbox",
@@ -237,4 +239,135 @@ var catalogEn = map[string]string{
 	"presets.note_placeholder":      "Optional, local profile note",
 	"presets.color":                 "Color tag:",
 	"presets.save_note":             "Save note & tag",
+
+	// Advanced options window.
+	"advanced.tab.ip":        "IP addresses",
+	"advanced.tab.gateway":   "Gateways",
+	"advanced.tab.dns":       "DNS servers",
+	"advanced.tab.other":     "Other",
+	"advanced.panel.ip":      "IP address list",
+	"advanced.panel.gateway": "Gateway list",
+	"advanced.panel.dns":     "DNS server list",
+	"advanced.panel.other":   "Metrics & system",
+	"advanced.hint":          "Apply page only writes the current page; Apply writes the whole configuration",
+	"advanced.apply_page":    "Apply page only",
+
+	// Diagnostics window.
+	"diag.basic.title": "Basic connectivity (gateway / DNS / internet)",
+	"diag.dns":         "DNS name:",
+	"diag.internet":    "Internet IP:",
+	"diag.run":         "Run diagnostics",
+	"diag.tcp.title":   "TCP port probe",
+	"diag.host":        "Host:",
+	"diag.port":        "Port:",
+	"diag.probe":       "Probe port",
+	"diag.clear":       "Clear probe history",
+
+	// Proxy & Hosts window.
+	"sysnet.tab.proxy":    "System proxy",
+	"sysnet.tab.hosts":    "Hosts editor",
+	"sysnet.refresh":      "Refresh",
+	"sysnet.proxy_off":    "Disable proxy",
+	"sysnet.proxy_save":   "Save & apply",
+	"sysnet.hosts_reload": "Reload",
+	"sysnet.hosts_save":   "Save & flush DNS",
+
+	// Subnet calculator window.
+	"subnet.fill_main":      "Fill main mask",
+	"subnet.copy_hosts":     "Copy host range",
+	"subnet.exit_main":      "Close to main",
+	"subnet.main.title":     "Host information (IPv4 / mask)",
+	"subnet.result.title":   "Result",
+	"subnet.relation.title": "Same subnet & membership",
+	"subnet.split.title":    "Split subnet (bounded)",
+	"subnet.split.run":      "Split subnet",
+	"subnet.range.title":    "Range to CIDR",
+	"subnet.range.run":      "Convert to CIDR",
+	"subnet.recent.title":   "Recent records",
+	"subnet.clear_recent":   "Clear recent",
+	"subnet.record_current": "Save calculation",
+
+	// Environments window.
+	"environment.new":             "New environment",
+	"environment.restore_pending": "Pending originals (restored when leaving the environment)",
+	"environment.exit_restore":    "Leave & restore",
+	"environment.list.title":      "Environments (multi-adapter, by GUID)",
+	"environment.select":          "Select",
+	"environment.load":            "Load",
+	"environment.edit":            "Edit",
+	"environment.copy":            "Copy",
+	"environment.save":            "Save environment",
+	"environment.discard":         "Discard edits",
+	"environment.preview.title":   "Combined preview — written only after confirmation",
+	"environment.confirm":         "Confirm & run",
+	"environment.close_report":    "Close report",
+
+	// Adapter overview window.
+	"overview.list.title":     "Adapters",
+	"overview.refresh_egress": "Refresh routes & egress",
+	"overview.reload_prefs":   "Reload preferences",
+	"overview.wizard":         "Split wizard",
+	"overview.pro_route":      "Split routing",
+
+	// Backup & import window.
+	"transfer.export.title":   "Local backup (export)",
+	"transfer.import.title":   "Import preview (writes ip.dat only)",
+	"transfer.output":         "Output file:",
+	"transfer.choose_output":  "Choose output…",
+	"transfer.backup_file":    "Backup file:",
+	"transfer.choose_backup":  "Choose backup…",
+	"transfer.export":         "Export backup",
+	"transfer.preview_import": "Preview import",
+	"transfer.confirm_import": "Write profile store",
+	"transfer.rename_target":  "Rename target:",
+
+	// DHCP history window.
+	"dhcp.limit.title": "Limit & filters",
+	"dhcp.save_limit":  "Save limit",
+	"dhcp.collect":     "Collect now",
+	"dhcp.copy_all":    "Copy all",
+	"dhcp.clear":       "Clear history",
+	"dhcp.list.title":  "DHCP lease history",
+	"dhcp.save_note":   "Save note",
+
+	// Configuration history window.
+	"snapshot.temp.title":      "Temporary configurations & countdowns",
+	"snapshot.history.title":   "Configuration history (by adapter GUID)",
+	"snapshot.keep_all":        "Keep all",
+	"snapshot.restore_now":     "Restore now",
+	"snapshot.retry":           "Retry",
+	"snapshot.confirm_restore": "Confirm restore",
+
+	// Split routing window.
+	"route.tab.config":      "Split routing",
+	"route.tab.table":       "IPv4 route table",
+	"route.adapter.title":   "Current adapter",
+	"route.refresh_adapter": "Refresh adapter",
+	"route.view_table":      "View route table",
+	"route.wizard":          "Split wizard",
+	"route.refresh_preview": "Refresh preview",
+	"route.undo":            "Undo last split",
+	"route.confirm_run":     "Confirm & run",
+	"route.run":             "Run",
+	"route.refresh_table":   "Refresh route table",
+
+	// Split routing wizard window.
+	"wizard.title":   "Split routing wizard (keep current egress)",
+	"wizard.intro":   "Choose two different adapters, review the egress before and after, then confirm. The current egress is kept by default.",
+	"wizard.step1":   "1 Choose internet and business adapters",
+	"wizard.next":    "Next: review exact plan",
+	"wizard.confirm": "Confirm & run",
+
+	// Ping sweep and log windows.
+	"ping.settings.title":  "Probe settings",
+	"ping.results.title":   "Results (click a host to retest or set as static IP)",
+	"ping.start":           "Start probe",
+	"ping.stop":            "Stop probe",
+	"ping.copy_online":     "Copy online IPs",
+	"ping.set_static":      "Set static IP",
+	"ping.set_static_host": "Set static IP (.{host})",
+	"log.title":            "Operation log (network_config.log)",
+	"log.refresh":          "Refresh log",
+	"log.load_more":        "Load 300 earlier lines",
+	"log.copy_shown":       "Copy shown",
 }

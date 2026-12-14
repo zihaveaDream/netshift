@@ -166,6 +166,8 @@ var catalogZhCN = map[string]string{
 	"main.mac.restore":                   "还原MAC地址",
 	"main.mac.hint":                      "修改或还原后会短暂禁用并重新启用网卡，生效需要约 2~5 秒。",
 	"main.about.title":                   "NetShift · 网络配置工具箱",
+	"main.paste.title":                   "智能粘贴预览",
+	"main.paste.fill":                    "填入表单",
 
 	// 工具箱。
 	"toolbox.title":              "工具箱",
@@ -237,4 +239,135 @@ var catalogZhCN = map[string]string{
 	"presets.note_placeholder":      "可选，仅本机预设备注",
 	"presets.color":                 "颜色标签:",
 	"presets.save_note":             "保存备注标签",
+
+	// 高级选项窗口。
+	"advanced.tab.ip":        "IP 地址",
+	"advanced.tab.gateway":   "网关地址",
+	"advanced.tab.dns":       "DNS 服务器",
+	"advanced.tab.other":     "其他功能",
+	"advanced.panel.ip":      "IP 地址列表",
+	"advanced.panel.gateway": "网关地址列表",
+	"advanced.panel.dns":     "DNS 服务器列表",
+	"advanced.panel.other":   "跃点数与系统维护",
+	"advanced.hint":          "「仅应用本页设置」仅写入当前页；「应用」应用全部配置",
+	"advanced.apply_page":    "仅应用本页设置",
+
+	// 诊断窗口。
+	"diag.basic.title": "基础连通性诊断（默认网关 / DNS / 公网）",
+	"diag.dns":         "DNS 域名:",
+	"diag.internet":    "外网 IP:",
+	"diag.run":         "一键开始诊断",
+	"diag.tcp.title":   "TCP 端口连通探测",
+	"diag.host":        "目标主机:",
+	"diag.port":        "端口:",
+	"diag.probe":       "探测端口",
+	"diag.clear":       "清空探测记录",
+
+	// 代理与 Hosts 窗口。
+	"sysnet.tab.proxy":    "系统代理开关",
+	"sysnet.tab.hosts":    "Hosts 快捷管理",
+	"sysnet.refresh":      "刷新读取",
+	"sysnet.proxy_off":    "一键关闭代理",
+	"sysnet.proxy_save":   "保存并立即生效",
+	"sysnet.hosts_reload": "重新读取",
+	"sysnet.hosts_save":   "保存并刷新 DNS",
+
+	// 子网计算器窗口。
+	"subnet.fill_main":      "填入主界面掩码",
+	"subnet.copy_hosts":     "复制主机范围",
+	"subnet.exit_main":      "退出到主界面",
+	"subnet.main.title":     "主机信息（IPv4 / 掩码联动）",
+	"subnet.result.title":   "计算结果",
+	"subnet.relation.title": "同网段与归属",
+	"subnet.split.title":    "拆分子网（有界输出）",
+	"subnet.split.run":      "拆分网段",
+	"subnet.range.title":    "范围转 CIDR",
+	"subnet.range.run":      "转换为 CIDR",
+	"subnet.recent.title":   "最近记录",
+	"subnet.clear_recent":   "清空最近",
+	"subnet.record_current": "记录当前计算",
+
+	// 网络环境窗口。
+	"environment.new":             "新建环境",
+	"environment.restore_pending": "待恢复原值（退出环境时恢复本次涉及的设置）",
+	"environment.exit_restore":    "退出并恢复原值",
+	"environment.list.title":      "网络环境（多网卡组合，按网卡 GUID）",
+	"environment.select":          "选择",
+	"environment.load":            "载入",
+	"environment.edit":            "编辑",
+	"environment.copy":            "复制",
+	"environment.save":            "保存环境",
+	"environment.discard":         "放弃编辑",
+	"environment.preview.title":   "组合差异预览 — 确认后才会写入",
+	"environment.confirm":         "确认执行",
+	"environment.close_report":    "关闭报告",
+
+	// 网卡总览窗口。
+	"overview.list.title":     "网卡列表",
+	"overview.refresh_egress": "刷新路由表与出口",
+	"overview.reload_prefs":   "重新读取偏好",
+	"overview.wizard":         "分流向导",
+	"overview.pro_route":      "专业分流路由",
+
+	// 备份与导入窗口。
+	"transfer.export.title":   "本地备份（导出）",
+	"transfer.import.title":   "导入预览（仅写方案库 ip.dat）",
+	"transfer.output":         "输出文件:",
+	"transfer.choose_output":  "选择输出文件…",
+	"transfer.backup_file":    "备份文件:",
+	"transfer.choose_backup":  "选择备份文件…",
+	"transfer.export":         "导出备份",
+	"transfer.preview_import": "预览导入",
+	"transfer.confirm_import": "确认写入方案库",
+	"transfer.rename_target":  "改名目标:",
+
+	// DHCP 历史窗口。
+	"dhcp.limit.title": "记录上限与筛选",
+	"dhcp.save_limit":  "保存上限",
+	"dhcp.collect":     "立即采集当前",
+	"dhcp.copy_all":    "复制全部",
+	"dhcp.clear":       "清空历史",
+	"dhcp.list.title":  "DHCP 自动获取记录",
+	"dhcp.save_note":   "保存备注",
+
+	// 配置历史窗口。
+	"snapshot.temp.title":      "临时配置与倒计时",
+	"snapshot.history.title":   "配置历史（按网卡 GUID 记录）",
+	"snapshot.keep_all":        "全部保留",
+	"snapshot.restore_now":     "立即恢复",
+	"snapshot.retry":           "重试",
+	"snapshot.confirm_restore": "确认恢复",
+
+	// 分流路由窗口。
+	"route.tab.config":      "分流路由配置",
+	"route.tab.table":       "IPv4 路由表管理",
+	"route.adapter.title":   "当前网卡",
+	"route.refresh_adapter": "刷新网卡信息",
+	"route.view_table":      "查看路由表",
+	"route.wizard":          "分流向导",
+	"route.refresh_preview": "刷新预览",
+	"route.undo":            "撤销上次分流",
+	"route.confirm_run":     "确认执行",
+	"route.run":             "执行",
+	"route.refresh_table":   "刷新路由表",
+
+	// 分流向导窗口。
+	"wizard.title":   "内网分流向导（默认保留现有出口）",
+	"wizard.intro":   "选择两张不同的网卡，核对分流前后的出口，再确认执行。默认保留现有出口。",
+	"wizard.step1":   "1 选择互联网卡与业务卡",
+	"wizard.next":    "下一步：核对精确计划",
+	"wizard.confirm": "确认执行",
+
+	// 群 Ping 与日志窗口。
+	"ping.settings.title":  "探测设置",
+	"ping.results.title":   "探测结果（点击主机号可单点重测，并可设为静态 IP）",
+	"ping.start":           "开始探测",
+	"ping.stop":            "停止探测",
+	"ping.copy_online":     "复制在线 IP",
+	"ping.set_static":      "设为静态 IP",
+	"ping.set_static_host": "设为静态 IP (.{host})",
+	"log.title":            "操作日志（network_config.log）",
+	"log.refresh":          "刷新日志",
+	"log.load_more":        "加载更早 300 行",
+	"log.copy_shown":       "复制当前显示",
 }

@@ -79,24 +79,24 @@ func (a *App) workspacePanels(c *ui.Context, m workspaceMetrics, single bool) {
 func (a *App) realConfigPanel(c *ui.Context) {
 	ad, hasAd := a.currentAdapterOK()
 	headerRight := func() {
-		quickChip(c, "网卡总览", a.busyNow(), a.openAdapterOverview)
-		quickChip(c, "网络环境", a.busyNow(), a.openEnvironments)
+		quickChip(c, tr("main.real.overview"), a.busyNow(), a.openAdapterOverview)
+		quickChip(c, tr("main.real.environments"), a.busyNow(), a.openEnvironments)
 		if !hasAd {
-			pill(c, "未选择", colWarn, colWarnBg, colWarnBorder)
+			pill(c, tr("main.real.unselected"), colWarn, colWarnBg, colWarnBorder)
 			return
 		}
 		if ad.DHCP {
-			pill(c, "DHCP 实值", colInfo, colInfoBg, colInfoBorder)
+			pill(c, tr("main.real.dhcp"), colInfo, colInfoBg, colInfoBorder)
 		} else {
-			pill(c, "静态实值", colTextMuted, colSurfaceSubtle, colBorderSoft)
+			pill(c, tr("main.real.static"), colTextMuted, colSurfaceSubtle, colBorderSoft)
 		}
 	}
-	panelHeader(c, "真实配置", 0, headerRight, func() {
+	panelHeader(c, tr("main.real.title"), 0, headerRight, func() {
 		if a.adaptersErr != "" {
-			note(c, "读取网卡失败："+a.adaptersErr)
+			note(c, trf("main.real.load_failed", map[string]string{"error": a.adaptersErr}))
 		}
 		if !hasAd {
-			hint(c, "没有可用的网卡；请检查网卡状态或点「刷新数据」。")
+			hint(c, tr("main.real.none"))
 			return
 		}
 		kv := func(label, value string) {
@@ -105,7 +105,7 @@ func (a *App) realConfigPanel(c *ui.Context) {
 				longNameText(c, value, "", hintSize, colText).Grow(1)
 			})
 		}
-		kv("网卡", ad.Name+" · "+ad.TypeLabel()+" · "+ad.Status())
+		kv(tr("main.real.adapter"), ad.Name+" · "+ad.TypeLabel()+" · "+ad.Status())
 		ips := "无"
 		if len(ad.IPv4) > 0 {
 			var parts []string
@@ -127,7 +127,7 @@ func (a *App) realConfigPanel(c *ui.Context) {
 		if len(ad.Gateways) > 0 {
 			gws = strings.Join(ad.Gateways, "、")
 		}
-		kv("默认网关", gws)
+		kv(tr("main.real.gateway"), gws)
 		dns := "无"
 		if len(ad.DNS) > 0 {
 			dns = strings.Join(ad.DNS, "、")
@@ -135,7 +135,7 @@ func (a *App) realConfigPanel(c *ui.Context) {
 		source := ad.DNSMode
 		source.Servers = ad.DNS
 		kv("DNS", source.String()+" · "+dns)
-		kv("接口跃点", ad.InterfaceMetric.String())
+		kv(tr("main.real.metric"), ad.InterfaceMetric.String())
 		if ad.GUID != "" {
 			kv("GUID", ad.GUID)
 		}
@@ -196,25 +196,25 @@ func (a *App) commonPresetsPanel(c *ui.Context) {
 	headerRight := func() {
 		pill(c, fmt.Sprintf("%d", len(list)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 	}
-	panelHeader(c, "常用方案", 0, headerRight, func() {
-		field := textField(c, &a.work.PresetQuery, 0).Grow(1).Placeholder("搜索方案、地点、IP 或 DNS（Ctrl+F）")
+	panelHeader(c, tr("main.presets.title"), 0, headerRight, func() {
+		field := textField(c, &a.work.PresetQuery, 0).Grow(1).Placeholder(tr("main.presets.search"))
 		if a.work.SearchFocus {
 			field = field.Focus()
 			a.work.SearchFocus = false
 		}
 		if len(a.profiles) == 0 {
-			hint(c, "还没有保存的方案。填好右侧配置后按 Ctrl+S 或点「保存当前配置」创建。")
+			hint(c, tr("main.presets.empty"))
 			return
 		}
 		if a.work.PresetQuery == "" && !a.isLoading() {
 			result, err := a.computeRecommendations(time.Now())
 			if err != nil {
-				hint(c, "推荐不可用："+err.Error())
+				hint(c, trf("main.presets.recommend_unavailable", map[string]string{"error": err.Error()}))
 			} else if len(result.Candidates) > 0 {
 				top := result.Candidates[0]
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					longNameText(c, "推荐："+top.ProfileName+" · "+strings.Join(top.Reasons, "、"), "", hintSize, colLabel).Grow(1)
-					quickChip(c, "查看推荐", a.busyNow(), func() {
+					longNameText(c, trf("main.presets.recommend", map[string]string{"name": top.ProfileName, "reasons": strings.Join(top.Reasons, "、")}), "", hintSize, colLabel).Grow(1)
+					quickChip(c, tr("main.presets.view_recommend"), a.busyNow(), func() {
 						a.openPresets()
 						a.recommendationSelect(top.ProfileName)
 						a.Pre.RecOpen = true
@@ -223,7 +223,7 @@ func (a *App) commonPresetsPanel(c *ui.Context) {
 			}
 		}
 		if len(list) == 0 {
-			hint(c, "没有匹配当前关键词的方案。")
+			hint(c, tr("main.presets.no_match"))
 			return
 		}
 		max := len(list)
@@ -240,23 +240,23 @@ func (a *App) commonPresetsPanel(c *ui.Context) {
 						pref := a.Pre.Prefs.Pref(p.Name)
 						prefix := ""
 						if pref.Pinned {
-							prefix = "置顶 · "
+							prefix = tr("main.presets.pinned_prefix")
 						} else if pref.Favorite {
-							prefix = "收藏 · "
+							prefix = tr("main.presets.favorite_prefix")
 						}
 						longNameText(c, prefix+p.Name, "", bodySize, colText).FontWeight(weightHeading)
 						ui.Text(c, profileSubtitle(p)).FontSize(hintSize).TextColor(colTextMuted).
 							SingleLine().Ellipsis("…").MinWidth(0)
 					})
-					quickChip(c, "填入草稿", a.busyNow(), func() { a.loadProfileIntoDraft(p) }).
+					quickChip(c, tr("main.presets.fill"), a.busyNow(), func() { a.loadProfileIntoDraft(p) }).
 						Tooltip("只填入表单草稿，不写入系统；确认后点「应用配置」")
-					quickChip(c, "应用方案", a.busyNow(), func() { a.applyProfile(p) }).
+					quickChip(c, tr("main.presets.apply"), a.busyNow(), func() { a.applyProfile(p) }).
 						Tooltip("通过统一计划预览并确认后应用到当前网卡")
 				})
 			}
 		})
 		if len(list) > max {
-			hint(c, fmt.Sprintf("共 %d 个方案，下方及 Ctrl+O 可管理全部。", len(list)))
+			hint(c, trf("main.presets.more", map[string]string{"count": strconv.Itoa(len(list))}))
 		}
 	})
 }
@@ -340,20 +340,20 @@ func (a *App) draftPanel(c *ui.Context) {
 	changes := a.draftChanges()
 	headerRight := func() {
 		if len(changes) > 0 {
-			pill(c, fmt.Sprintf("%d 项待确认", len(changes)), colAccentText, colAccent, colAccent)
+			pill(c, trf("main.draft.pending", map[string]string{"count": strconv.Itoa(len(changes))}), colAccentText, colAccent, colAccent)
 		} else {
-			pill(c, "无未提交修改", colSuccess, colSuccessBg, colSuccessBorder)
+			pill(c, tr("main.draft.nochanges"), colSuccess, colSuccessBg, colSuccessBorder)
 		}
 	}
-	panelHeader(c, "草稿差异", 0, headerRight, func() {
+	panelHeader(c, tr("main.draft.title"), 0, headerRight, func() {
 		if a.draftExternalNote() {
 			ui.Row(c).PaddingX(8).PaddingY(5).Background(colInfoBg).Border(1, colInfoBorder).Radius(ctrlRadius).
 				AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "外部实值已刷新；未提交草稿已保留，实值与草稿分别显示。").FontSize(hintSize).TextColor(colInfo).SingleLine()
+				ui.Text(c, tr("main.draft.external")).FontSize(hintSize).TextColor(colInfo).SingleLine()
 			})
 		}
 		if len(changes) == 0 {
-			hint(c, "当前表单与真实配置一致，没有待应用的修改。")
+			hint(c, tr("main.draft.aligned"))
 		} else {
 			ui.Column(c).Gap(3).Children(func() {
 				for _, ch := range changes {
@@ -361,29 +361,29 @@ func (a *App) draftPanel(c *ui.Context) {
 					ui.Row(c.Key("diff-" + ch.ID)).Height(24).PaddingX(4).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, ch.Label).Width(66).FontSize(hintSize).FontWeight(weightHeading).TextColor(colAccent).SingleLine()
 						ui.Text(c, ch.Current).FontSize(hintSize).TextColor(colAccent).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-						ui.Text(c, "← 实值").FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+						ui.Text(c, tr("main.draft.live")).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 						ui.Text(c, ch.Live).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-						quickChip(c, "恢复", false, func() { a.restoreDraftField(ch.ID) })
+						quickChip(c, tr("main.draft.restore"), false, func() { a.restoreDraftField(ch.ID) })
 					})
 				}
 			})
 		}
 		actionRow(c, func() {
-			button(c, "智能粘贴…", 0, func() { a.openSmartPasteWith(c.ReadClipboard()) }).Grow(1).Disabled(a.busyNow()).
+			button(c, tr("main.draft.smart_paste"), 0, func() { a.openSmartPasteWith(c.ReadClipboard()) }).Grow(1).Disabled(a.busyNow()).
 				Tooltip("解析 IP/CIDR、Excel、多行中英文配置与 DNS 列表，先预览再填入表单")
-			dangerButton(c, "放弃全部修改", 0, a.discardCurrentDraft).Grow(1).Disabled(a.busyNow() || len(changes) == 0)
+			dangerButton(c, tr("main.draft.discard"), 0, a.discardCurrentDraft).Grow(1).Disabled(a.busyNow() || len(changes) == 0)
 		})
 		snap2, hasSnap2 := a.currentSnapshot()
 		ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
 			if hasSnap2 {
-				ui.Text(c, "上次备份："+snap2.Summary+"（"+snap2.At.Format("15:04:05")+"）").
+				ui.Text(c, trf("main.draft.last_backup", map[string]string{"summary": snap2.Summary, "time": snap2.At.Format("15:04:05")})).
 					FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 			} else {
-				ui.Text(c, "尚未修改过，暂无手动回退快照").FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+				ui.Text(c, tr("main.draft.no_backup")).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 			}
-			quickChip(c, "整组复制", false, func() { a.copyQuickFillGroup(c) }).Tooltip("复制地址/掩码（含附加地址）、全部网关与全部 DNS；智能粘贴可原样精确回填")
-			quickChip(c, "回退到上次快照", !hasSnap2 || a.busyNow(), a.rollbackSnapshot).Tooltip("把网卡恢复为上次修改前保存的快照")
-			quickChip(c, "查看配置历史", false, a.openSnapshotHistory).Tooltip("按网卡 GUID 的完整配置历史：对比、恢复与临时配置")
+			quickChip(c, tr("main.draft.copy_group"), false, func() { a.copyQuickFillGroup(c) }).Tooltip("复制地址/掩码（含附加地址）、全部网关与全部 DNS；智能粘贴可原样精确回填")
+			quickChip(c, tr("main.draft.rollback_snapshot"), !hasSnap2 || a.busyNow(), a.rollbackSnapshot).Tooltip("把网卡恢复为上次修改前保存的快照")
+			quickChip(c, tr("main.draft.view_history"), false, a.openSnapshotHistory).Tooltip("按网卡 GUID 的完整配置历史：对比、恢复与临时配置")
 		})
 	})
 }
@@ -391,15 +391,15 @@ func (a *App) draftPanel(c *ui.Context) {
 // systemPanel keeps computer name, workgroup and MAC in a collapsed-by-default
 // disclosure so the main window leads with adapter truth, presets and drafts.
 func (a *App) systemPanel(c *ui.Context) {
-	panel(c, "系统设置", 0, func() {
-		ui.Collapsible(c, "计算机与 MAC 系统设置", &a.work.SystemOpen, func() {
+	panel(c, tr("main.system.title"), 0, func() {
+		ui.Collapsible(c, tr("main.system.collapse"), &a.work.SystemOpen, func() {
 			ui.Column(c).Gap(rowGap).Children(func() {
 				a.computerPanel(c)
 				a.macPanel(c)
 			})
 		})
 		if !a.work.SystemOpen {
-			hint(c, "计算机名、工作组与 MAC 地址默认折叠；展开后修改，修改后通常需要重启或重连网卡。")
+			hint(c, tr("main.system.hint"))
 		}
 	})
 }
@@ -425,7 +425,7 @@ func (a *App) pasteDialog(c *ui.Context) {
 	}
 	ui.Modal(c, &a.paste.Open, func() {
 		ui.Column(c).Width(560).Gap(rowGap).Children(func() {
-			ui.Text(c, "智能粘贴预览").FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).SingleLine()
+			ui.Text(c, tr("main.paste.title")).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).SingleLine()
 			hint(c, "粘贴 IP/CIDR、Excel 表格行、多行中英文配置、ipconfig 输出或 DNS 列表；先预览并手动确认，只填入表单草稿，绝不直接写入系统。")
 			area := ui.TextArea(c, &a.paste.Text).Height(110).FontSize(bodySize)
 			if area.Changed() {
@@ -475,8 +475,8 @@ func (a *App) pasteDialog(c *ui.Context) {
 				note(c, e)
 			}
 			ui.Row(c).Height(buttonH).Gap(rowGap).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-				button(c, "取消", 80, func() { a.paste.Open = false })
-				primaryButton(c, "填入表单", 110, func() {
+				button(c, tr("common.cancel"), 80, func() { a.paste.Open = false })
+				primaryButton(c, tr("main.paste.fill"), 110, func() {
 					if a.applyPastePreview() {
 						a.paste.Open = false
 					}

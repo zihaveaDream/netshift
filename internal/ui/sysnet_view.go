@@ -13,9 +13,10 @@ import (
 // unified Fluent chrome as AdvancedView.
 func (a *App) SysNetView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
-			ui.Tabs(c, &a.SysNet.Tab, "系统代理开关", "Hosts 快捷管理").Height(34).FontSize(bodySize)
+			ui.Tabs(c, &a.SysNet.Tab, tr("sysnet.tab.proxy"), tr("sysnet.tab.hosts")).Height(34).FontSize(bodySize)
 			if a.SysNet.Tab == 0 {
 				a.proxyPanel(c)
 			} else {
@@ -24,7 +25,7 @@ func (a *App) SysNetView(c *ui.Context) {
 		})
 		if a.SysNet.Tab == 0 {
 			footerBar(c, func() {
-				button(c, "刷新读取", 100, func() {
+				button(c, tr("sysnet.refresh"), 100, func() {
 					a.loadSysNetProxy()
 					if a.SysNet.ProxyErr != "" {
 						a.setStatus("⚠ " + a.SysNet.ProxyErr + "（Hosts 草稿未改动）")
@@ -32,24 +33,24 @@ func (a *App) SysNetView(c *ui.Context) {
 					}
 					a.setStatus("✓ 已重新读取系统代理状态（Hosts 草稿未改动）")
 				}).Disabled(a.busyNow())
-				dangerButton(c, "一键关闭代理", 122, func() {
+				dangerButton(c, tr("sysnet.proxy_off"), 122, func() {
 					cfg := a.SysNet.Proxy
 					cfg.Enabled = false
 					cfg.PAC = ""
 					a.saveProxy(cfg)
 				}).Disabled(a.busyNow())
 				ui.Spacer(c).Grow(1)
-				primaryButton(c, "保存并立即生效", 140, func() {
+				primaryButton(c, tr("sysnet.proxy_save"), 140, func() {
 					a.saveProxy(a.SysNet.Proxy)
 				}).Disabled(a.busyNow())
-				button(c, "关闭", 80, func() { a.closeWindow("sysnet") })
+				button(c, tr("common.close"), 80, func() { a.closeWindow("sysnet") })
 			})
 		} else {
 			footerBar(c, func() {
-				button(c, "重新读取", 100, a.refreshHostsAction).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
+				button(c, tr("sysnet.hosts_reload"), 100, a.refreshHostsAction).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
 				ui.Spacer(c).Grow(1)
-				primaryButton(c, "保存并刷新 DNS", 148, a.saveHosts).Disabled(a.SysNet.Hosts == nil || a.busyNow() || a.SysNet.HostsRestoreConfirm)
-				button(c, "关闭", 80, func() { a.closeWindow("sysnet") })
+				primaryButton(c, tr("sysnet.hosts_save"), 148, a.saveHosts).Disabled(a.SysNet.Hosts == nil || a.busyNow() || a.SysNet.HostsRestoreConfirm)
+				button(c, tr("common.close"), 80, func() { a.closeWindow("sysnet") })
 			})
 		}
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())

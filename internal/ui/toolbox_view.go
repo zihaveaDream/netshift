@@ -13,6 +13,7 @@ import (
 // ToolboxView draws the toolbox window as clean descriptive action cards.
 func (a *App) ToolboxView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	toolCard := func(title, desc string, onClick func()) {
 		card := ui.ButtonBase(c).PaddingX(12).PaddingY(9).
 			Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).
@@ -31,25 +32,25 @@ func (a *App) ToolboxView(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(rowGap).Children(func() {
-				panel(c, "工具箱", 0, func() {
-					toolCard("C网群Ping器", "并发 ICMP 扫描 /24 网段，支持空闲 IP 一键填入主界面", a.openPing)
-					toolCard("网络连通性诊断", "一键并发检测网关、DNS 解析、公网与自定义 TCP 端口", a.openDiag)
-					toolCard("子网掩码计算器", "支持 CIDR 输入、掩码换算与可用主机范围", a.openSubnet)
-					toolCard("网卡总览", "网卡身份、地址、DNS、跃点与系统默认出口，支持收藏、复制和两卡对比", a.openAdapterOverview)
-					toolCard("内网分流路由", "多网段分流、路由表管理与撤销，默认保留现有出口", a.openRoute)
-					toolCard("DHCP 历史记录", "自动记录各网卡 DHCP 租约（默认 50 条/无限制），支持一键填入", a.openDHCPHistory)
-					toolCard("配置历史与恢复", "每次修改前的配置快照、对比、恢复与临时配置倒计时", a.openSnapshotHistory)
-					toolCard("网络环境", "多网卡组合环境：角色、IP/DNS/跃点、分流路由与系统代理，切换前预览差异并保存组合快照", a.openEnvironments)
-					toolCard("代理与 Hosts 管理", "一键开关 Windows 系统代理与快捷编辑 Hosts 映射", a.openSysNet)
-					toolCard("外观与窗口", "主题、深色/跟随系统/高对比度、布局密度、字体与窗口位置记忆", a.openAppearance)
-					toolCard("备份与导入", "选择方案/偏好/历史/环境导出本地 JSON 备份；导入前校验、冲突预览与逐项处理", a.openTransfer)
-					toolCard("操作日志", "查看历史 IP 与分流路由变更记录", a.openLog)
+				panel(c, tr("toolbox.title"), 0, func() {
+					toolCard(tr("toolbox.ping.title"), tr("toolbox.ping.desc"), a.openPing)
+					toolCard(tr("toolbox.diag.title"), tr("toolbox.diag.desc"), a.openDiag)
+					toolCard(tr("toolbox.subnet.title"), tr("toolbox.subnet.desc"), a.openSubnet)
+					toolCard(tr("toolbox.overview.title"), tr("toolbox.overview.desc"), a.openAdapterOverview)
+					toolCard(tr("toolbox.route.title"), tr("toolbox.route.desc"), a.openRoute)
+					toolCard(tr("toolbox.dhcp.title"), tr("toolbox.dhcp.desc"), a.openDHCPHistory)
+					toolCard(tr("toolbox.snapshots.title"), tr("toolbox.snapshots.desc"), a.openSnapshotHistory)
+					toolCard(tr("toolbox.environments.title"), tr("toolbox.environments.desc"), a.openEnvironments)
+					toolCard(tr("toolbox.sysnet.title"), tr("toolbox.sysnet.desc"), a.openSysNet)
+					toolCard(tr("toolbox.appearance.title"), tr("toolbox.appearance.desc"), a.openAppearance)
+					toolCard(tr("toolbox.transfer.title"), tr("toolbox.transfer.desc"), a.openTransfer)
+					toolCard(tr("toolbox.log.title"), tr("toolbox.log.desc"), a.openLog)
 				})
 			})
 		})
 		footerBar(c, func() {
-			button(c, "打开网络连接", 0, a.openNetworkConnections).Grow(1)
-			button(c, "关于", 0, a.openAbout).Grow(1)
+			button(c, tr("main.hardware.connections"), 0, a.openNetworkConnections).Grow(1)
+			button(c, tr("toolbox.about"), 0, a.openAbout).Grow(1)
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -59,13 +60,14 @@ func (a *App) ToolboxView(c *ui.Context) {
 // selection for one-click "设为静态 IP", plus unified footerBar & statusBar.
 func (a *App) PingView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	headerRight := func() {
 		pill(c, fmt.Sprintf("进度 %d/254", a.Ping.Done), colInfo, colInfoBg, colInfoBorder)
 		pill(c, fmt.Sprintf("在线 %d", a.Ping.Online), colSuccess, colSuccessBg, colSuccessBorder)
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
-			panelHeader(c, "探测设置", 0, headerRight, func() {
+			panelHeader(c, tr("ping.settings.title"), 0, headerRight, func() {
 				ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "网段:").Width(42).FontSize(bodySize).TextColor(colLabel).SingleLine()
 					monoField(c, &a.Ping.Prefix, 138).Placeholder("192.168.1").Disabled(a.Ping.Running)
@@ -89,7 +91,7 @@ func (a *App) PingView(c *ui.Context) {
 					ui.Progress(c, float64(a.Ping.Done)/254.0).Height(5).Grow(1)
 				}
 			})
-			panel(c, "探测结果（点击主机号可单点重测，并可设为静态 IP）", 0, func() {
+			panel(c, tr("ping.results.title"), 0, func() {
 				ui.Scroll(c).Grow(1).Children(func() {
 					ui.Grid(c).Columns(16).Gap(2).Children(func() {
 						for n := 1; n <= 254; n++ {
@@ -150,11 +152,11 @@ func (a *App) PingView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			if a.Ping.Running {
-				dangerButton(c, "停止探测", 104, a.stopPing)
+				dangerButton(c, tr("ping.stop"), 104, a.stopPing)
 			} else {
-				primaryButton(c, "开始探测", 104, a.startPing)
+				primaryButton(c, tr("ping.start"), 104, a.startPing)
 			}
-			button(c, "复制在线 IP", 112, func() {
+			button(c, tr("ping.copy_online"), 112, func() {
 				ips := a.onlineIPs()
 				if len(ips) == 0 {
 					a.setStatus("✗ 暂无在线主机可复制")
@@ -163,13 +165,13 @@ func (a *App) PingView(c *ui.Context) {
 				c.WriteClipboard(strings.Join(ips, "\n"))
 				a.setStatus(fmt.Sprintf("✓ 已复制 %d 个在线 IP 到剪贴板", len(ips)))
 			})
-			useLabel := "设为静态 IP"
+			useLabel := tr("ping.set_static")
 			if a.Ping.SelectedHost > 0 {
-				useLabel = fmt.Sprintf("设为静态 IP (.%d)", a.Ping.SelectedHost)
+				useLabel = trf("ping.set_static_host", map[string]string{"host": strconv.Itoa(a.Ping.SelectedHost)})
 			}
 			button(c, useLabel, 148, a.useSelectedPingIP).Disabled(a.Ping.SelectedHost <= 0)
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 80, func() { a.closeWindow("ping") })
+			button(c, tr("common.close"), 80, func() { a.closeWindow("ping") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.Ping.Running)
 	})
@@ -181,6 +183,7 @@ func (a *App) PingView(c *ui.Context) {
 // Where the shown lines sit in the file comes from the store's last read.
 func (a *App) LogView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	tail, known := a.logTail()
 	rangeText := logRangeText(tail)
 	shownText, matched, total, filtered := a.displayedLogText()
@@ -191,11 +194,11 @@ func (a *App) LogView(c *ui.Context) {
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
-			panelHeader(c, "操作日志（network_config.log）", 0, func() {
+			panelHeader(c, tr("log.title"), 0, func() {
 				if known && rangeText != "" && tail.Err == "" {
 					pill(c, rangeText, colInfo, colInfoBg, colInfoBorder)
 				}
-				quickChip(c, "刷新", false, a.refreshLog)
+				quickChip(c, tr("common.refresh"), false, a.refreshLog)
 			}, func() {
 				ui.Text(c, logFileText(a.store.LogPath(), tail, known)).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 				if a.Log.Loading {
@@ -269,15 +272,15 @@ func (a *App) LogView(c *ui.Context) {
 			}).Grow(1)
 		})
 		footerBar(c, func() {
-			button(c, "刷新日志", 104, a.refreshLog)
+			button(c, tr("log.refresh"), 104, a.refreshLog)
 			// At the top budget 加载更早 cannot reach further back; the hint says so.
 			if known && tail.Truncated && tail.Err == "" && !tail.BudgetMaxed && !a.Log.Loading {
-				button(c, "加载更早 300 行", 132, a.loadMoreLog)
+				button(c, tr("log.load_more"), 132, a.loadMoreLog)
 			}
-			button(c, "复制当前显示", 124, func() { a.copyShownLog(c) }).Disabled(shownText == "" && a.LogText == "")
+			button(c, tr("log.copy_shown"), 124, func() { a.copyShownLog(c) }).Disabled(shownText == "" && a.LogText == "")
 			button(c, logWholeLabel(tail, known), 0, func() { a.copyWholeLog(c) }).Disabled(!logWholeAllowed(tail, known))
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("log") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("log") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})

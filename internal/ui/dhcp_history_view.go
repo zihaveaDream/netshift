@@ -230,6 +230,7 @@ func (a *App) dhcpHistoryPage(total int) (start, end int) {
 // the footer.
 func (a *App) DHCPHistoryView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	// The filter's choices, read once per frame: a filter whose adapter is
 	// gone from the history (deleted, cleared) falls back to 全部网卡 rather
 	// than showing nothing forever.
@@ -253,7 +254,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
-				panelHeader(c, "记录上限与筛选", 0, func() {
+				panelHeader(c, tr("dhcp.limit.title"), 0, func() {
 					pill(c, a.dhcpHistoryCountLabel(), colInfo, colInfoBg, colInfoBorder)
 					if favs := a.dhcpHistoryFavoriteCount(); favs > 0 {
 						pill(c, fmt.Sprintf("收藏 %d 条（不参与裁剪）", favs), colWarn, colWarnBg, colWarnBorder)
@@ -270,7 +271,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 						}
 						quickChip(c, "无限制", a.busyNow(), func() { a.applyDHCPHistoryLimit(0, true) })
 						ui.Spacer(c).Grow(1)
-						primaryButton(c, "保存上限", 92, a.saveDHCPHistoryLimit).Disabled(a.busyNow())
+						primaryButton(c, tr("dhcp.save_limit"), 92, a.saveDHCPHistoryLimit).Disabled(a.busyNow())
 					})
 					formRow(c, "筛选记录:", func() {
 						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC、GUID、服务器或备注筛选").Grow(1)
@@ -287,11 +288,11 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "立即采集当前", 124, a.collectDHCPNow).Disabled(a.busyNow())
-			button(c, "复制全部", 96, func() { a.copyAllDHCPHistory(c) }).Disabled(len(a.dhcpHistory.Entries) == 0)
-			dangerButton(c, "清空历史", 96, func() { a.DHCPHist.ConfirmClear = true }).Disabled(len(a.dhcpHistory.Entries) == 0 || a.busyNow())
+			button(c, tr("dhcp.collect"), 124, a.collectDHCPNow).Disabled(a.busyNow())
+			button(c, tr("dhcp.copy_all"), 96, func() { a.copyAllDHCPHistory(c) }).Disabled(len(a.dhcpHistory.Entries) == 0)
+			dangerButton(c, tr("dhcp.clear"), 96, func() { a.DHCPHist.ConfirmClear = true }).Disabled(len(a.dhcpHistory.Entries) == 0 || a.busyNow())
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("dhcp-history") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("dhcp-history") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -366,7 +367,7 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow, rawCoun
 			quickChip(c, "末页", a.DHCPHist.Page >= pages-1, func() { a.DHCPHist.Page = pages - 1 })
 		}
 	}
-	panelHeader(c, "DHCP 自动获取记录", 0, headerRight, func() {
+	panelHeader(c, tr("dhcp.list.title"), 0, headerRight, func() {
 		headerCell := func(label string, width float32) {
 			ui.Text(c, label).Width(width).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
 		}
@@ -465,8 +466,8 @@ func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "备注:").FontSize(hintSize).TextColor(colLabel)
 				inlineField(c, &a.DHCPHist.NoteText, 320, rowH-4, bodySize).Grow(1)
-				primaryButton(c, "保存备注", 84, func() { a.saveDHCPNote(row) }).Disabled(a.busyNow())
-				button(c, "取消", 64, func() { a.cancelDHCPNoteEdit() })
+				primaryButton(c, tr("dhcp.save_note"), 84, func() { a.saveDHCPNote(row) }).Disabled(a.busyNow())
+				button(c, tr("common.cancel"), 64, func() { a.cancelDHCPNoteEdit() })
 			})
 		}
 	})

@@ -15,11 +15,12 @@ import (
 // unified footer bar and status bar used across all other windows.
 func (a *App) AdvancedView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	if a.Adv.Tab != a.Adv.LastTab {
 		a.Adv.Draft = AddressRow{}
 		a.Adv.LastTab = a.Adv.Tab
 	}
-	tabTitles := []string{"IP 地址列表", "网关地址列表", "DNS 服务器列表", "跃点数与系统维护"}
+	tabTitles := []string{tr("advanced.panel.ip"), tr("advanced.panel.gateway"), tr("advanced.panel.dns"), tr("advanced.panel.other")}
 	tabTitle := tabTitles[0]
 	if a.Adv.Tab >= 0 && a.Adv.Tab < len(tabTitles) {
 		tabTitle = tabTitles[a.Adv.Tab]
@@ -32,7 +33,7 @@ func (a *App) AdvancedView(c *ui.Context) {
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
-			ui.Tabs(c, &a.Adv.Tab, "IP 地址", "网关地址", "DNS 服务器", "其他功能").Height(34).FontSize(bodySize)
+			ui.Tabs(c, &a.Adv.Tab, tr("advanced.tab.ip"), tr("advanced.tab.gateway"), tr("advanced.tab.dns"), tr("advanced.tab.other")).Height(34).FontSize(bodySize)
 			panelHeader(c, tabTitle, 0, headerRight, func() {
 				ui.Scroll(c).Grow(1).Children(func() {
 					ui.Column(c).Gap(rowGap).Children(func() {
@@ -51,11 +52,11 @@ func (a *App) AdvancedView(c *ui.Context) {
 			}).Grow(1)
 		})
 		footerBar(c, func() {
-			hint(c, "「仅应用本页设置」仅写入当前页；「应用」应用全部配置")
+			hint(c, tr("advanced.hint"))
 			ui.Spacer(c).Grow(1)
-			button(c, "仅应用本页设置", 148, func() { a.advancedApply(true) }).Disabled(a.busyNow() || a.Adv.Tab == 3)
-			primaryButton(c, "应用", 96, func() { a.advancedApply(false) }).Disabled(a.busyNow())
-			button(c, "返回", 84, func() { a.closeWindow("advanced") })
+			button(c, tr("advanced.apply_page"), 148, func() { a.advancedApply(true) }).Disabled(a.busyNow() || a.Adv.Tab == 3)
+			primaryButton(c, tr("common.apply"), 96, func() { a.advancedApply(false) }).Disabled(a.busyNow())
+			button(c, tr("common.back"), 84, func() { a.closeWindow("advanced") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})

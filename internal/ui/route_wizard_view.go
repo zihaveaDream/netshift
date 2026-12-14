@@ -16,6 +16,7 @@ import (
 // code (RouteState, computeRoute/Assess, applyRouteWith and undo).
 func (a *App) RouteWizardView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.overviewEnsureSettings()
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
@@ -37,7 +38,7 @@ func (a *App) RouteWizardView(c *ui.Context) {
 }
 
 func (a *App) wizardHeader(c *ui.Context) {
-	panelHeader(c, "内网分流向导（默认保留现有出口）", 0, func() {
+	panelHeader(c, tr("wizard.title"), 0, func() {
 		labels := []string{"1 选择网卡与网段", "2 核对精确计划", "3 执行结果"}
 		for i, label := range labels {
 			fg, bg, border := colTextMuted, colSurfaceSubtle, colBorderSoft
@@ -396,9 +397,9 @@ func (a *App) wizardFooter(c *ui.Context) {
 	footerBar(c, func() {
 		switch a.Wizard.Step {
 		case 0:
-			button(c, "关闭", 84, func() { a.closeWindow("route-wizard") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("route-wizard") })
 			ui.Spacer(c).Grow(1)
-			primaryButton(c, "下一步：核对精确计划", 176, a.wizardPreparePlan).Disabled(a.busyNow() || a.Wizard.Reading)
+			primaryButton(c, tr("wizard.next"), 176, a.wizardPreparePlan).Disabled(a.busyNow() || a.Wizard.Reading)
 		case 1:
 			button(c, "返回修改", 96, func() {
 				a.Wizard.Step = 0
@@ -407,7 +408,7 @@ func (a *App) wizardFooter(c *ui.Context) {
 			button(c, "重新读取路由表", 132, a.wizardPreparePlan).Disabled(a.busyNow() || a.Wizard.Reading)
 			ui.Spacer(c).Grow(1)
 			button(c, "打开专业模式", 108, func() { a.openRoute() })
-			primaryButton(c, "确认执行", 104, a.wizardConfirmApply).Disabled(a.busyNow() || a.Wizard.Reading || a.Wizard.Err != "" || a.Wizard.review == nil)
+			primaryButton(c, tr("wizard.confirm"), 104, a.wizardConfirmApply).Disabled(a.busyNow() || a.Wizard.Reading || a.Wizard.Err != "" || a.Wizard.review == nil)
 		default:
 			button(c, "再做一次", 96, func() {
 				a.Wizard.Step = 0
@@ -415,7 +416,7 @@ func (a *App) wizardFooter(c *ui.Context) {
 			})
 			button(c, "打开专业模式（撤销/详情）", 192, func() { a.openRoute() })
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("route-wizard") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("route-wizard") })
 		}
 	})
 }

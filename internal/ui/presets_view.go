@@ -81,6 +81,7 @@ func (a *App) loadIntoEditor(p model.Profile) {
 // the right, dedicated action bar and status bar at the bottom.
 func (a *App) PresetsView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.ensureProfilePrefs()
 	a.ensureRecommendations()
 	if a.Pre.TypeFilter == "" {
@@ -99,14 +100,14 @@ func (a *App) PresetsView(c *ui.Context) {
 			a.presetsEditorPanel(c)
 		})
 		footerBar(c, func() {
-			button(c, "重新加载方案", 122, a.reloadProfiles).Disabled(a.busyNow())
-			button(c, "载入到主界面", 122, a.loadEditorIntoMain).Disabled(a.busyNow())
-			dangerButton(c, "删除当前方案", 122, a.deleteCurrentProfile).Disabled(a.busyNow())
+			button(c, tr("presets.reload"), 122, a.reloadProfiles).Disabled(a.busyNow())
+			button(c, tr("presets.load_main"), 122, a.loadEditorIntoMain).Disabled(a.busyNow())
+			dangerButton(c, tr("presets.delete"), 122, a.deleteCurrentProfile).Disabled(a.busyNow())
 			ui.Spacer(c).Grow(1)
-			button(c, "保存方案修改", 122, func() { a.saveEditor(false) }).Disabled(a.busyNow())
-			button(c, "另存为新方案", 122, func() { a.saveEditor(true) }).Disabled(a.busyNow())
-			primaryButton(c, "应用以上配置", 126, a.applyEditor).Disabled(a.busyNow())
-			button(c, "关闭", 70, func() { a.closeWindow("presets") })
+			button(c, tr("presets.save"), 122, func() { a.saveEditor(false) }).Disabled(a.busyNow())
+			button(c, tr("presets.save_as"), 122, func() { a.saveEditor(true) }).Disabled(a.busyNow())
+			primaryButton(c, tr("presets.apply"), 126, a.applyEditor).Disabled(a.busyNow())
+			button(c, tr("common.close"), 70, func() { a.closeWindow("presets") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -200,19 +201,19 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 	headerRight := func() {
 		pill(c, fmt.Sprintf("%d", len(list)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 	}
-	panelHeader(c, "方案列表", 276, headerRight, func() {
-		searchField(c, &a.Pre.Query, "方案、地点、IP、DNS 或备注")
+	panelHeader(c, tr("presets.list.title"), 276, headerRight, func() {
+		searchField(c, &a.Pre.Query, tr("presets.search"))
 		ui.Row(c).Height(24).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Checkbox(c, &a.Pre.OnlyFavorites, "只看收藏").FontSize(hintSize)
-			ui.Checkbox(c, &a.Pre.OnlyPinned, "只看置顶").FontSize(hintSize)
+			ui.Checkbox(c, &a.Pre.OnlyFavorites, tr("presets.only_favorites")).FontSize(hintSize)
+			ui.Checkbox(c, &a.Pre.OnlyPinned, tr("presets.only_pinned")).FontSize(hintSize)
 		})
 		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Select(c, &a.Pre.TypeFilter, profileTypeFilters).Width(104).Height(22).FontSize(hintSize)
-			ui.Checkbox(c, &a.Pre.GroupByLocation, "按地点分组").FontSize(hintSize)
+			ui.Checkbox(c, &a.Pre.GroupByLocation, tr("presets.group_by_location")).FontSize(hintSize)
 		})
 		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Select(c, &a.Pre.RecSources.AdapterTypeFilter, profileAdapterTypeFilters).Width(132).Height(22).FontSize(hintSize)
-			hint(c, "按本地网卡关联")
+			hint(c, tr("presets.local_adapter_link"))
 		})
 		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
 			sel := ui.Select(c, &a.Pre.SortLabel, profileSortLabels).Grow(1).Height(22).FontSize(hintSize)
@@ -221,42 +222,42 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 			}
 		})
 		if a.Pre.PrefsErr != "" {
-			note(c, "预设偏好问题："+a.Pre.PrefsErr)
+			note(c, trf("presets.prefs_error", map[string]string{"error": a.Pre.PrefsErr}))
 		}
 		if a.Pre.BatchMode {
 			ui.Row(c).Height(30).Gap(4).AlignItems(ui.Center).Children(func() {
-				textField(c, &a.Pre.BatchLocation, 0).Grow(1).Placeholder("新地点")
-				quickChip(c, "应用到已选", a.busyNow(), a.applyBatchLocation)
-				quickChip(c, "取消批量", false, a.toggleBatchMode)
+				textField(c, &a.Pre.BatchLocation, 0).Grow(1).Placeholder(tr("presets.batch_location"))
+				quickChip(c, tr("presets.apply_selected"), a.busyNow(), a.applyBatchLocation)
+				quickChip(c, tr("presets.cancel_batch"), false, a.toggleBatchMode)
 			})
-			hint(c, fmt.Sprintf("批量改地点：已选 %d 个方案，点击方案名称勾选或取消", a.batchCheckedCount()))
+			hint(c, trf("presets.batch_hint", map[string]string{"count": strconv.Itoa(a.batchCheckedCount())}))
 		} else {
 			ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
-				favLabel := "收藏"
+				favLabel := tr("presets.favorite")
 				if a.selectedSavedProfile() != "" && a.profilePref(a.selectedSavedProfile()).Favorite {
-					favLabel = "取消收藏"
+					favLabel = tr("presets.unfavorite")
 				}
-				pinLabel := "置顶"
+				pinLabel := tr("presets.pin")
 				if a.selectedSavedProfile() != "" && a.profilePref(a.selectedSavedProfile()).Pinned {
-					pinLabel = "取消置顶"
+					pinLabel = tr("presets.unpin")
 				}
 				quickChip(c, favLabel, a.busyNow(), a.toggleFavoriteSelected)
 				quickChip(c, pinLabel, a.busyNow(), a.togglePinnedSelected)
-				quickChip(c, "复制方案", a.busyNow(), a.copySelectedProfile)
+				quickChip(c, tr("presets.copy"), a.busyNow(), a.copySelectedProfile)
 			})
 			ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
-				quickChip(c, "批量改地点", a.busyNow(), a.toggleBatchMode)
-				quickChip(c, "上移", a.busyNow(), func() { a.moveSelectedProfile(-1) })
-				quickChip(c, "下移", a.busyNow(), func() { a.moveSelectedProfile(1) })
+				quickChip(c, tr("presets.batch_location_action"), a.busyNow(), a.toggleBatchMode)
+				quickChip(c, tr("presets.move_up"), a.busyNow(), func() { a.moveSelectedProfile(-1) })
+				quickChip(c, tr("presets.move_down"), a.busyNow(), func() { a.moveSelectedProfile(1) })
 			})
 		}
 		ui.Scroll(c).Grow(1).Children(func() {
 			if len(list) == 0 {
 				ui.Column(c).PaddingY(16).Gap(4).Children(func() {
 					if strings.TrimSpace(a.Pre.Query) != "" || (a.Pre.TypeFilter != "" && a.Pre.TypeFilter != "全部类型") || a.Pre.OnlyFavorites || a.Pre.OnlyPinned || (a.Pre.RecSources.AdapterTypeFilter != "" && a.Pre.RecSources.AdapterTypeFilter != profileAdapterTypeAll) {
-						hint(c, "没有匹配当前筛选条件的方案。")
+						hint(c, tr("presets.empty_filter"))
 					} else {
-						hint(c, "还没有保存的方案。填好右侧配置后点「另存为新方案」。")
+						hint(c, tr("presets.empty"))
 					}
 				})
 				return
@@ -305,20 +306,20 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 							ui.Text(c, p.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
 								SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 							if pref.Favorite {
-								ui.Text(c, "★ 收藏").FontSize(hintSize).TextColor(colWarn).SingleLine()
+								ui.Text(c, tr("presets.favorite_badge")).FontSize(hintSize).TextColor(colWarn).SingleLine()
 							}
 							if pref.Pinned {
-								ui.Text(c, "↑ 置顶").FontSize(hintSize).TextColor(colAccent).SingleLine()
+								ui.Text(c, tr("presets.pinned_badge")).FontSize(hintSize).TextColor(colAccent).SingleLine()
 							}
 						})
 						ui.Text(c, profileSubtitle(p)).FontSize(hintSize).TextColor(colTextMuted).
 							SingleLine().Ellipsis("…").MinWidth(0)
 						if pref.Note != "" {
-							ui.Text(c, "备注："+pref.Note).FontSize(hintSize).TextColor(colTextMuted).
+							ui.Text(c, trf("presets.note_prefix", map[string]string{"note": pref.Note})).FontSize(hintSize).TextColor(colTextMuted).
 								SingleLine().Ellipsis("…").MinWidth(0)
 						}
 						if peers := dups[p.Name]; len(peers) > 0 {
-							ui.Text(c, "重复配置：与 "+strings.Join(peers, "、")+" 相同").FontSize(hintSize).TextColor(colWarn).
+							ui.Text(c, trf("presets.duplicate_prefix", map[string]string{"peers": strings.Join(peers, "、")})).FontSize(hintSize).TextColor(colWarn).
 								SingleLine().Ellipsis("…").MinWidth(0)
 						}
 					})
@@ -400,7 +401,7 @@ func profileSubtitle(p model.Profile) string {
 func (a *App) presetsEditorPanel(c *ui.Context) {
 	// The lists' entry sits in the card's title bar, so it is in view at the
 	// window's default size without scrolling; the body below scrolls.
-	panelHeader(c, "待应用的配置信息", 0, func() {
+	panelHeader(c, tr("presets.editor.title"), 0, func() {
 		button(c, a.presetRecommendToggleLabel(), 88, a.togglePresetRecommendations)
 		button(c, a.presetListsToggleLabel(), 112, a.togglePresetLists)
 	}, func() {
@@ -409,18 +410,18 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 				if a.Pre.RecOpen {
 					a.presetRecommendPanel(c)
 				}
-				formRow(c, "方案名:", func() {
-					textField(c, &a.Pre.Name, 0).Grow(1).Placeholder("例如 办公室")
+				formRow(c, tr("presets.name"), func() {
+					textField(c, &a.Pre.Name, 0).Grow(1).Placeholder(tr("presets.name_placeholder"))
 				})
-				formRow(c, "项目地点:", func() {
-					textField(c, &a.Pre.Location, 0).Grow(1).Placeholder("例如 北京-XX")
-					button(c, "继承同地点配置", 136, a.inheritFromLocation)
+				formRow(c, tr("presets.location"), func() {
+					textField(c, &a.Pre.Location, 0).Grow(1).Placeholder(tr("presets.location_placeholder"))
+					button(c, tr("presets.inherit"), 136, a.inheritFromLocation)
 				})
 				ui.Divider(c)
 				ui.RadioGroup(c, func() {
-					ui.Radio(c, &a.Pre.Edit.Mode, formAddressAuto, "自动获取地址").FontSize(bodySize)
-					ui.Radio(c, &a.Pre.Edit.Mode, formAddressManual, "使用以下地址").FontSize(bodySize)
-					ui.Radio(c, &a.Pre.Edit.Mode, formAddressKeep, "地址保持不变").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, formAddressAuto, tr("main.ipv4.auto")).FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, formAddressManual, tr("main.ipv4.manual")).FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, formAddressKeep, tr("main.ipv4.keep")).FontSize(bodySize)
 				}).Row().Gap(colGap)
 				auto := a.Pre.Edit.Mode != formAddressManual
 				// editMono and editText bind a field of the form; onInput runs
@@ -439,24 +440,24 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 						textField(c, value, 0).Grow(1).Placeholder(ph)
 					})
 				}
-				editMono("IP 地址:", &a.Pre.Edit.IP, auto, "192.168.1.10", a.pushAddress)
-				editMono("子网掩码:", &a.Pre.Edit.Mask, auto, "255.255.255.0", a.pushAddress)
-				editMono("默认网关:", &a.Pre.Edit.Gateway, auto, "192.168.1.1", a.pushGateway)
+				editMono(tr("main.ipv4.ip"), &a.Pre.Edit.IP, auto, "192.168.1.10", a.pushAddress)
+				editMono(tr("main.ipv4.mask"), &a.Pre.Edit.Mask, auto, "255.255.255.0", a.pushAddress)
+				editMono(tr("main.ipv4.gateway"), &a.Pre.Edit.Gateway, auto, "192.168.1.1", a.pushGateway)
 				// The DNS servers are chosen apart from the address, as on the main
 				// window: a form that carries no choice shows automatic, which is
 				// what the old records meant.
 				ui.RadioGroup(c, func() {
-					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeAuto, "自动获取 DNS").FontSize(bodySize)
-					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeManual, "使用以下 DNS").FontSize(bodySize)
-					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeKeep, "DNS 保持不变").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeAuto, tr("main.ipv4.dns_auto")).FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeManual, tr("main.ipv4.dns_manual")).FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.DNSMode, model.ModeKeep, tr("main.ipv4.dns_keep")).FontSize(bodySize)
 				}).Row().Gap(colGap)
 				dnsOff := a.Pre.Edit.DNSChoice() != model.ModeManual
-				editMono("首选 DNS:", &a.Pre.Edit.DNS1, dnsOff, "192.168.1.1", a.pushDNS)
-				editMono("备用 DNS:", &a.Pre.Edit.DNS2, dnsOff, "8.8.8.8", a.pushDNS)
+				editMono(tr("main.ipv4.dns1"), &a.Pre.Edit.DNS1, dnsOff, "192.168.1.1", a.pushDNS)
+				editMono(tr("main.ipv4.dns2"), &a.Pre.Edit.DNS2, dnsOff, "8.8.8.8", a.pushDNS)
 				ui.Divider(c)
-				editText("计算机名:", &a.Pre.Edit.Computer, "可选，留空不修改")
-				editText("工作组:", &a.Pre.Edit.Workgroup, "可选，留空不修改")
-				editMono("MAC 地址:", &a.Pre.Edit.MAC, false, "可选，AA-BB-CC-DD-EE-FF", nil)
+				editText(tr("main.computer.name"), &a.Pre.Edit.Computer, "可选，留空不修改")
+				editText(tr("main.computer.workgroup"), &a.Pre.Edit.Workgroup, "可选，留空不修改")
+				editMono(tr("main.mac.label"), &a.Pre.Edit.MAC, false, "可选，AA-BB-CC-DD-EE-FF", nil)
 				ui.Divider(c)
 				// The advanced lists come last, so expanding them moves nothing
 				// above and the scroll takes up the extra height; the entry button
@@ -469,12 +470,12 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 					a.presetLists(c)
 				}
 				ui.Divider(c)
-				formRow(c, "备注:", func() {
-					textField(c, &a.Pre.Note, 0).Grow(1).Placeholder("可选，仅本机预设备注")
+				formRow(c, tr("presets.note"), func() {
+					textField(c, &a.Pre.Note, 0).Grow(1).Placeholder(tr("presets.note_placeholder"))
 				})
-				formRow(c, "颜色标签:", func() {
+				formRow(c, tr("presets.color"), func() {
 					ui.Select(c, &a.Pre.ColorLabel, profileColorLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
-					button(c, "保存备注标签", 112, a.saveNoteTagSelected)
+					button(c, tr("presets.save_note"), 112, a.saveNoteTagSelected)
 				})
 			})
 		})

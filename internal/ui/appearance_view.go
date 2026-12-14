@@ -15,6 +15,7 @@ func (a *App) AppearanceView(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
+				a.appearanceLanguagePanel(c)
 				panel(c, "主题与配色", 0, func() {
 					theme := a.Appearance.Draft.EffectiveTheme()
 					ui.RadioGroup(c, func() {

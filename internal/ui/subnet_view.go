@@ -17,6 +17,7 @@ import (
 // is pure local math and never queries or probes the network.
 func (a *App) SubnetView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.ensureSubnetRecent()
 	setPrefix := func(p int) {
 		if p < 0 {
@@ -42,7 +43,7 @@ func (a *App) SubnetView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "填入主界面掩码", 140, func() {
+			button(c, tr("subnet.fill_main"), 140, func() {
 				if a.Sub.Info.Mask == "" {
 					a.setStatus("✗ 当前没有有效子网掩码")
 					return
@@ -51,7 +52,7 @@ func (a *App) SubnetView(c *ui.Context) {
 				a.Form.Mask = a.Sub.Info.Mask
 				a.setStatus("✓ 已将掩码 " + a.Sub.Info.Mask + " 填入主界面（保留当前地址模式与草稿）")
 			})
-			button(c, "复制主机范围", 126, func() {
+			button(c, tr("subnet.copy_hosts"), 126, func() {
 				text := a.Sub.Info.Range()
 				if text == "" {
 					a.setStatus("✗ 没有可复制的主机范围")
@@ -61,14 +62,14 @@ func (a *App) SubnetView(c *ui.Context) {
 				a.setStatus("✓ 已复制主机范围 " + text)
 			})
 			ui.Spacer(c).Grow(1)
-			button(c, "退出到主界面", 126, func() { a.closeWindow("subnet") })
+			button(c, tr("subnet.exit_main"), 126, func() { a.closeWindow("subnet") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
 }
 
 func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
-	panel(c, "主机信息（IPv4 / 掩码联动）", 0, func() {
+	panel(c, tr("subnet.main.title"), 0, func() {
 		formRow(c, "IP / CIDR:", func() {
 			in := monoField(c, &a.Sub.IP, 0).Grow(1).Placeholder("如 192.168.1.10 或 192.168.1.10/24")
 			if in.Changed() {
@@ -129,7 +130,7 @@ func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
 			hint(c, a.Sub.Note)
 		}
 	})
-	panel(c, "计算结果", 0, func() {
+	panel(c, tr("subnet.result.title"), 0, func() {
 		result := func(label, value string) {
 			ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, label).Width(labelW).FontSize(bodySize).TextColor(colLabel).SingleLine()
@@ -150,7 +151,7 @@ func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
 }
 
 func (a *App) subnetRelationPanel(c *ui.Context) {
-	panelHeader(c, "同网段与归属", 0, func() {
+	panelHeader(c, tr("subnet.relation.title"), 0, func() {
 		quickChip(c, "当前网段→A", a.Sub.Info.Network == "", func() {
 			a.Sub.PairA = subnetInfoCIDR(a.Sub.Info)
 		}).Tooltip("把当前计算结果的网段填入下方网段 A")
@@ -221,13 +222,13 @@ func (a *App) subnetRelationPanel(c *ui.Context) {
 }
 
 func (a *App) subnetSplitPanel(c *ui.Context) {
-	panel(c, "拆分子网（有界输出）", 0, func() {
+	panel(c, tr("subnet.split.title"), 0, func() {
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "目标前缀:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			if monoField(c, &a.Sub.SplitPrefixText, 72).Placeholder("如 26").Changed() {
 				a.Sub.clearSplit()
 			}
-			primaryButton(c, "拆分网段", 104, func() { a.subnetSplit() }).Disabled(a.Sub.Info.Network == "")
+			primaryButton(c, tr("subnet.split.run"), 104, func() { a.subnetSplit() }).Disabled(a.Sub.Info.Network == "")
 			ui.Spacer(c).Grow(1)
 			if a.Sub.Info.Network != "" {
 				hint(c, "当前 /"+strconv.Itoa(a.Sub.Info.Prefix))
@@ -264,7 +265,7 @@ func (a *App) subnetSplitPanel(c *ui.Context) {
 }
 
 func (a *App) subnetRangePanel(c *ui.Context) {
-	panel(c, "范围转 CIDR", 0, func() {
+	panel(c, tr("subnet.range.title"), 0, func() {
 		formRowW(c, "起始 IP:", labelWNarrow, func() {
 			if monoField(c, &a.Sub.RangeStart, 0).Grow(1).Placeholder("如 10.0.0.1").Changed() {
 				a.Sub.clearRange()
@@ -276,7 +277,7 @@ func (a *App) subnetRangePanel(c *ui.Context) {
 			}
 		})
 		actionRow(c, func() {
-			primaryButton(c, "转换为 CIDR", 124, func() { a.subnetConvertRange() })
+			primaryButton(c, tr("subnet.range.run"), 124, func() { a.subnetConvertRange() })
 			if len(a.Sub.RangeCIDRs) > 0 && a.Sub.RangeNote != "" {
 				hint(c, a.Sub.RangeNote)
 			}
@@ -294,12 +295,12 @@ func (a *App) subnetRangePanel(c *ui.Context) {
 }
 
 func (a *App) subnetRecentPanel(c *ui.Context) {
-	panelHeader(c, "最近记录", 0, func() {
+	panelHeader(c, tr("subnet.recent.title"), 0, func() {
 		pill(c, fmt.Sprintf("%d/%d", len(a.Sub.Recent), subnetRecentDisplayMax), colTextMuted, colSurfaceSubtle, colBorderSoft)
-		quickChip(c, "清空最近", len(a.Sub.Recent) == 0 || a.busyNow(), func() { a.clearSubnetRecent() })
+		quickChip(c, tr("subnet.clear_recent"), len(a.Sub.Recent) == 0 || a.busyNow(), func() { a.clearSubnetRecent() })
 	}, func() {
 		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-			button(c, "记录当前计算", 124, func() { a.subnetRecordCalc() }).Disabled(a.Sub.Info.Network == "")
+			button(c, tr("subnet.record_current"), 124, func() { a.subnetRecordCalc() }).Disabled(a.Sub.Info.Network == "")
 			hint(c, fmt.Sprintf("拆分和范围转换会自动记录。网段对比请点「记录关系」。最多保留 %d 条。", subnetRecentDisplayMax))
 		})
 		if a.Sub.RecentErr != "" {

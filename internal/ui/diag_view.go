@@ -11,6 +11,7 @@ import (
 // gateway / DNS / internet reachability + custom TCP port tester.
 func (a *App) DiagView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	ad := a.currentAdapter()
 	gw := firstOr(ad.Gateways)
 	headerRight := func() {
@@ -22,17 +23,17 @@ func (a *App) DiagView(c *ui.Context) {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				a.localDiagnosticPanel(c)
-				panelHeader(c, "基础连通性诊断（默认网关 / DNS / 公网）", 0, headerRight, func() {
+				panelHeader(c, tr("diag.basic.title"), 0, headerRight, func() {
 					hint(c, a.diagnosticContext())
-					pairRow(c, "DNS 域名:", func() {
+					pairRow(c, tr("diag.dns"), func() {
 						textField(c, &a.Diag.DNSArg, 0).Grow(1).Placeholder("www.baidu.com")
-					}, "外网 IP:", 64, func() {
+					}, tr("diag.internet"), 64, func() {
 						textField(c, &a.Diag.InternetArg, 0).Grow(1).Placeholder("223.5.5.5")
 					})
 					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 						hint(c, fmt.Sprintf("当前网卡：%s    检测网关：%s", emptyDash(ad.Name), emptyDash(gw)))
 						ui.Spacer(c).Grow(1)
-						primaryButton(c, "一键开始诊断", 128, a.runBasicDiag).Disabled(a.Diag.Running)
+						primaryButton(c, tr("diag.run"), 128, a.runBasicDiag).Disabled(a.Diag.Running)
 					})
 					ui.Divider(c)
 					if len(a.Diag.Report.Items) == 0 {
@@ -56,13 +57,13 @@ func (a *App) DiagView(c *ui.Context) {
 					}
 				})
 
-				panel(c, "TCP 端口连通探测", 0, func() {
+				panel(c, tr("diag.tcp.title"), 0, func() {
 					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "目标主机:").Width(72).FontSize(bodySize).TextColor(colLabel).SingleLine()
+						ui.Text(c, tr("diag.host")).Width(72).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						textField(c, &a.Diag.PortHost, 0).Grow(1).Placeholder("IP 或域名，如 192.168.1.1")
-						ui.Text(c, "端口:").Width(42).FontSize(bodySize).TextColor(colLabel).SingleLine()
+						ui.Text(c, tr("diag.port")).Width(42).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						textField(c, &a.Diag.PortNum, 76).Placeholder("80")
-						button(c, "探测端口", 96, func() {
+						button(c, tr("diag.probe"), 96, func() {
 							a.runPortProbe(a.Diag.PortHost, parsePortText(a.Diag.PortNum))
 						}).Disabled(a.Diag.PortRunning)
 					})
@@ -107,12 +108,12 @@ func (a *App) DiagView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "清空探测记录", 118, func() {
+			button(c, tr("diag.clear"), 118, func() {
 				a.Diag.PortResults = nil
 				a.setStatus("已清空端口探测记录")
 			}).Disabled(len(a.Diag.PortResults) == 0)
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("diag") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("diag") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.Diag.Running || a.Diag.PortRunning)
 	})

@@ -88,6 +88,7 @@ func (a *App) quickFillRow(c *ui.Context, auto, dnsOff bool) {
 // failure protection: the lists change only after the file write succeeds.
 func (a *App) QuickFillView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.ensureQuickFill()
 	q := &a.work.Quick
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
@@ -208,7 +209,7 @@ func (a *App) QuickFillView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("quickfill") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("quickfill") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})

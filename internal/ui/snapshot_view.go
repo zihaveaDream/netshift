@@ -131,6 +131,7 @@ func (a *App) snapshotLocationOptions(histories []*model.AdapterHistory) []strin
 // of a plan, of a note, and of the exit.
 func (a *App) SnapshotHistoryView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	histories := a.snapshotHistories()
 	if a.Snap.Adapter != "" && a.Snap.Adapter != snapshotFilterAllAdapters && !a.snapshotAdapterKnown(histories, a.Snap.Adapter) {
 		a.Snap.Adapter = snapshotFilterAllAdapters
@@ -155,12 +156,12 @@ func (a *App) SnapshotHistoryView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "刷新", 84, a.refreshSnapshots).Disabled(a.busyNow() || a.ApplyBusy())
+			button(c, tr("common.refresh"), 84, a.refreshSnapshots).Disabled(a.busyNow() || a.ApplyBusy())
 			if len(pending) > 0 {
-				button(c, "全部保留", 96, func() { a.keepAllSnapshots() }).Disabled(a.busyNow())
+				button(c, tr("snapshot.keep_all"), 96, func() { a.keepAllSnapshots() }).Disabled(a.busyNow())
 			}
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("snapshots") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("snapshots") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -216,7 +217,7 @@ func (a *App) snapshotRowOf(rows []snapshotRow, id string) snapshotRow {
 // the confirmation instead.
 func (a *App) snapshotPendingPanel(c *ui.Context, pending []*model.Snapshot) {
 	now := a.clock()
-	panelHeader(c, "临时配置与倒计时", 0, func() {
+	panelHeader(c, tr("snapshot.temp.title"), 0, func() {
 		if n := a.Snap.UnfinishedAtStart; n > 0 {
 			pill(c, fmt.Sprintf("上次运行未完成 %d 项", n), colWarn, colWarnBg, colWarnBorder)
 		}
@@ -253,7 +254,7 @@ func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time
 			ui.Text(c, "⚠ 上次运行未完成，不会自动恢复").FontSize(hintSize).TextColor(colDanger).SingleLine().
 				Tooltip("这项临时配置来自上次运行，本次只提示；请选择恢复或保留")
 			quickChip(c, "保留", false, func() { _ = a.KeepRestore(s.ID) })
-			dangerButton(c, "立即恢复", 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, false) }).Disabled(a.busyNow())
+			dangerButton(c, tr("snapshot.restore_now"), 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, false) }).Disabled(a.busyNow())
 			return
 		}
 		if plan.Held != "" {
@@ -264,9 +265,9 @@ func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time
 			ui.Text(c, "⚠ "+reason).FontSize(hintSize).TextColor(colDanger).SingleLine().MinWidth(0).Tooltip(plan.Held)
 			if strings.HasPrefix(plan.Held, "恢复失败") || strings.HasPrefix(plan.Held, "回读") {
 				// A failed or unverified restore: the retry runs the same checks.
-				primaryButton(c, "重试", 64, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, false) }).Disabled(a.busyNow())
+				primaryButton(c, tr("snapshot.retry"), 64, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, false) }).Disabled(a.busyNow())
 			} else {
-				primaryButton(c, "确认恢复", 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, true) }).Disabled(a.busyNow())
+				primaryButton(c, tr("snapshot.confirm_restore"), 92, func() { a.restoreSnapshotRecord(s.ID, snapshotSourceRestore, true) }).Disabled(a.busyNow())
 			}
 			quickChip(c, "保留", false, func() { _ = a.KeepRestore(s.ID) })
 			return
@@ -326,7 +327,7 @@ func (a *App) snapshotTimelinePanel(c *ui.Context, histories []*model.AdapterHis
 			quickChip(c, "末页", a.Snap.Page >= pages-1, func() { a.Snap.Page = pages - 1 })
 		}
 	}
-	panelHeader(c, "配置历史（按网卡 GUID 记录）", 0, headerRight, func() {
+	panelHeader(c, tr("snapshot.history.title"), 0, headerRight, func() {
 		if a.Snap.Adapter == "" {
 			a.Snap.Adapter = snapshotFilterAllAdapters
 		}
@@ -504,7 +505,7 @@ func (a *App) snapshotPlanEditor(c *ui.Context, rec *model.Snapshot) {
 				a.setStatus("✗ 设定临时配置失败：" + err.Error())
 			}
 		})
-		button(c, "取消", 64, func() { a.Snap.PlanID = "" })
+		button(c, tr("common.cancel"), 64, func() { a.Snap.PlanID = "" })
 	})
 }
 
@@ -514,7 +515,7 @@ func (a *App) snapshotNoteEditor(c *ui.Context, rec *model.Snapshot) {
 		Background(colSurface).Border(1, colInfoBorder).Radius(ctrlRadius).Children(func() {
 		ui.Text(c, "备注:").FontSize(hintSize).TextColor(colLabel).SingleLine()
 		ui.TextInput(c, &a.Snap.NoteText).Height(rowH - 4).FontSize(bodySize).Grow(1).Placeholder("如：客户现场临时地址，离开前恢复")
-		primaryButton(c, "保存", 64, func() {
+		primaryButton(c, tr("common.save"), 64, func() {
 			id := a.Snap.NoteID
 			a.Snap.NoteID = ""
 			if err := a.SetSnapshotNote(id, a.Snap.NoteText); err != nil {
@@ -523,7 +524,7 @@ func (a *App) snapshotNoteEditor(c *ui.Context, rec *model.Snapshot) {
 				a.setStatus("✓ 备注已保存")
 			}
 		})
-		button(c, "取消", 64, func() { a.Snap.NoteID = "" })
+		button(c, tr("common.cancel"), 64, func() { a.Snap.NoteID = "" })
 	})
 }
 
