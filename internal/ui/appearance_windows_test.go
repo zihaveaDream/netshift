@@ -109,7 +109,7 @@ func TestWindowPlacementCrossScreenMixedDPIAndMultiWindowSwitching(t *testing.T)
 	resetAppearanceForTest(t)
 	primary := displayArea{X: 0, Y: 0, W: 1920, H: 1040, Scale: 1.0, Primary: true}
 	secondary := displayArea{X: 1920, Y: 0, W: 1706, H: 920, Scale: 1.5, Label: "4K"}
-	app := New(t.TempDir(), "test")
+	app := newAppearanceTestApp(t, t.TempDir())
 	app.Appearance.displays = func() []displayArea { return []displayArea{primary, secondary} }
 	app.Appearance.probeSystem = func() (bool, bool) { return false, false }
 	if err := app.LoadAppearance(); err != nil {
@@ -188,7 +188,7 @@ func (f *fakePlacedWindow) IsMinimized() bool { return f.minimized }
 
 func TestWindowPlacementReclampOpenWindowsAndShutdownFlush(t *testing.T) {
 	resetAppearanceForTest(t)
-	app := New(t.TempDir(), "test")
+	app := newAppearanceTestApp(t, t.TempDir())
 	app.Appearance.probeSystem = func() (bool, bool) { return false, false }
 	if err := app.LoadAppearance(); err != nil {
 		t.Fatal(err)

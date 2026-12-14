@@ -19,6 +19,17 @@ func resetAppearanceForTest(t *testing.T) {
 	t.Cleanup(func() { applyAppearanceTokens(model.AppearanceSettings{}, false, false) })
 }
 
+// newAppearanceTestApp creates an app whose native theme source is recorded
+// locally instead of calling into mygo's main-thread loop (which is not
+// running in unit tests).
+func newAppearanceTestApp(t *testing.T, dir string) *App {
+	t.Helper()
+	app := New(dir, "test")
+	app.Appearance.setNativeSource = func(string) {}
+	t.Cleanup(func() { delete(mainWindowFitStates, app) })
+	return app
+}
+
 func TestAppearanceTokensModesAndRepeatedSwitching(t *testing.T) {
 	resetAppearanceForTest(t)
 	lightBg := colBackground
@@ -104,7 +115,7 @@ func TestAppearanceViewPreviewApplyPersistAndRestoreDefaults(t *testing.T) {
 	if err := st.SaveSettings(initial); err != nil {
 		t.Fatal(err)
 	}
-	app := New(dir, "test")
+	app := newAppearanceTestApp(t, dir)
 	app.Appearance.probeSystem = func() (bool, bool) { return true, false }
 	if err := app.LoadAppearance(); err != nil {
 		t.Fatal(err)
@@ -186,7 +197,7 @@ func TestAppearanceViewPreviewApplyPersistAndRestoreDefaults(t *testing.T) {
 
 func TestAppearanceSaveFailureKeepsPreviousLookAndDraft(t *testing.T) {
 	resetAppearanceForTest(t)
-	app := New(t.TempDir(), "test")
+	app := newAppearanceTestApp(t, t.TempDir())
 	if err := app.LoadAppearance(); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +230,7 @@ func TestAppearanceSaveFailureKeepsPreviousLookAndDraft(t *testing.T) {
 
 func TestAppearanceFollowsSystemThemeChangesOnlyWhenSelected(t *testing.T) {
 	resetAppearanceForTest(t)
-	app := New(t.TempDir(), "test")
+	app := newAppearanceTestApp(t, t.TempDir())
 	dark := true
 	hc := false
 	app.Appearance.probeSystem = func() (bool, bool) { return dark, hc }
@@ -262,7 +273,7 @@ func TestAppearanceCorruptAndNewerSettingsAreProtected(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, store.SettingsFile), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	app := New(dir, "test")
+	app := newAppearanceTestApp(t, dir)
 	if err := app.LoadAppearance(); err == nil || !strings.Contains(err.Error(), "已备份") {
 		t.Fatalf("corrupt load error = %v", err)
 	}
@@ -279,7 +290,7 @@ func TestAppearanceCorruptAndNewerSettingsAreProtected(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir2, store.SettingsFile), newer, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	app2 := New(dir2, "test")
+	app2 := newAppearanceTestApp(t, dir2)
 	if err := app2.LoadAppearance(); err == nil || !strings.Contains(err.Error(), "高于") {
 		t.Fatalf("newer load error = %v", err)
 	}

@@ -78,6 +78,9 @@ func main() {
 	}
 	wantW, wantH := app.IdealMainSize()
 	mygo.App.WhenReady(func() {
+		// mygo is ready now: re-read the real system theme and apply the
+		// saved source/tokens before the first window is created.
+		app.RefreshAppearanceAfterReady()
 		geom := app.MainWindowGeometry(wantW, wantH, 920, 580)
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     appTitle,
@@ -90,6 +93,11 @@ func main() {
 			MinHeight: geom.MinHeight,
 			Content:   ui.View(app.MainView),
 		})
+		// mygo treats X=0,Y=0 as "center on the primary display", which
+		// would lose a remembered top-left placement at the origin.
+		if geom.X == 0 && geom.Y == 0 && !geom.Maximized {
+			win.SetPosition(0, 0)
+		}
 		_ = win.SetIcon(assets.IconPNG)
 		app.HookMainWindow(win)
 		app.SetMainWindow(win)
@@ -103,24 +111,16 @@ func main() {
 	}
 }
 
-// fitWindowToAdapters widens the main window once the adapters are known and
-// the longest visible label needs more room than the width the window opened
-// with (the shell knows no adapter yet). It only grows, within the work area,
-// and leaves a window the user already resized alone.
+// fitWindowToAdapters widens a default first-open main window once the
+// adapters are known and the longest visible label needs more room than the
+// width the window opened with (the shell knows no adapter yet). A memorized,
+// moved/resized or maximized window is left alone; the grown width is
+// re-clamped and centered in the work area of the display it is on.
 func fitWindowToAdapters(win *mygo.Window, openedW, openedH int, app *appui.App) {
 	if win == nil || win.IsDestroyed() {
 		return
 	}
-	wantW, wantH := app.IdealMainSize()
-	w, h := app.FitMainWindowSize(wantW, wantH)
-	if w <= openedW {
-		return
-	}
-	curW, _ := win.Size()
-	if curW > openedW {
-		return
-	}
-	win.SetSize(w, maxInt(h, openedH))
+	app.FitMainWindowToAdapters(win, openedW, openedH)
 }
 
 func maxInt(a, b int) int {
