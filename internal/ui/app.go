@@ -511,6 +511,8 @@ type App struct {
 	confirmDataMove bool
 	// Transfer is the local backup and import preview window's state (transfer_state.go).
 	Transfer TransferState
+	// IPv6 is the IPv6 address and DNS window's state (ipv6_state.go).
+	IPv6 IPv6State
 
 	// work holds the main window's per-GUID drafts and responsive layout
 	// state, paste the smart paste preview, and keys the form undo stack.
