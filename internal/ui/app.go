@@ -2123,17 +2123,18 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 			InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}, Gateways: gateways}
 		a.submitPlan(applyJob{plan: pagePlan(ad, "网关页", configsvc.WriteGateways, configsvc.GatewayTarget(ad.Name, gateways), req)})
 	case 2:
-		var servers []string
-		for _, row := range a.Adv.DNS {
-			if v := strings.TrimSpace(row.Value); v != "" {
-				servers = append(servers, v)
-			}
+		servers := dnsRows(a.Adv.DNS)
+		// An explicit mode (including keep, auto with residual rows and
+		// manual with an empty list) is authoritative; only a legacy form
+		// with no recorded choice resolves from the list as before.
+		dnsMode := a.Form.DNSMode
+		if dnsMode == model.ModeLegacy {
+			dnsMode = (model.Profile{DNS: servers}).EffectiveDNSMode()
 		}
-		// The DNS page carries no mode control: resolve its legacy semantics
-		// explicitly (a list is manual, an empty one is automatic) so the
-		// request and target agree without ever turning manual-empty into
-		// automatic.
-		dnsMode := (model.Profile{DNS: servers}).EffectiveDNSMode()
+		if dnsMode == model.ModeKeep {
+			a.setStatus("✓ DNS 保持不变，未提交写入")
+			return
+		}
 		req := netcfg.Request{Adapter: ad.Name, AddressMode: model.ModeKeep, DNSMode: dnsMode,
 			InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}}
 		if dnsMode == model.ModeManual {

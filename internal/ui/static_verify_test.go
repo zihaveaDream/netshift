@@ -665,13 +665,16 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 		t.Errorf("gateway page status = %q", got)
 	}
 
-	// DNS page with servers in an order the adapter does not hold.
+	// DNS page with servers in an order the adapter does not hold. The mode
+	// is explicit (the old fixture relied on the machine's initial DNS state):
+	// manual with the listed servers.
 	app.Adv.Tab = 2
+	app.Form.DNSMode = model.ModeManual
 	app.Adv.DNS = []AddressRow{{Value: "223.5.5.5"}, {Value: "114.114.114.114"}}
 	ran = 0
-	oldDNSWrite := writeDNS
-	writeDNS = func(string, []string) ([]string, error) { ran++; return nil, nil }
-	t.Cleanup(func() { writeDNS = oldDNSWrite })
+	oldDNSRequestWrite := writeDNSRequest
+	writeDNSRequest = func(netcfg.Request) ([]string, error) { ran++; return nil, nil }
+	t.Cleanup(func() { writeDNSRequest = oldDNSRequestWrite })
 	app.applyCurrentPage(app.currentAdapter())
 	waitIdle(t, app)
 	if ran != 1 {
@@ -691,6 +694,7 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 	unreadDNS.DNSMode = netcfg.DNSConfig{}
 	useAdapters(app, []netcfg.Adapter{unreadDNS})
 	f.install(t, app, unreadDNS)
+	app.Form.DNSMode = model.ModeAuto
 	app.Adv.DNS = nil
 	app.applyCurrentPage(app.currentAdapter())
 	waitIdle(t, app)

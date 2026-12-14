@@ -59,8 +59,8 @@ func (f *fakeExecutor) exec() Executor {
 			f.ran = []string{"gw"}
 			return f.ran, f.writeErr
 		},
-		WriteDNS: func(name string, servers []string) ([]string, error) {
-			f.requests = append(f.requests, netcfg.Request{Adapter: name, DNS: servers})
+		WriteDNS: func(r netcfg.Request) ([]string, error) {
+			f.requests = append(f.requests, r)
 			f.ran = []string{"dns"}
 			return f.ran, f.writeErr
 		},
