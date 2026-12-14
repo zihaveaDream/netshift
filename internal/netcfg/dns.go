@@ -103,3 +103,60 @@ func serverTokens(s string) []string {
 	}
 	return out
 }
+
+// dnsConfigFromValues is the DNS source of an interface from what its
+// TCP/IP registry key holds — the servers set by hand (NameServer), the
+// servers DHCP handed out (DhcpNameServer), whether DHCP is enabled for the
+// address (EnableDHCP, 1) — and the servers the adapter is using right now
+// (effective). It is the configuration Windows goes by, read in process,
+// and it tells DHCP-with-manual-DNS from the rest:
+//
+//   - servers set by hand → manual, whatever the address mode; the servers
+//     are those, since they override anything from DHCP;
+//   - none set by hand, DHCP enabled → automatic: the servers come from DHCP
+//     (none yet before a lease);
+//   - none set by hand, DHCP disabled, DHCP delivered servers and those are
+//     exactly the ones in effect → automatic: a static address still asks
+//     DHCP for its servers (DHCP INFORM) and got an answer. The Dhcp values
+//     outlive the switch from DHCP to a static address, so a delivered list
+//     alone is no proof; its agreement with the servers in effect is;
+//   - anything else → unknown: a static address with automatic DNS and no
+//     DHCP answer looks the same as one configured with no server at all,
+//     and the presence of server addresses alone is no evidence of the source.
+//
+// enableDHCP is -1 when the value is absent.
+func dnsConfigFromValues(enableDHCP int64, nameServer, dhcpNameServer string, effective []string) DNSConfig {
+	if manual := serverTokens(nameServer); len(manual) > 0 {
+		return DNSConfig{Mode: model.ModeManual, Servers: manual}
+	}
+	dhcp := serverTokens(dhcpNameServer)
+	if enableDHCP == 1 {
+		return DNSConfig{Mode: model.ModeAuto, Servers: dhcp}
+	}
+	if len(dhcp) > 0 && sameServers(dhcp, effective) {
+		return DNSConfig{Mode: model.ModeAuto, Servers: dhcp}
+	}
+	return DNSConfig{}
+}
+
+// sameServers reports whether two lists hold the same IPv4 addresses, order
+// apart; anything that is not an address is ignored.
+func sameServers(a, b []string) bool {
+	set := map[string]bool{}
+	for _, s := range serverTokens(strings.Join(a, ",")) {
+		set[s] = true
+	}
+	if len(set) == 0 {
+		return false
+	}
+	other := serverTokens(strings.Join(b, ","))
+	if len(set) != len(other) {
+		return false
+	}
+	for _, s := range other {
+		if !set[s] {
+			return false
+		}
+	}
+	return true
+}
