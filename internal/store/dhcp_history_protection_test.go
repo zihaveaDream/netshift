@@ -184,9 +184,25 @@ func TestSaveDHCPHistorySkipIdentical(t *testing.T) {
 	}
 }
 
-// TestSaveDHCPHistoryKeepsFileWhenTmpFails checks the atomic write: when the
-// temporary file cannot be written, the old file stays and no temporary file
-// is left behind.
+func TestHistoryPreservesExistingTemporaryFile(t *testing.T) {
+	s := New(t.TempDir())
+	path := s.DHCPHistoryPath() + ".tmp"
+	before := []byte("previous writer")
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveDHCPHistory(testDHCPHistory()); err == nil {
+		t.Error("临时文件已被占用时仍保存成功")
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, before) {
+		t.Errorf("原临时文件被改动或删除：%v", err)
+	}
+	if _, err := os.Stat(s.DHCPHistoryPath()); !os.IsNotExist(err) {
+		t.Errorf("提交了未独占写入的文件：%v", err)
+	}
+}
+
+// A blocked write must leave the history and the existing directory intact.
 func TestSaveDHCPHistoryKeepsFileWhenTmpFails(t *testing.T) {
 	s := New(t.TempDir())
 	if err := s.SaveDHCPHistory(testDHCPHistory()); err != nil {
@@ -205,9 +221,12 @@ func TestSaveDHCPHistoryKeepsFileWhenTmpFails(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the old file changed: %v", err)
 	}
-	// Nothing is left at the temporary file's name (the blocker included).
-	if _, err := os.Stat(s.DHCPHistoryPath() + ".tmp"); !os.IsNotExist(err) {
-		t.Errorf("something is left at the temporary file's name: %v", err)
+	tmp := s.DHCPHistoryPath() + ".tmp"
+	if info, err := os.Stat(tmp); err != nil || !info.IsDir() {
+		t.Fatalf("原目录丢失：%v", err)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.SaveDHCPHistory(h); err != nil {
 		t.Fatal(err)

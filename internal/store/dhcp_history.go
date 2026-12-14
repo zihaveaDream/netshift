@@ -177,7 +177,7 @@ func (s *Store) backupDamaged() error {
 // all until a load has read it.
 func (s *Store) SaveDHCPHistory(h model.DHCPHistory) error {
 	if s.unreadable {
-		if _, err := os.Stat(s.DHCPHistoryPath()); err == nil {
+		if _, err := os.Stat(s.DHCPHistoryPath()); !os.IsNotExist(err) {
 			return fmt.Errorf("%s 上次无法读取，已阻止覆盖以免丢失未读出的内容；请关闭占用该文件的程序后重启 NetShift", DHCPHistoryFile)
 		}
 		s.unreadable = false
@@ -209,8 +209,7 @@ func (s *Store) SaveDHCPHistory(h model.DHCPHistory) error {
 		return err
 	}
 	tmp := s.DHCPHistoryPath() + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileExclusive(tmp, buf.Bytes()); err != nil {
 		return err
 	}
 	if err := renameOverwrite(tmp, s.DHCPHistoryPath()); err != nil {

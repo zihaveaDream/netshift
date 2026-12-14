@@ -316,13 +316,10 @@ func TestDHCPHistoryWriteFailureKeepsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := filepath.Join(app.Store().Dir, store.DHCPHistoryFile+".tmp")
-	block := func() {
-		if err := os.Mkdir(tmp, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	// Delete: the entry is back.
-	block()
 	top := app.dhcpHistory.Entries[0]
 	app.deleteDHCPEntry(top)
 	if len(app.dhcpHistory.Entries) != 60 || !app.dhcpHistory.Entries[0].SameRecord(top) {
@@ -332,7 +329,6 @@ func TestDHCPHistoryWriteFailureKeepsState(t *testing.T) {
 		t.Errorf("delete status = %q", app.statusText())
 	}
 	// Limit: the entries and the limit are back, the field shows 200.
-	block()
 	app.DHCPHist.LimitText = "10"
 	app.saveDHCPHistoryLimit()
 	if len(app.dhcpHistory.Entries) != 60 || app.dhcpHistory.Limit != 200 || app.DHCPHist.LimitText != "200" {
@@ -342,7 +338,6 @@ func TestDHCPHistoryWriteFailureKeepsState(t *testing.T) {
 		t.Errorf("limit status = %q", app.statusText())
 	}
 	// Clear: the entries are back.
-	block()
 	app.clearDHCPHistory()
 	if len(app.dhcpHistory.Entries) != 60 || app.dhcpHistory.Limit != 200 {
 		t.Errorf("after the failed clear: %d entries, limit %d", len(app.dhcpHistory.Entries), app.dhcpHistory.Limit)
@@ -355,6 +350,9 @@ func TestDHCPHistoryWriteFailureKeepsState(t *testing.T) {
 		t.Errorf("file = %d entries, limit %d", len(loaded.Entries), loaded.Limit)
 	}
 	// With the file writable again, each goes through.
+	if err := os.Remove(tmp); err != nil {
+		t.Fatalf("原目录未保留或被写入：%v", err)
+	}
 	app.deleteDHCPEntry(app.dhcpHistory.Entries[0])
 	if len(app.dhcpHistory.Entries) != 59 || !strings.HasPrefix(app.statusText(), "✓ 已删除 1 条") {
 		t.Errorf("delete retry: %d entries, status %q", len(app.dhcpHistory.Entries), app.statusText())

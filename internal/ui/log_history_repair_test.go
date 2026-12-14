@@ -49,10 +49,9 @@ func TestRecordDHCPFromAdaptersRollsBackOnSaveFailure(t *testing.T) {
 	if app.dhcpHistoryErr == "" || !strings.Contains(app.dhcpHistoryErr, "保存 DHCP 历史失败") {
 		t.Errorf("the failure is not reported: %q", app.dhcpHistoryErr)
 	}
-	// The failed save left nothing at the temporary file's name (the
-	// blocker included), and the file itself is as it was.
-	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
-		t.Errorf("something is left at the temporary file's name: %v", err)
+	// The test owns the directory blocking the save. Only the test may remove it.
+	if err := os.Remove(tmp); err != nil {
+		t.Fatalf("原目录未保留或被写入：%v", err)
 	}
 	// The next refresh, with the file writable, records and saves it.
 	if n := app.recordDHCPFromAdapters([]netcfg.Adapter{changed}, "自动检测", ""); n != 1 || len(app.dhcpHistory.Entries) != 2 {
@@ -99,8 +98,8 @@ func TestCollectDHCPNowReportsSaveFailure(t *testing.T) {
 	if app.dhcpHistoryErr == "" {
 		t.Error("the window does not learn of the failure")
 	}
-	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
-		t.Errorf("something is left at the temporary file's name: %v", err)
+	if err := os.Remove(tmp); err != nil {
+		t.Fatalf("原目录未保留或被写入：%v", err)
 	}
 	// Writable again: the collection goes through, once.
 	app.collectDHCPNow()

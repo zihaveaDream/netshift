@@ -122,7 +122,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | **Intranet Split Routing** | Keeps the default route by default. Select multiple subnets or enter custom CIDRs, optionally persist routes, and review the plan. NetShift checks the adapter and routing table, skips existing and directly connected routes, and verifies additions before any requested removal of the selected adapter’s matching default route. Undo the last split, filter and remove individual routes, or view and copy the raw table. |
 | **DHCP Lease History** | Automatically records valid DHCP IP/mask/gateway/DNS leases per NIC into `dhcp_history.json` (defaults to 50 entries; configurable to any positive number or unlimited); supports search, per-adapter filtering, manual capture, one-click fill into the static IP form, single/all copy, and confirmed clear |
 | **Proxy & Hosts Manager** | **System Proxy**: Reads/writes HKCU `Internet Settings` and broadcasts `InternetSetOptionW` so browsers pick up changes immediately, with `:7890`/`:10809`/LAN-bypass chips and one-click disable; **Hosts Manager**: Structured list with search, checkbox enable/disable, add/delete rows, comment preservation, automatic `.netshift.bak` backup, and automatic DNS flush on save |
-| **Operation Log** | Monospace dark console viewer for `network_config.log` with refresh and copy-all actions |
+| **Operation Log** | Reads the last 300 lines of `network_config.log` first. Load older entries on demand, copy the visible text, or copy the full file up to 64 MiB. The viewer identifies truncated lines and read limits. |
 
 ---
 
