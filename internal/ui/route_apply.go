@@ -141,6 +141,9 @@ type routeJob struct {
 // comes back to the UI thread, where it only refreshes the preview if the
 // user has not changed it meanwhile.
 func (a *App) applyRouteWith(confirmed bool) {
+	if !a.permitWrite(true) {
+		return
+	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setStatus("✗ 没有可用的网卡")
@@ -345,6 +348,9 @@ func (a *App) cancelUndoRoute() {
 // The adapters are read live first and the record's adapter must still be
 // the same, or nothing is written.
 func (a *App) undoRouteConfirmed() {
+	if !a.permitWrite(true) {
+		return
+	}
 	a.Route.ConfirmUndo = false
 	rec := a.Route.Undo
 	if rec == nil || rec.Empty() {

@@ -444,6 +444,9 @@ func (a *App) historyFor(guid string) (*model.AdapterHistory, error) {
 // fn or on disk, leaves the published history, its plans and its notes as
 // they were. The adapter's transactions take turns.
 func (a *App) transact(guid string, fn func(h *model.AdapterHistory) error) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	e, err := a.entry(guid)
 	if err != nil {
 		return err
@@ -1191,6 +1194,9 @@ func (a *App) freezeRestorePlan(plan *restorePlan) {
 }
 
 func (a *App) executeRestorePlan(plan restorePlan, source string, done func(restoreOutcome)) bool {
+	if !a.permitWrite(true) {
+		return false
+	}
 	a.freezeRestorePlan(&plan)
 	flightKey := plan.rec.ID
 	if flightKey == "" {
@@ -1871,6 +1877,10 @@ func (a *App) needsQuitDecision() bool {
 // any, it quits at once. The tray's 退出程序, the main window's close and
 // the before-quit prompt call it with the real quit.
 func (a *App) RequestQuit(quit func()) {
+	if a.Launch.Elevating && !a.ExitApproved() {
+		a.setStatus("管理员模式交接中，请等待系统确认")
+		return
+	}
 	if a.ApplyBusy() {
 		a.showMainWindow()
 		a.setStatus("正在执行网络配置，请在写入和验证完成后退出")
@@ -1892,6 +1902,9 @@ func (a *App) RequestQuit(quit func()) {
 // only when every restore was verified and every record saved. Otherwise
 // the window stays with the reason.
 func (a *App) ExitRestoreAll() {
+	if len(a.PendingRestores()) > 0 && !a.permitWrite(true) {
+		return
+	}
 	a.Snap.ExitOpen = false
 	a.Snap.exitNote = ""
 	a.Snap.exitQueue = nil

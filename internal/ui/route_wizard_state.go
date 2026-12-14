@@ -386,6 +386,11 @@ func (a *App) wizardPreparePlan() {
 }
 
 func (a *App) wizardConfirmApply() {
+	if err := a.writeAccess(true); err != nil {
+		a.Wizard.Err = err.Error()
+		a.setStatus("✗ " + a.Wizard.Err)
+		return
+	}
 	w := &a.Wizard
 	r := w.review
 	if w.Step != 1 || r == nil || w.Reading || a.busyNow() {

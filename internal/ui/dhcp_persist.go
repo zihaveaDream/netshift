@@ -34,6 +34,9 @@ func (a *App) postDHCPResult(fn func()) {
 // saveDHCPHistorySync saves the current history synchronously at a fresh
 // version so any older queued snapshot is superseded.
 func (a *App) saveDHCPHistorySync() error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	ver := a.store.BeginDHCPHistorySave()
 	a.dhcpVersion = ver
 	err := a.store.SaveDHCPHistoryAtVersion(a.dhcpHistory, ver)

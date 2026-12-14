@@ -263,6 +263,12 @@ func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter
 // headless). In production the save is queued on the store's per-file serial
 // writer so high-frequency refreshes leave the UI thread.
 func (a *App) recordDHCPFromAdaptersDone(list []netcfg.Adapter, source, forceAdapter string, done func(added int, res store.DHCPHistorySaveResult)) int {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		if done != nil {
+			done(0, store.DHCPHistorySaveResult{Err: err})
+		}
+		return 0
+	}
 	added := 0
 	// The entries before the first record, put back if the save fails.
 	var before []model.DHCPHistoryEntry
@@ -550,6 +556,9 @@ func staticStatusLine(res configsvc.Result, r applyReport, logErr, countErr erro
 // holds the new count, and a failed save leaves it as it was and is returned
 // for the status bar. It runs on the UI thread, as the list is the UI's.
 func (a *App) countProfileUse(name string) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	next := make([]model.Profile, len(a.profiles))
 	copy(next, a.profiles)
 	found := false
@@ -956,6 +965,9 @@ func (a *App) runPortProbe(host string, port int) {
 // when it is known, and reads the table back to confirm the route is gone
 // and nothing else went with it (see routing.Executor.DeleteEntry).
 func (a *App) deleteRouteEntry(e routing.RouteEntry) {
+	if !a.permitWrite(true) {
+		return
+	}
 	exe := a.routeExecutor(a.routeLocalAddresses())
 	if a.main == nil {
 		a.applyDeleteRun(exe.DeleteEntry(e), nil)
@@ -979,6 +991,9 @@ func (a *App) loadSysNet() {
 // them back independently and rolls back on failure. The detailed report is
 // kept in SysNet.ProxyReport and summarised in the status bar.
 func (a *App) saveProxy(cfg sysnet.ProxyConfig) {
+	if !a.permitWrite(false) {
+		return
+	}
 	if a.isClosed() {
 		return
 	}

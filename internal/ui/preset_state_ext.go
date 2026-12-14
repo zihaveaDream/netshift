@@ -211,6 +211,9 @@ func (a *App) ensureRecommendations() {
 // succeeded. A failure keeps the previous preferences in memory and reports
 // the reason, so the panel and tray stay consistent with what is on disk.
 func (a *App) saveProfilePrefs(next model.ProfilePreferences, okMsg string) bool {
+	if !a.permitWrite(false) {
+		return false
+	}
 	if a.isClosed() {
 		a.setStatus("✗ 程序已退出，未保存偏好")
 		return false
@@ -251,6 +254,9 @@ func (a *App) saveProfilePrefs(next model.ProfilePreferences, okMsg string) bool
 // saveRecommendations persists the recommendations namespace with the same
 // failure protection: memory changes only after the file holds the result.
 func (a *App) saveRecommendations(next model.RecommendationState, okMsg string) bool {
+	if !a.permitWrite(false) {
+		return false
+	}
 	if a.isClosed() {
 		a.setStatus("✗ 程序已退出，未保存推荐记录")
 		return false
@@ -370,6 +376,9 @@ func (a *App) computeRecommendations(now time.Time) (recommend.Result, error) {
 // namespace. A failure leaves the in-memory preferences as they were and is
 // returned for the status line beside the already-saved use count.
 func (a *App) recordProfileUsePref(name string) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	a.ensureProfilePrefs()
 	next := a.Pre.Prefs.Clone()
 	pref := next.Pref(name)

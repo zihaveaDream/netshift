@@ -77,6 +77,7 @@ func (a *App) AppearanceView(c *ui.Context) {
 					hint(c, "颜色、字重和尺寸集中维护；代码区保持与浅色/深色背景的区分。")
 				})
 				a.appearancePreviewPanel(c)
+				a.launchSettingsPanel(c)
 				a.dataDirectoryPanel(c)
 				if msg := a.appearanceSettingsError(); msg != "" {
 					note(c, "设置读取/保存异常："+msg)
@@ -92,6 +93,7 @@ func (a *App) AppearanceView(c *ui.Context) {
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
 	a.dataDirectoryDialog(c)
+	a.launchDialogs(c)
 }
 
 // appearancePreviewPanel draws a real sample of the draft palette, typography

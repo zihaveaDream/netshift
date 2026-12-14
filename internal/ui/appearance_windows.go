@@ -507,9 +507,9 @@ func (a *App) saveWindowPlacements(updates map[string]model.WindowPlacement) err
 }
 
 // flushWindowPlacements writes all tracked window positions on exit.
-func (a *App) flushWindowPlacements() {
+func (a *App) flushWindowPlacements() error {
 	if len(a.Appearance.placements) == 0 || a.store == nil {
-		return
+		return nil
 	}
 	updates := make(map[string]model.WindowPlacement, len(a.Appearance.placements))
 	for k, p := range a.Appearance.placements {
@@ -518,9 +518,9 @@ func (a *App) flushWindowPlacements() {
 		}
 	}
 	if len(updates) == 0 {
-		return
+		return nil
 	}
-	_ = a.saveWindowPlacements(updates)
+	return a.saveWindowPlacements(updates)
 }
 
 // hookWindow tracks move/resize and saves on close.

@@ -79,6 +79,9 @@ type pendingApply struct {
 // it, and the plan is then either shown in the preview dialog (with a
 // window) or run (without one). Nothing here writes.
 func (a *App) submitPlan(job applyJob) {
+	if !a.permitWrite(true) {
+		return
+	}
 	// Refuse before any work starts: while the first load runs or after
 	// Shutdown nothing may read, preview, write or leave a task behind.
 	if a.isClosed() {
@@ -237,6 +240,9 @@ var applyReleaseGrace = 2 * time.Second
 // callback running, being cancelled, finding the window closed, or never
 // being run (the UI queue is gone) each release the task and the sync.
 func (a *App) runPlan(job applyJob) {
+	if !a.permitWrite(true) {
+		return
+	}
 	if a.isClosed() {
 		return
 	}

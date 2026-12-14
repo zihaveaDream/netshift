@@ -76,6 +76,9 @@ func (a *App) dataDirectoryDialog(c *ui.Context) {
 }
 
 func (a *App) changeMigration(enable bool) {
+	if !a.permitWrite(false) {
+		return
+	}
 	if a.isClosed() || a.busyNow() || a.store == nil || !strings.EqualFold(a.DataLocation.Dir, a.store.Dir) {
 		a.setStatus("目录不可用或当前操作尚未完成，未更改迁移计划")
 		return

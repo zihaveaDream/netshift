@@ -146,6 +146,9 @@ func (a *App) applyNativeThemeSource(settings model.AppearanceSettings) {
 // saveSettingsWith applies mutate to a copy of the shared settings and saves
 // it atomically. The in-memory copy changes only after the save succeeds.
 func (a *App) saveSettingsWith(mutate func(*model.Settings)) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	if a.store == nil {
 		return fmt.Errorf("存储未初始化")
 	}

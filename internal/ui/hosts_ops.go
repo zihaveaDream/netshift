@@ -176,6 +176,9 @@ func (a *App) requestRestoreSelectedHostsBackup() {
 }
 
 func (a *App) restoreHostsBackup(b sysnet.HostsBackup) {
+	if !a.permitWrite(true) {
+		return
+	}
 	path := a.hostsPath()
 	targetFP := a.SysNet.HostsPendingRestoreTarget
 	backupFP := a.SysNet.HostsPendingRestoreBackup
@@ -236,6 +239,9 @@ type hostsSaveOutcome struct {
 // file and the draft; a post-publish read-back failure is reported as such
 // (the target was already replaced), never as an untouched source.
 func (a *App) saveHostsAction() {
+	if !a.permitWrite(true) {
+		return
+	}
 	if a.busyNow() || a.SysNet.HostsRestoreConfirm {
 		return
 	}

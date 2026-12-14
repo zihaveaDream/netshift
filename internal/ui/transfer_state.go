@@ -186,6 +186,9 @@ func transferSummaryText(sum store.BackupSummary) string {
 }
 
 func (a *App) transferExport() bool {
+	if !a.permitWrite(false) {
+		return false
+	}
 	if a.isClosed() {
 		a.Transfer.ExportErr = "程序已退出，未导出"
 		a.setStatus("✗ " + a.Transfer.ExportErr)
@@ -366,6 +369,9 @@ func (a *App) transferSetGUIDMapping(sourceGUID, localGUID string) {
 }
 
 func (a *App) transferConfirmImport() bool {
+	if !a.permitWrite(false) {
+		return false
+	}
 	if a.isClosed() {
 		a.Transfer.ImportErr = "程序已退出，未导入"
 		a.setStatus("✗ " + a.Transfer.ImportErr)

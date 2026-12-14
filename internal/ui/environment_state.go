@@ -195,6 +195,9 @@ func (a *App) envReload() {
 // envMutate loads the file, applies fn to a fresh copy and saves it; a load
 // or save failure leaves the file and the shown list as they were.
 func (a *App) envMutate(fn func(st *environment.State) error) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	st := a.envStore()
 	if st == nil {
 		return errors.New("没有可用的数据目录")
@@ -1066,6 +1069,9 @@ func envExitTaskKeys(rec *environment.ExitRecord) []string {
 // apply never write the same adapter at once. On a busy key every task
 // already taken is released.
 func (a *App) envAcquireTasks(keys []string) ([]*tasks.Task, error) {
+	if err := a.writeAccess(len(keys) > 0); err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
 	var held []*tasks.Task
 	for _, k := range keys {

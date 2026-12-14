@@ -31,6 +31,9 @@ func (a *App) commitProfiles(next []model.Profile) error {
 }
 
 func (a *App) commitProfilesIfRevision(next []model.Profile, expected *store.ProfileRevision) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	if a.isClosed() {
 		return fmt.Errorf("程序已退出，未保存")
 	}

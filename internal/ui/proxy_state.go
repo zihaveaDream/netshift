@@ -74,6 +74,9 @@ func (a *App) ensureProxyPrefs() {
 // saveProxyPrefs persists next and adopts it only after the atomic settings
 // write succeeded. Failure keeps the old in-memory and on-disk preferences.
 func (a *App) saveProxyPrefs(next sysnet.ProxyPreferences, okMsg string) bool {
+	if !a.permitWrite(false) {
+		return false
+	}
 	if a.isClosed() {
 		a.setStatus("✗ 程序已退出，未保存代理偏好")
 		return false
@@ -364,6 +367,9 @@ func (a *App) captureProxyOriginal() {
 // restoreProxyOriginal restores the saved original through the same service
 // validation, account and read-back path; another account is rejected.
 func (a *App) restoreProxyOriginal() {
+	if !a.permitWrite(false) {
+		return
+	}
 	a.ensureProxyPrefs()
 	if a.SysNet.ProxyPrefs.Original == nil {
 		a.setStatus("✗ 尚未记录代理原值快照")

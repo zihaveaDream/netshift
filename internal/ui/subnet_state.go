@@ -87,6 +87,9 @@ func (a *App) ensureSubnetRecent() {
 }
 
 func (a *App) persistSubnetRecent(next []store.SubnetRecent) error {
+	if err := a.LaunchWriteBlocked(); err != nil {
+		return err
+	}
 	if a.isClosed() {
 		return fmt.Errorf("程序已退出，未保存子网最近记录")
 	}

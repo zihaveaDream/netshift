@@ -511,6 +511,7 @@ type App struct {
 	confirmDataMove bool
 	// Transfer is the local backup and import preview window's state (transfer_state.go).
 	Transfer TransferState
+	Launch   LaunchState
 
 	// work holds the main window's per-GUID drafts and responsive layout
 	// state, paste the smart paste preview, and keys the form undo stack.
@@ -636,6 +637,7 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 	w.OnClosed(func() { a.Shutdown() })
 	a.armQuitPrompts(w)
 	a.startNetworkWatch()
+	a.consumePendingLaunchWake()
 }
 
 // armQuitPrompts is the exit question's wiring: the main window's close and
@@ -649,13 +651,30 @@ func (a *App) armQuitPrompts(w *mygo.Window) {
 	}
 	a.quitArmed = true
 	w.OnClose(func(e *mygo.CloseEvent) {
-		if a.ExitApproved() || !a.needsQuitDecision() {
+		if a.ExitApproved() {
+			return
+		}
+		a.launchEnsureLoaded()
+		if a.Launch.Elevating {
+			e.PreventDefault()
+			return
+		}
+		if a.mainCloseShouldHide() {
+			e.PreventDefault()
+			a.hideMainToTray()
+			return
+		}
+		if !a.needsQuitDecision() {
 			return
 		}
 		e.PreventDefault()
 		a.RequestQuit(w.Close)
 	})
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if a.Launch.Elevating && !a.ExitApproved() {
+			e.PreventDefault()
+			return
+		}
 		if a.ExitApproved() || !a.needsQuitDecision() {
 			return
 		}
@@ -672,6 +691,7 @@ func (a *App) quitApp() {
 		a.tray.Destroy()
 		a.tray = nil
 	}
+	a.Launch.TrayUsable = false
 	mygo.App.Quit()
 }
 
@@ -1526,6 +1546,9 @@ func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overw
 
 // toggleAdapter enables or disables the selected adapter.
 func (a *App) toggleAdapter(on bool) {
+	if !a.permitWrite(true) {
+		return
+	}
 	adapterName := a.adapter
 	if adapterName == "" {
 		a.setStatus("✗ 没有可用的网卡")
@@ -1611,6 +1634,9 @@ func refreshSummary(visible, hidden int, fallback bool) string {
 
 // renameComputer applies the computer name field.
 func (a *App) renameComputer() {
+	if !a.permitWrite(true) {
+		return
+	}
 	name := strings.TrimSpace(a.Form.Computer)
 	if err := hostsys.ValidateName(name); err != nil {
 		a.setStatus("✗ " + err.Error())
@@ -1626,6 +1652,9 @@ func (a *App) renameComputer() {
 
 // joinWorkgroup applies the workgroup field.
 func (a *App) joinWorkgroup() {
+	if !a.permitWrite(true) {
+		return
+	}
 	name := strings.TrimSpace(a.Form.Workgroup)
 	if err := hostsys.ValidateWorkgroup(name); err != nil {
 		a.setStatus("✗ " + err.Error())
@@ -1641,6 +1670,9 @@ func (a *App) joinWorkgroup() {
 
 // restartComputer triggers a system restart after confirmation.
 func (a *App) restartComputer() {
+	if !a.permitWrite(true) {
+		return
+	}
 	a.async("正在调度系统重启（5 秒后）…", func() (string, error) {
 		if err := hostsys.Restart(); err != nil {
 			return "", err
@@ -1651,6 +1683,9 @@ func (a *App) restartComputer() {
 
 // setMAC writes the MAC field to the adapter.
 func (a *App) setMAC() {
+	if !a.permitWrite(true) {
+		return
+	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setStatus("✗ 没有可用的网卡")
@@ -1676,6 +1711,9 @@ func (a *App) setMAC() {
 
 // restoreMAC removes a MAC set earlier.
 func (a *App) restoreMAC() {
+	if !a.permitWrite(true) {
+		return
+	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setStatus("✗ 没有可用的网卡")
@@ -2303,6 +2341,9 @@ func (a *App) reloadLog() {
 
 // releaseIP, renewIP and flushDNS are the advanced page's ipconfig actions.
 func (a *App) releaseIP() {
+	if !a.permitWrite(true) {
+		return
+	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setStatus("✗ 没有可用的网卡")
@@ -2322,6 +2363,9 @@ func (a *App) releaseIP() {
 }
 
 func (a *App) renewIP() {
+	if !a.permitWrite(true) {
+		return
+	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setStatus("✗ 没有可用的网卡")
@@ -2344,6 +2388,9 @@ func (a *App) renewIP() {
 }
 
 func (a *App) flushDNS() {
+	if !a.permitWrite(true) {
+		return
+	}
 	a.async("正在清除 DNS 解析程序缓存…", func() (string, error) {
 		out, err := netcfg.FlushDNS()
 		return strings.TrimSpace(out), err
