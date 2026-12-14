@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"netshift/internal/configsvc"
+	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/netdiag"
 	"netshift/internal/store"
@@ -76,9 +77,22 @@ type pendingApply struct {
 // it, and the plan is then either shown in the preview dialog (with a
 // window) or run (without one). Nothing here writes.
 func (a *App) submitPlan(job applyJob) {
+	// Refuse before any work starts: while the first load runs or after
+	// Shutdown nothing may read, preview, write or leave a task behind.
+	if a.isClosed() {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：读取网卡当前配置…")
+		return
+	}
 	plan := job.plan
 	if err := plan.Validate(); err != nil {
 		a.setStatus("✗ " + err.Error())
+		return
+	}
+	if plan.Empty {
+		a.setStatus("✓ " + plan.Summary())
 		return
 	}
 	live := a.Apply.live
@@ -106,6 +120,10 @@ func (a *App) submitPlan(job applyJob) {
 				return
 			}
 			job.plan = configsvc.NewPlan(plan.Intent, ad)
+			if job.plan.Empty {
+				a.setStatus("✓ " + job.plan.Summary())
+				return
+			}
 			if job.plan.NothingToDo {
 				a.setStatus("✓ " + job.plan.Summary())
 				return
@@ -217,10 +235,27 @@ var applyReleaseGrace = 2 * time.Second
 // callback running, being cancelled, finding the window closed, or never
 // being run (the UI queue is gone) each release the task and the sync.
 func (a *App) runPlan(job applyJob) {
+	if a.isClosed() {
+		return
+	}
 	plan := job.plan
 	name := plan.Identity.Name
 	if name == "" {
 		name = plan.Request.Adapter
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(applyLabel(plan.Intent), "正在"))
+		return
+	}
+	if err := plan.Validate(); err != nil {
+		a.setStatus("✗ 计划无效，未执行任何写入：" + err.Error())
+		return
+	}
+	if plan.Empty {
+		if name != "" {
+			a.setStatus("✓ " + plan.Summary())
+		}
+		return
 	}
 	task, err := a.Apply.tasks.Begin(tasks.Key(plan.Identity.Key()), applyTaskTimeout)
 	if err != nil {
@@ -231,7 +266,7 @@ func (a *App) runPlan(job applyJob) {
 		job.onConfirmed()
 	}
 	ctx, cancelSync, gen := a.armSync(task.Context(), applyTaskTimeout)
-	dhcp := plan.Target.DHCP
+	dhcp := plan.Target.AddressMode == model.ModeAuto
 	if dhcp {
 		// While the lease is pending the passive recorder must leave the
 		// adapter to this wait.
@@ -250,20 +285,25 @@ func (a *App) runPlan(job applyJob) {
 		report.onVerified = func() error { return a.countProfileUse(in.CountProfile) }
 	}
 	ex, opts := a.applyExecutor(), a.applyOptions(gen, job.overwriteForm)
-	a.async(applyLabel(in), func() (string, error) {
-		out := configsvc.Execute(ctx, plan, ex, opts)
-		var released int32
-		release := func() bool { return atomic.CompareAndSwapInt32(&released, 0, 1) }
-		// drop: the callback will never run (the window is gone); release without showing.
-		drop := func() {
-			if release() {
-				if dhcp {
-					a.endDHCPWait(gen)
-				}
-				cancelSync()
-				a.Apply.tasks.End(task)
+	var released int32
+	release := func() bool { return atomic.CompareAndSwapInt32(&released, 0, 1) }
+	// drop: the callback will never run (the window is gone or the app is
+	// closed); release without showing anything.
+	drop := func() {
+		if release() {
+			if dhcp {
+				a.endDHCPWait(gen)
 			}
+			cancelSync()
+			a.Apply.tasks.End(task)
 		}
+	}
+	started := a.async(applyLabel(in), func() (string, error) {
+		if a.isClosed() || a.isLoading() {
+			drop()
+			return "", nil
+		}
+		out := configsvc.Execute(ctx, plan, ex, opts)
 		// finish: the one UI-thread consumer of the outcome.
 		finish := func() {
 			if !release() {
@@ -273,6 +313,9 @@ func (a *App) runPlan(job applyJob) {
 			defer cancelSync()
 			if dhcp {
 				a.endDHCPWait(gen)
+			}
+			if a.isClosed() || a.isLoading() {
+				return // Shutdown/loading won the race: consume nothing, release all
 			}
 			if !a.syncValid(gen) {
 				return // a newer sync owns the UI; the task is still released
@@ -304,12 +347,21 @@ func (a *App) runPlan(job applyJob) {
 		}()
 		return "", nil
 	})
+	if !started {
+		drop()
+	}
 }
 
 // deliver hands fn to the UI thread exactly once: the test seam's queue
 // when installed, inline without a window, nothing (and onDrop) when the
 // window is gone, the window's queue otherwise.
 func (a *App) deliver(fn, onDrop func()) {
+	if a.isClosed() || a.isLoading() {
+		if onDrop != nil {
+			onDrop()
+		}
+		return
+	}
 	switch {
 	case a.Apply.post != nil:
 		a.Apply.post(fn)
@@ -329,8 +381,13 @@ func (a *App) deliver(fn, onDrop func()) {
 // snapshot only once the write changed something. The caller has already
 // checked that the task and the sync generation are still current.
 func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
+	if a.isClosed() || a.isLoading() {
+		return
+	}
 	if !out.Written {
 		switch {
+		case out.Empty:
+			a.setStatus("✓ " + out.Summary())
 		case out.NothingToDo:
 			a.setStatus("✓ " + out.Summary())
 		case out.Err != nil:
@@ -355,7 +412,7 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 		if r.onVerified != nil {
 			countErr = r.onVerified()
 		}
-		if job.plan.Target.DHCP && r.history != "" && out.Lease.HasLease() {
+		if job.plan.Target.AddressMode == model.ModeAuto && r.history != "" && out.Lease.HasLease() {
 			// The DHCP history is the recorder's own record (1C): its save
 			// failure is reported beside the configuration's success, never
 			// folded into it, and as often as it happens.
@@ -397,7 +454,6 @@ func (a *App) applyExecutor() configsvc.Executor {
 		WriteAddr:     writeAddress,
 		WriteGateways: writeGateway,
 		WriteDNS:      writeDNS,
-		SetMetric:     netcfg.SetAdapterMetric,
 		Read:          readbackList,
 		SaveSnapshot:  a.Apply.snapshot,
 	}
@@ -444,8 +500,8 @@ func applyDoneWords(in configsvc.Intent) string {
 	case "回退快照":
 		return "已回退 [" + in.Request.Adapter + "]"
 	case "高级选项":
-		if in.Metric != nil {
-			return fmt.Sprintf("跃点数已设为 %d，配置已应用到 [%s]", *in.Metric, in.Request.Adapter)
+		if in.Request.ResolveMetric() == model.ModeManual {
+			return fmt.Sprintf("跃点数已设为 %d，配置已应用到 [%s]", in.Request.InterfaceMetric.Value, in.Request.Adapter)
 		}
 	case "IP 地址页":
 		return "已应用 IP 地址页（DNS 未改动）"
@@ -488,27 +544,44 @@ func outcomeStatusLine(out configsvc.Outcome, plan configsvc.Plan, r applyReport
 	case out.Result.Status == configsvc.StatusCanceled || out.Lease.Status == configsvc.LeaseCanceled:
 		return "已取消 [" + name + "] 的应用"
 	case out.Lease.Status != configsvc.LeaseNone:
-		return leaseStatusLine(out.Lease, r, logErr, countErr)
+		return leaseStatusLine(out, r, logErr, countErr)
 	default:
 		return staticStatusLine(out.Result, r, logErr, countErr)
 	}
 }
 
 // leaseStatusLine is the status bar text of a switch to automatic
-// addressing: the switch's own verdict sets the mark, the lease follows.
-func leaseStatusLine(lease configsvc.LeaseResult, r applyReport, logErr, countErr error) string {
+// addressing: the switch's own verdict sets the mark, the lease follows,
+// and so does the verification of what the plan set beside it (the DNS
+// servers or their source, the interface metric), which must agree for
+// the outcome to count as applied.
+func leaseStatusLine(out configsvc.Outcome, r applyReport, logErr, countErr error) string {
+	lease := out.Lease
 	mark, head := "✗ ", "已写入 ["+lease.AdapterName+"]"
+	summary := out.Summary()
+	if !lease.Switched {
+		return mark + head + "，" + summary + unloggedPart(r)
+	}
+	suffix := logPart(r, logErr)
+	if !out.Success() {
+		// Switched, but the DNS or metric set beside it is not verified:
+		// the outcome is a warning and no log entry was written.
+		suffix = unloggedPart(r)
+	}
 	switch {
-	case !lease.Switched:
-		return mark + head + "，" + lease.Summary() + unloggedPart(r)
-	case lease.LeaseGood():
+	case !lease.LeaseGood():
+		mark, head = "⚠ ", r.done
+	case out.Success():
 		mark, head = "✓ ", r.done
 	default:
 		mark, head = "⚠ ", r.done
 	}
-	s := mark + head + "，" + lease.Summary() + logPart(r, logErr)
-	if countErr != nil {
-		s += "；" + countErr.Error()
+	return mark + head + "，" + summary + suffix + errPart(countErr)
+}
+
+func errPart(err error) string {
+	if err == nil {
+		return ""
 	}
-	return s
+	return "；" + err.Error()
 }

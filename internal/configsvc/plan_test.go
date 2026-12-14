@@ -31,7 +31,6 @@ type fakeExecutor struct {
 	requests  []netcfg.Request
 	gateways  [][]model.Gateway
 	dns       [][]string
-	metrics   []int
 	reads     int
 	samples   func(n int) ([]netcfg.Adapter, error)
 	writeErr  error
@@ -65,11 +64,6 @@ func (f *fakeExecutor) exec() Executor {
 			f.ran = []string{"dns"}
 			return f.ran, f.writeErr
 		},
-		SetMetric: func(name string, m int) error {
-			f.metrics = append(f.metrics, m)
-			f.ran = []string{"metric"}
-			return f.writeErr
-		},
 		Read: func() ([]netcfg.Adapter, error) {
 			f.reads++
 			if f.samples == nil {
@@ -96,6 +90,7 @@ func TestNewPlanDiffNotesAndSkip(t *testing.T) {
 	live := staticSample("192.168.1.20", "255.255.255.0", []string{"192.168.1.254"}, []string{"114.114.114.114", "223.5.5.5"})
 	live.GUID = "ABC-123"
 	live.Up = true
+	live.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: live.DNS} // the real List reads the source
 	req := netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
 		Gateways: []model.Gateway{{Addr: "192.168.1.1"}}, DNS: []string{"223.5.5.5", "114.114.114.114"}}
 	p := NewPlan(intentOf(WriteFull, req, live), live)
@@ -120,32 +115,100 @@ func TestNewPlanDiffNotesAndSkip(t *testing.T) {
 	// The same config already in place: nothing to do.
 	same := staticSample("192.168.1.10", "255.255.255.0", []string{"192.168.1.1"}, []string{"223.5.5.5", "114.114.114.114"})
 	same.GUID = "ABC-123"
+	same.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: same.DNS}
 	p = NewPlan(intentOf(WriteFull, req, same), same)
 	if !p.NothingToDo || p.Summary() != "[以太网] 已符合目标（模式、地址、网关、DNS）" || len(p.Notes) != 1 {
 		t.Errorf("satisfied = %+v summary=%q", p, p.Summary())
 	}
 
-	// A gateway metric, an empty DNS list or an interface metric makes the
+	// A gateway metric the sample did not read, a DNS source the sample did
+	// not read, or an interface metric the sample did not read keeps the
 	// state unknowable, so nothing is skipped even when everything readable
-	// matches.
+	// matches; once the sample carries the reading, the plan can tell.
 	metricReq := req
 	metricReq.Gateways = []model.Gateway{{Addr: "192.168.1.1", Metric: 5}}
 	p = NewPlan(intentOf(WriteFull, metricReq, same), same)
-	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "网关 192.168.1.1 的跃点数 5 无法从网卡列表回读") {
+	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "网关 192.168.1.1 的跃点数 5 未读取") {
 		t.Errorf("metric plan = %+v notes=%v", p, p.Notes)
 	}
+	read := same
+	read.GatewayMetrics = map[string]int{"192.168.1.1": 5}
+	p = NewPlan(intentOf(WriteFull, metricReq, read), read)
+	if !p.NothingToDo || strings.Contains(strings.Join(p.Notes, "|"), "未读取") {
+		t.Errorf("metric read plan = %+v notes=%v", p, p.Notes)
+	}
+	read.GatewayMetrics = map[string]int{"192.168.1.1": 9}
+	p = NewPlan(intentOf(WriteFull, metricReq, read), read)
+	if p.NothingToDo || !strings.Contains(p.Changes.Differences(), "跃点数 目标 192.168.1.1|5，当前 9") {
+		t.Errorf("metric differs plan = %+v changes=%q", p, p.Changes.Differences())
+	}
+	// An empty DNS list under legacy semantics is automatic: without the
+	// source read, the state is unknowable; with it, it is satisfied.
 	noDNSReq := req
 	noDNSReq.DNS = nil
 	p = NewPlan(intentOf(WriteFull, noDNSReq, same), same)
-	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "DNS 设为自动获取") {
-		t.Errorf("no-DNS plan = %+v notes=%v", p, p.Notes)
+	if p.NothingToDo || !strings.Contains(p.Changes.Differences(), "DNS 来源 目标 自动获取，当前 手动") {
+		t.Errorf("no-DNS plan = %+v changes=%q", p, p.Changes.Differences())
+	}
+	noSource := same
+	noSource.DNSMode = netcfg.DNSConfig{}
+	p = NewPlan(intentOf(WriteFull, noDNSReq, noSource), noSource)
+	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "DNS 来源未读取") {
+		t.Errorf("no-DNS plan without a source reading = %+v notes=%v", p, p.Notes)
+	}
+	auto := same
+	auto.DNS = nil
+	auto.DNSMode = netcfg.DNSConfig{Mode: ModeAuto}
+	p = NewPlan(intentOf(WriteFull, noDNSReq, auto), auto)
+	if !p.NothingToDo {
+		t.Errorf("DNS automatic and read = %+v changes=%q", p, p.Changes.Differences())
+	}
+	// An explicit manual DNS with no servers is a manual target, never
+	// automatic: the list (none) is compared and the source must read manual.
+	manualNone := noDNSReq
+	manualNone.DNSMode = model.ModeManual
+	p = NewPlan(intentOf(WriteFull, manualNone, auto), auto)
+	if p.Target.DNSAuto || p.Target.DNSMode != ModeManual || p.NothingToDo || !strings.Contains(p.Changes.Differences(), "DNS 来源 目标 手动，当前 自动 (DHCP)") {
+		t.Errorf("manual-none plan = %+v changes=%q", p, p.Changes.Differences())
+	}
+	// DHCP with manual DNS keeps the manual list: it is verified in order
+	// and by source, never turned into automatic.
+	dhcpDNS := netcfg.Request{Adapter: "以太网", DHCP: true, AddressMode: model.ModeAuto, DNSMode: model.ModeManual, DNS: []string{"223.5.5.5", "114.114.114.114"}}
+	p = NewPlan(intentOf(WriteFull, dhcpDNS, auto), auto)
+	if p.Target.DNSAuto || p.Target.AddressMode != ModeAuto || !strings.Contains(p.Changes.Differences(), "DNS 目标 223.5.5.5, 114.114.114.114，当前 无") {
+		t.Errorf("dhcp with manual DNS = %+v changes=%q", p, p.Changes.Differences())
 	}
 	m := 10
 	in := intentOf(WriteFull, req, same)
-	in.Metric = &m
+	in.Request.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: m}
+	in.Target = FullTarget(in.Request)
 	p = NewPlan(in, same)
-	if p.NothingToDo || p.ScopeFields()[0] != "跃点数" || !strings.Contains(strings.Join(p.Notes, "|"), "接口跃点数设为 10") {
+	if p.NothingToDo || p.ScopeFields()[0] != "跃点数" || !strings.Contains(strings.Join(p.Notes, "|"), "接口跃点数设为 手动 10：当前接口跃点未读取") {
 		t.Errorf("interface metric plan = %+v notes=%v", p, p.Notes)
+	}
+	readMet := same
+	readMet.InterfaceMetric = netcfg.InterfaceMetric{Read: true, Value: 10, Automatic: netcfg.No}
+	p = NewPlan(in, readMet)
+	if !p.NothingToDo {
+		t.Errorf("interface metric read and equal = %+v changes=%q", p, p.Changes.Differences())
+	}
+	readMet.InterfaceMetric = netcfg.InterfaceMetric{Read: true, Value: 10, Automatic: netcfg.Yes}
+	p = NewPlan(in, readMet)
+	if p.NothingToDo || !strings.Contains(p.Changes.Differences(), "跃点数 目标 手动 10，当前 自动 (10)") {
+		t.Errorf("interface metric automatic = %+v changes=%q", p, p.Changes.Differences())
+	}
+	in.Request.InterfaceMetric = model.MetricSetting{Mode: model.ModeAuto}
+	in.Target = FullTarget(in.Request)
+	p = NewPlan(in, readMet)
+	if !p.NothingToDo || p.Target.Metric.Effective() != ModeAuto || p.Target.Scope&ScopeMetric == 0 {
+		t.Errorf("automatic metric plan = %+v changes=%q", p, p.Changes.Differences())
+	}
+	// Everything kept: an empty scope, nothing to apply.
+	in.Request.AddressMode, in.Request.DNSMode, in.Request.InterfaceMetric = model.ModeKeep, model.ModeKeep, model.MetricSetting{}
+	in.Target = FullTarget(in.Request)
+	p = NewPlan(in, same)
+	if !p.Empty || p.Target.Scope != 0 || p.Summary() != "[以太网] 没有需要应用的字段（地址、DNS、跃点均为保持）" || len(p.KeptFields()) != 5 {
+		t.Errorf("all kept = %+v summary=%q kept=%v", p, p.Summary(), p.KeptFields())
 	}
 
 	// Switching to DHCP releases the static address; the other way leaves DHCP.
@@ -156,15 +219,23 @@ func TestNewPlanDiffNotesAndSkip(t *testing.T) {
 	}
 	lease := leaseSample("以太网", true, true, "192.168.1.33")
 	lease.GUID = "ABC-123"
+	lease.DNSMode = netcfg.DNSConfig{Mode: model.ModeAuto, Servers: lease.DNS}
 	p = NewPlan(intentOf(WriteFull, req, lease), lease)
 	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "切换为静态地址会离开 DHCP，当前地址 192.168.1.33将被替换") {
 		t.Errorf("to-static plan = %+v notes=%v", p, p.Notes)
 	}
-	// A DHCP adapter already in DHCP mode: the mode matches, and nothing
-	// else is compared, but the DNS source is unknowable, so the write runs.
+	// A DHCP adapter already in DHCP mode with its DNS source read as
+	// automatic: everything the request asks for is in place, nothing runs.
 	p = NewPlan(intentOf(WriteFull, dhcpReq, lease), lease)
-	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "DNS 设为自动获取") {
+	if !p.NothingToDo || len(p.Notes) != 1 {
 		t.Errorf("dhcp-again plan = %+v notes=%v", p, p.Notes)
+	}
+	// Without the source reading the DNS side is unknowable: the write runs.
+	noSourceLease := lease
+	noSourceLease.DNSMode = netcfg.DNSConfig{}
+	p = NewPlan(intentOf(WriteFull, dhcpReq, noSourceLease), noSourceLease)
+	if p.NothingToDo || !strings.Contains(strings.Join(p.Notes, "|"), "DNS 来源未读取") {
+		t.Errorf("dhcp-again plan without a source reading = %+v notes=%v", p, p.Notes)
 	}
 
 	// Down adapter and missing GUID get their notes.
@@ -238,6 +309,7 @@ func TestPlanValidate(t *testing.T) {
 	kept.Target = FullTarget(req)
 	kept.Target.Scope &^= ScopeDNS
 	kept.Target.DNSMode, kept.Target.DNSAuto = ModeKeep, false
+	kept.Request.DNSMode = model.ModeKeep // the request must keep it too
 	if p := NewPlan(kept, live); p.Validate() != nil {
 		t.Errorf("a plan keeping the DNS must validate: %v", p.Validate())
 	} else if k := p.KeptFields(); strings.Join(k, ",") != "跃点数,DNS" {
@@ -262,7 +334,7 @@ func TestPlanValidate(t *testing.T) {
 		t.Errorf("dhcp = %+v", full)
 	}
 	full = FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"}, DNS: []string{"223.5.5.5"}})
-	if full.AddressMode != ModeManual || full.DNSMode != ModeManual || full.DNSAuto || full.AddressMode.String() != "手动" || ModeKeep.String() != "保持" || ModeAuto.String() != "自动获取" {
+	if full.AddressMode != ModeManual || full.DNSMode != ModeManual || full.DNSAuto || modeLabel(full.AddressMode) != "手动" || modeLabel(ModeKeep) != "保持" || modeLabel(ModeAuto) != "自动获取" || addressLabel(ModeManual) != "静态" {
 		t.Errorf("static with DNS = %+v", full)
 	}
 	if tgt := AddressTarget(netcfg.Request{Adapter: "以太网", DHCP: true}); tgt.AddressMode != ModeAuto || tgt.DNSMode != ModeKeep || tgt.DNSAuto {
@@ -487,28 +559,57 @@ func TestExecuteRoutesEachWriteKind(t *testing.T) {
 		}
 	}
 
-	// The interface metric is set before the write.
+	// The interface metric rides in the request and is written once, by the
+	// same write as the configuration: the request the executor received
+	// carries it, there is one step, and the read-back verifies it against
+	// the adapter's metric reading.
 	m := 25
 	in := intentOf(WriteFull, base, live)
-	in.Metric = &m
+	in.Request.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: m}
+	in.Target = FullTarget(in.Request)
 	plan := NewPlan(in, live)
+	if plan.Target.Scope&ScopeMetric == 0 || plan.Validate() != nil {
+		t.Fatalf("metric plan = %+v %v", plan.Target, plan.Validate())
+	}
 	applied := staticSample("192.168.1.10", "255.255.255.0", []string{"192.168.1.1"}, []string{"223.5.5.5"})
 	applied.GUID = "abc"
-	f := &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
-		if n == 1 {
-			return []netcfg.Adapter{live}, nil
-		}
-		return []netcfg.Adapter{applied}, nil
-	}}
-	o := Execute(context.Background(), plan, f.exec(), fastOpts())
-	if o.Success() || o.Result.Status != StatusPartialVerified || len(f.metrics) != 1 || f.metrics[0] != 25 || len(o.Steps) != 2 || o.Steps[0].Name != "接口跃点数 → 25" {
-		t.Errorf("metric first = %+v metrics=%v steps=%+v", o, f.metrics, o.Steps)
+	applied.InterfaceMetric = netcfg.InterfaceMetric{Read: true, Value: 25, Automatic: netcfg.No}
+	applied.GatewayMetrics = map[string]int{"192.168.1.1": 3}
+	run := func(a netcfg.Adapter) (Outcome, *fakeExecutor) {
+		f := &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
+			if n == 1 {
+				return []netcfg.Adapter{live}, nil
+			}
+			return []netcfg.Adapter{a}, nil
+		}}
+		return Execute(context.Background(), plan, f.exec(), fastOpts()), f
 	}
-	// The metric write failing stops before the configuration.
-	f = &fakeExecutor{samples: func(int) ([]netcfg.Adapter, error) { return []netcfg.Adapter{live}, nil }, writeErr: errors.New("拒绝")}
-	o = Execute(context.Background(), plan, f.exec(), fastOpts())
-	if o.Success() || len(f.requests) != 0 || !strings.Contains(o.Err.Error(), "设置接口跃点数失败") {
-		t.Errorf("metric failure = %+v requests=%d", o, len(f.requests))
+	o, f := run(applied)
+	if !o.Success() || len(f.requests) != 1 || f.requests[0].InterfaceMetric != (model.MetricSetting{Mode: model.ModeManual, Value: 25}) || len(o.Steps) != 1 || o.Steps[0].Name != "完整配置" {
+		t.Errorf("metric in the write = %+v steps=%+v requests=%+v", o, o.Steps, f.requests)
+	}
+	if !strings.Contains(o.Summary(), "跃点数 192.168.1.1|3") && o.Result.Status != StatusVerified {
+		t.Errorf("summary = %q", o.Summary())
+	}
+	// Windows computes the metric instead of holding 25: a mismatch.
+	applied.InterfaceMetric = netcfg.InterfaceMetric{Read: true, Value: 25, Automatic: netcfg.Yes}
+	o, f = run(applied)
+	if o.Success() || !strings.Contains(o.Summary(), "跃点数 目标 手动 25，当前 自动 (25)") {
+		t.Errorf("metric automatic = %+v summary=%q", o, o.Summary())
+	}
+	// The metric reading is missing: unverified, not a success.
+	applied.InterfaceMetric = netcfg.InterfaceMetric{}
+	o, f = run(applied)
+	if o.Success() || !strings.Contains(o.Summary(), "未验证：跃点数 手动 25") {
+		t.Errorf("metric unread = %+v summary=%q", o, o.Summary())
+	}
+	// An invalid plan (the metric out of range) runs nothing at all.
+	in.Request.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: 0}
+	bad := NewPlan(in, live)
+	f = &fakeExecutor{}
+	o = Execute(context.Background(), bad, f.exec(), fastOpts())
+	if !o.Blocked || len(f.requests) != 0 || !strings.Contains(o.Err.Error(), "计划无效") {
+		t.Errorf("invalid metric plan = %+v requests=%d", o, len(f.requests))
 	}
 }
 
@@ -522,11 +623,15 @@ func TestExecuteWaitsForTheLease(t *testing.T) {
 	if plan.Target.DHCP != true {
 		t.Fatal("the target must be the DHCP switch")
 	}
-	// First the old address with DHCP on, then the lease.
+	// First the old address with DHCP on, then the lease. The post-switch
+	// samples carry the DNS source the real List reads (automatic), so the
+	// rest of the full target can be verified.
 	lease := leaseSample("以太网", true, true, "192.168.1.33")
 	lease.GUID = "abc"
+	lease.DNSMode = netcfg.DNSConfig{Mode: model.ModeAuto}
 	switched := leaseSample("以太网", true, true, "192.168.1.20")
 	switched.GUID = "abc"
+	switched.DNSMode = netcfg.DNSConfig{Mode: model.ModeAuto}
 	f := &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
 		switch n {
 		case 1:
@@ -540,13 +645,14 @@ func TestExecuteWaitsForTheLease(t *testing.T) {
 	opts.LeaseFirstDelay = 10 * time.Millisecond
 	started := time.Now()
 	o := Execute(context.Background(), plan, f.exec(), opts)
-	if !o.Written || !o.Success() || o.Lease.Status != LeaseVerified || o.Lease.IP != "192.168.1.33" || o.Result.AdapterName != "" {
+	if !o.Written || !o.Success() || o.Lease.Status != LeaseVerified || o.Lease.IP != "192.168.1.33" ||
+		o.Result.AdapterName != "以太网" || o.Result.Status != StatusVerified {
 		t.Errorf("lease = %+v", o)
 	}
 	if time.Since(started) < 10*time.Millisecond {
 		t.Error("the first delay was not waited")
 	}
-	if got := o.Summary(); got != "已切换为自动获取（已验证），已获取 IP：192.168.1.33" {
+	if got := o.Summary(); got != "已切换为自动获取（已验证），已获取 IP：192.168.1.33；已验证：DNS 自动获取" {
 		t.Errorf("summary = %q", got)
 	}
 	// Switched, no lease in time: still the configuration's success, the
@@ -557,6 +663,7 @@ func TestExecuteWaitsForTheLease(t *testing.T) {
 		}
 		noLease := leaseSample("以太网", true, true)
 		noLease.GUID = "abc"
+		noLease.DNSMode = netcfg.DNSConfig{Mode: model.ModeAuto}
 		return []netcfg.Adapter{noLease}, nil
 	}}
 	lease.GUID = "abc"

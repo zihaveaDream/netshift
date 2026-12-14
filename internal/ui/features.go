@@ -583,11 +583,35 @@ func (a *App) snapshotAdapter(ad netcfg.Adapter) {
 		return
 	}
 	req := netcfg.Request{
-		Adapter: ad.Name,
-		DHCP:    ad.DHCP,
-		IPv4:    append([]string(nil), ad.IPv4...),
-		Masks:   append([]string(nil), ad.Masks...),
-		DNS:     append([]string(nil), ad.DNS...),
+		Adapter:     ad.Name,
+		DHCP:        ad.DHCP,
+		AddressMode: model.ModeAuto,
+		IPv4:        append([]string(nil), ad.IPv4...),
+		Masks:       append([]string(nil), ad.Masks...),
+		DNS:         append([]string(nil), ad.DNS...),
+	}
+	if !ad.DHCP {
+		req.AddressMode = model.ModeManual
+	}
+	// Capture the settings that actually decide the adapter's state: an
+	// explicit DNS source (manual with an empty list included) and a known
+	// interface metric, so the rollback writes what was there, not a guess
+	// from the lists.
+	if ad.DNSMode.Known() {
+		req.DNSMode = ad.DNSMode.Mode
+		if req.DNSMode == model.ModeManual {
+			req.DNS = append([]string(nil), ad.DNS...)
+		} else {
+			req.DNS = nil
+		}
+	}
+	if ad.InterfaceMetric.Read {
+		switch ad.InterfaceMetric.Automatic {
+		case netcfg.Yes:
+			req.InterfaceMetric = model.MetricSetting{Mode: model.ModeAuto}
+		case netcfg.No:
+			req.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: ad.InterfaceMetric.Value}
+		}
 	}
 	for _, gw := range ad.Gateways {
 		req.Gateways = append(req.Gateways, model.Gateway{Addr: gw})
@@ -635,7 +659,7 @@ func (a *App) rollbackSnapshot() {
 		ad = netcfg.Adapter{Name: adapterName}
 	}
 	prevStatic := ""
-	if req.DHCP {
+	if req.ResolveAddress() == model.ModeAuto {
 		prevStatic = a.prevStaticIP(adapterName)
 	}
 	in := configsvc.Intent{
@@ -716,7 +740,7 @@ func (a *App) executeApplyReq(req netcfg.Request, profile model.Profile) {
 		ad = netcfg.Adapter{Name: req.Adapter}
 	}
 	prevStatic := ""
-	if req.DHCP {
+	if req.ResolveAddress() == model.ModeAuto {
 		prevStatic = a.prevStaticIP(req.Adapter)
 	}
 	in := configsvc.Intent{
@@ -731,7 +755,7 @@ func (a *App) executeApplyReq(req netcfg.Request, profile model.Profile) {
 		Computer:   profile.Computer,
 	}
 	history := ""
-	if req.DHCP {
+	if req.ResolveAddress() == model.ModeAuto {
 		history = "应用配置"
 	}
 	a.runPlan(applyJob{plan: configsvc.NewPlan(in, ad), history: history})

@@ -447,7 +447,11 @@ func TestDHCPHistoryErrorShownEveryTime(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(app.store.DHCPHistoryPath()) })
 	for i := 0; i < 2; i++ {
+		// Each round switches a static adapter again (the machine went back
+		// to the old state between rounds), so each round writes, verifies and
+		// tries to record the lease.
 		useAdapters(app, []netcfg.Adapter{old})
+		f.installWrite(t, app, old, leaseEth("192.0.2.7"), lease)
 		app.applyDHCP()
 		waitIdle(t, app)
 		got := app.statusText()

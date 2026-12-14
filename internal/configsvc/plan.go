@@ -103,9 +103,8 @@ type Intent struct {
 	Source        string         // 表单 / 方案 / 托盘 / 高级选项 / IP 地址页 / 网关页 / DNS 页 / 恢复自动获取 / 回退快照
 	Adapter       netcfg.Adapter // the selected adapter as the UI holds it: identity and preview diff
 	Target        Target         // what the read-back verifies, carrying the scope
-	Request       netcfg.Request // what is written
+	Request       netcfg.Request // what is written; its InterfaceMetric rides along and is written once by Commands
 	Write         WriteKind      // which netcfg write runs
-	Metric        *int           // interface metric to set before the write, when the advanced page asks for one
 	PrevStatic    string         // the static address a switch to DHCP releases, "" when already automatic
 	Profile       model.Profile  // the log entry's profile
 	Site          string         // the log entry's site
@@ -123,7 +122,8 @@ type Plan struct {
 	Identity    Identity
 	Live        netcfg.Adapter // the sample the diff was computed against (a copy)
 	Changes     Diff           // Compare(Target, Live)
-	NothingToDo bool           // every compared field matches and nothing unreadable is set: no write needed
+	NothingToDo bool           // every compared field matches and nothing in scope is unreadable: no write needed
+	Empty       bool           // the scope is empty: the request keeps everything, so there is nothing to apply
 	Notes       []string
 }
 
@@ -133,7 +133,9 @@ type Plan struct {
 func NewPlan(in Intent, live netcfg.Adapter) Plan {
 	p := Plan{Intent: in.Frozen(), Identity: IdentityOf(in.Adapter), Live: cloneAdapter(live)}
 	p.Changes = Compare(p.Target, p.Live)
-	p.NothingToDo = !p.Changes.HasChanges() && !p.setsUnreadable()
+	_, _, unknown, _ := p.Changes.counts()
+	p.NothingToDo = p.Target.Scope != 0 && !p.Changes.HasChanges() && unknown == 0
+	p.Empty = p.Target.Scope == 0
 	p.Notes = p.notes()
 	return p
 }
@@ -145,10 +147,6 @@ func (in Intent) Frozen() Intent {
 	c.Adapter = cloneAdapter(in.Adapter)
 	c.Target = in.Target.Frozen()
 	c.Request = cloneRequest(in.Request)
-	if in.Metric != nil {
-		m := *in.Metric
-		c.Metric = &m
-	}
 	c.Profile = in.Profile.Clone()
 	return c
 }
@@ -163,13 +161,20 @@ func (t Target) Frozen() Target {
 	return c
 }
 
-// cloneAdapter copies ad's slices.
+// cloneAdapter copies ad's slices, its gateway metrics and its DNS servers.
 func cloneAdapter(ad netcfg.Adapter) netcfg.Adapter {
 	c := ad
 	c.IPv4 = append([]string(nil), ad.IPv4...)
 	c.Masks = append([]string(nil), ad.Masks...)
 	c.Gateways = append([]string(nil), ad.Gateways...)
 	c.DNS = append([]string(nil), ad.DNS...)
+	c.DNSMode.Servers = append([]string(nil), ad.DNSMode.Servers...)
+	if ad.GatewayMetrics != nil {
+		c.GatewayMetrics = make(map[string]int, len(ad.GatewayMetrics))
+		for k, v := range ad.GatewayMetrics {
+			c.GatewayMetrics[k] = v
+		}
+	}
 	return c
 }
 
@@ -183,43 +188,23 @@ func cloneRequest(r netcfg.Request) netcfg.Request {
 	return c
 }
 
-// setsUnreadable reports whether the write sets something the adapter list
-// cannot read back, which makes "already satisfied" unknowable.
-func (p Plan) setsUnreadable() bool {
-	if p.Metric != nil {
-		return true
-	}
-	if p.Target.DNSAuto {
-		return true
-	}
-	for _, g := range p.Target.Gateways {
-		if g.Metric > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // ScopeFields lists the fields the write may change, in report order.
 func (p Plan) ScopeFields() []string {
 	var out []string
-	add := func(s string) {
-		out = append(out, s)
-	}
-	if p.Metric != nil {
-		add("跃点数")
+	if p.Target.Scope&ScopeMetric != 0 {
+		out = append(out, string(FieldMetric))
 	}
 	if p.Target.Scope&ScopeMode != 0 {
-		add(string(FieldMode))
+		out = append(out, string(FieldMode))
 	}
 	if p.Target.Scope&ScopeAddresses != 0 {
-		add(string(FieldAddress))
+		out = append(out, string(FieldAddress))
 	}
 	if p.Target.Scope&ScopeGateways != 0 {
-		add(string(FieldGateway))
+		out = append(out, string(FieldGateway))
 	}
 	if p.Target.Scope&ScopeDNS != 0 {
-		add(string(FieldDNS))
+		out = append(out, string(FieldDNS))
 	}
 	return out
 }
@@ -228,27 +213,35 @@ func (p Plan) notes() []string {
 	var notes []string
 	live := p.Live
 	switch {
+	case p.Empty:
+		notes = append(notes, "地址、DNS 和跃点均为保持，没有需要写入的字段")
 	case p.NothingToDo:
 		notes = append(notes, "已符合目标，无需写入")
-	case p.Target.DHCP && !live.DHCP:
+	case p.Target.AddressMode == ModeAuto && !live.DHCP:
 		notes = append(notes, "切换为自动获取会释放当前静态地址"+ipIn(live.CurrentIP())+"，租约需等待数秒")
-	case !p.Target.DHCP && live.DHCP:
+	case p.Target.AddressMode == ModeManual && live.DHCP:
 		notes = append(notes, "切换为静态地址会离开 DHCP，当前地址"+ipIn(live.CurrentIP())+"将被替换")
 	}
 	if !live.Up {
 		notes = append(notes, "网卡未连接：写入可以执行，但地址在重新连接后才生效")
 	}
-	if p.Metric != nil {
-		notes = append(notes, fmt.Sprintf("接口跃点数设为 %d：网卡列表不提供接口跃点，结果中标为未验证", *p.Metric))
+	if p.Target.Scope&ScopeMetric != 0 {
+		switch {
+		case !live.InterfaceMetric.Read:
+			notes = append(notes, "接口跃点数设为 "+metricSettingLabel(p.Target.Metric)+"：当前接口跃点未读取，结果中标为未验证")
+		case live.InterfaceMetric.Automatic == netcfg.Unknown:
+			notes = append(notes, "接口跃点数设为 "+metricSettingLabel(p.Target.Metric)+"：当前自动/手动来源未读取，结果中标为未验证")
+		}
 	}
 	for _, g := range p.Target.Gateways {
 		if g.Metric > 0 {
-			notes = append(notes, fmt.Sprintf("网关 %s 的跃点数 %d 无法从网卡列表回读，结果中标为未验证", g.Addr, g.Metric))
-			break
+			if _, read := gatewayMetricOf(live, g.Addr); !read {
+				notes = append(notes, fmt.Sprintf("网关 %s 的跃点数 %d 未读取，结果中标为未验证", g.Addr, g.Metric))
+			}
 		}
 	}
-	if p.Target.DNSAuto {
-		notes = append(notes, "DNS 设为自动获取：网卡列表不提供 DNS 来源，结果中标为未验证")
+	if p.Target.Scope&ScopeDNS != 0 && !live.DNSMode.Known() {
+		notes = append(notes, "DNS 来源未读取：DNS "+modeLabel(p.Target.DNSMode)+"的结果中标为未验证")
 	}
 	if p.Identity.GUID == "" {
 		notes = append(notes, "网卡无 GUID，仅按连接名称与接口索引识别")
@@ -269,7 +262,10 @@ func (p Plan) Summary() string {
 	if name == "" {
 		name = p.Request.Adapter
 	}
-	if p.NothingToDo {
+	switch {
+	case p.Empty:
+		return fmt.Sprintf("[%s] 没有需要应用的字段（地址、DNS、跃点均为保持）", name)
+	case p.NothingToDo:
 		return fmt.Sprintf("[%s] 已符合目标（%s）", name, strings.Join(p.ScopeFields(), "、"))
 	}
 	n := 0
@@ -286,13 +282,10 @@ func (p Plan) Summary() string {
 // never as automatic.
 func (p Plan) KeptFields() []string {
 	var kept []string
-	if p.Metric == nil {
-		kept = append(kept, "跃点数")
-	}
 	for _, f := range []struct {
 		scope Scope
 		name  string
-	}{{ScopeMode, string(FieldMode)}, {ScopeAddresses, string(FieldAddress)}, {ScopeGateways, string(FieldGateway)}, {ScopeDNS, string(FieldDNS)}} {
+	}{{ScopeMetric, string(FieldMetric)}, {ScopeMode, string(FieldMode)}, {ScopeAddresses, string(FieldAddress)}, {ScopeGateways, string(FieldGateway)}, {ScopeDNS, string(FieldDNS)}} {
 		if p.Target.Scope&f.scope == 0 {
 			kept = append(kept, f.name)
 		}
@@ -306,7 +299,7 @@ func (p Plan) KeptFields() []string {
 func kindScope(k WriteKind) Scope {
 	switch k {
 	case WriteFull:
-		return ScopeMode | ScopeAddresses | ScopeGateways | ScopeDNS
+		return ScopeMode | ScopeAddresses | ScopeGateways | ScopeDNS | ScopeMetric
 	case WriteAddresses:
 		return ScopeMode | ScopeAddresses | ScopeGateways
 	case WriteGateways:
@@ -318,10 +311,10 @@ func kindScope(k WriteKind) Scope {
 }
 
 // Validate reports a plan whose parts do not agree: the verification scope
-// names a field the write kind does not set, the adapters differ, or the
-// modes and the request say different things (a manual address scope with
-// no address, an automatic target carrying addresses, a DNS list under an
-// automatic DNS mode).
+// names a field the write kind does not set, the adapters differ, the modes
+// and their flags or scope bits disagree, the request resolves to other
+// modes than the target, or a manual target lacks what it sets. The whole
+// plan is checked before anything runs.
 func (p Plan) Validate() error {
 	if extra := p.Target.Scope &^ kindScope(p.Write); extra != 0 {
 		return fmt.Errorf("验证范围（%d）超出了写入（%s）所改的字段：%d", p.Target.Scope, p.Write, extra)
@@ -332,31 +325,101 @@ func (p Plan) Validate() error {
 	if p.Identity.Name != "" && p.Identity.Name != p.Request.Adapter {
 		return fmt.Errorf("计划针对网卡 %q，写入却指向 %q", p.Identity.Name, p.Request.Adapter)
 	}
-	if (p.Target.AddressMode == ModeAuto) != p.Target.DHCP || (p.Target.DNSMode == ModeAuto) != p.Target.DNSAuto {
-		return fmt.Errorf("目标的模式与其标志不一致：地址 %v/%v，DNS %v/%v", p.Target.AddressMode, p.Target.DHCP, p.Target.DNSMode, p.Target.DNSAuto)
+	t := p.Target
+	if !t.AddressMode.IsKnown() || !t.DNSMode.IsKnown() {
+		return fmt.Errorf("目标的模式未经解析：地址 %q，DNS %q", t.AddressMode, t.DNSMode)
 	}
-	if p.Target.Scope&ScopeAddresses != 0 && p.Target.AddressMode == ModeManual && len(p.Target.IPv4) != len(p.Target.Masks) {
-		return fmt.Errorf("目标有 %d 个地址但 %d 个掩码", len(p.Target.IPv4), len(p.Target.Masks))
+	if (t.AddressMode == ModeAuto) != t.DHCP || (t.DNSMode == ModeAuto) != t.DNSAuto {
+		return fmt.Errorf("目标的模式与其标志不一致：地址 %v/%v，DNS %v/%v", t.AddressMode, t.DHCP, t.DNSMode, t.DNSAuto)
 	}
-	if p.Target.AddressMode == ModeAuto && len(p.Target.IPv4) > 0 {
+	// The scope bits follow the modes: the address mode is in scope unless
+	// kept, the addresses (with their gateways) only when manual, the DNS
+	// unless kept, the metric unless kept. A page write may carry the
+	// gateways alone.
+	if (t.Scope&ScopeMode != 0) != (t.AddressMode != ModeKeep) ||
+		(t.Scope&ScopeAddresses != 0) != (t.AddressMode == ModeManual) ||
+		(t.Scope&ScopeAddresses != 0 && t.Scope&ScopeGateways == 0) ||
+		(t.Scope&ScopeDNS != 0) != (t.DNSMode != ModeKeep) ||
+		(t.Scope&ScopeMetric != 0) != (t.Metric.Effective() != ModeKeep) {
+		return fmt.Errorf("作用范围（%d）与目标的模式（地址 %v，DNS %v，跃点 %v）不一致", t.Scope, t.AddressMode, t.DNSMode, t.Metric.Effective())
+	}
+	if t.Metric.Effective() == ModeManual && (t.Metric.Value < 1 || t.Metric.Value > 9999) {
+		return fmt.Errorf("接口跃点数 %d 超出 1..9999", t.Metric.Value)
+	}
+	if t.AddressMode == ModeAuto && len(t.IPv4) > 0 {
 		return fmt.Errorf("自动获取的目标不应携带地址")
 	}
-	if p.Target.DNSMode == ModeAuto && len(p.Target.DNS) > 0 {
-		return fmt.Errorf("DNS 自动获取的目标不应携带 DNS 列表")
+	if t.DNSMode != ModeManual && len(t.DNS) > 0 {
+		return fmt.Errorf("自动获取或保持的 DNS 目标不应携带 DNS 列表")
 	}
-	if p.Write == WriteFull {
-		if p.Target.DHCP != p.Request.DHCP {
-			return fmt.Errorf("目标模式（DHCP=%v）与请求（DHCP=%v）不一致", p.Target.DHCP, p.Request.DHCP)
-		}
-		if !p.Target.DHCP && (strings.Join(p.Target.IPv4, ",") != strings.Join(cleanAll(p.Request.IPv4), ",") ||
-			strings.Join(p.Target.DNS, ",") != strings.Join(cleanAll(p.Request.DNS), ",")) {
-			return fmt.Errorf("目标的地址或 DNS 与请求不一致")
+	if t.AddressMode == ModeManual && (len(t.IPv4) == 0 || len(t.IPv4) != len(t.Masks)) {
+		return fmt.Errorf("手动地址的目标需要成对的地址与掩码：%d 个地址，%d 个掩码", len(t.IPv4), len(t.Masks))
+	}
+	// For every dimension the write touches (all of them for a full write),
+	// the request must resolve to the target's mode and carry its values:
+	// what is written is what is verified. A page write's request may say
+	// anything about the dimensions the page does not touch.
+	r := p.Request
+	full := p.Write == WriteFull
+	if (full || t.Scope&ScopeMode != 0) && r.ResolveAddress() != t.AddressMode {
+		return fmt.Errorf("请求的地址模式（%s）与目标（%s）不一致", r.ResolveAddress(), t.AddressMode)
+	}
+	if (full || t.Scope&ScopeDNS != 0) && r.ResolveDNS() != t.DNSMode {
+		return fmt.Errorf("请求的 DNS 模式（%s）与目标（%s）不一致", r.ResolveDNS(), t.DNSMode)
+	}
+	if (full || t.Scope&ScopeMetric != 0) && r.ResolveMetric() != t.Metric.Effective() {
+		return fmt.Errorf("请求的跃点模式（%s）与目标（%s）不一致", r.ResolveMetric(), t.Metric.Effective())
+	}
+	if t.AddressMode == ModeManual {
+		if strings.Join(cleanAll(r.IPv4), ",") != strings.Join(t.IPv4, ",") || strings.Join(cleanAll(r.Masks), ",") != strings.Join(t.Masks, ",") {
+			return fmt.Errorf("目标的地址或掩码与请求不一致")
 		}
 	}
-	if p.Metric != nil && (*p.Metric < 1 || *p.Metric > 9999) {
-		return fmt.Errorf("接口跃点数 %d 超出 1..9999", *p.Metric)
+	if t.Scope&ScopeGateways != 0 && !gatewaysEqual(t.Gateways, r.Gateways) {
+		return fmt.Errorf("目标的网关与请求不一致")
+	}
+	if t.DNSMode == ModeManual && strings.Join(cleanAll(r.DNS), ",") != strings.Join(t.DNS, ",") {
+		return fmt.Errorf("目标的 DNS 与请求不一致")
+	}
+	if t.Metric.Effective() == ModeManual && r.InterfaceMetric.Value != t.Metric.Value {
+		return fmt.Errorf("目标的接口跃点数与请求不一致")
+	}
+	// Validate every command line the write will run before anything can
+	// run: an invalid address, mask, gateway, DNS server or metric refuses
+	// the whole plan instead of stopping halfway through a bad one.
+	switch p.Write {
+	case WriteFull:
+		if _, err := netcfg.Commands(r); err != nil {
+			return fmt.Errorf("写入命令无效：%w", err)
+		}
+	case WriteAddresses:
+		if _, err := netcfg.AddressCommands(r); err != nil {
+			return fmt.Errorf("写入命令无效：%w", err)
+		}
+	case WriteGateways:
+		if len(r.Gateways) > 0 {
+			if _, err := netcfg.SetGatewaysCommands(r.Adapter, r.Gateways); err != nil {
+				return fmt.Errorf("写入命令无效：%w", err)
+			}
+		}
+	case WriteDNS:
+		if _, err := netcfg.DNSCommands(r); err != nil {
+			return fmt.Errorf("写入命令无效：%w", err)
+		}
 	}
 	return nil
+}
+
+func gatewaysEqual(a, b []model.Gateway) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if strings.TrimSpace(a[i].Addr) != strings.TrimSpace(b[i].Addr) || a[i].Metric != b[i].Metric {
+			return false
+		}
+	}
+	return true
 }
 
 // Executor is the system boundary of Execute: production fills it from
@@ -367,7 +430,6 @@ type Executor struct {
 	WriteAddr     func(netcfg.Request) ([]string, error)
 	WriteGateways func(string, []model.Gateway) ([]string, error)
 	WriteDNS      func(string, []string) ([]string, error)
-	SetMetric     func(string, int) error
 	Read          func() ([]netcfg.Adapter, error)
 	SaveSnapshot  func(Plan, netcfg.Adapter) (string, error)
 }
@@ -396,6 +458,7 @@ type Step struct {
 // a DHCP one (Lease.Status == LeaseNone otherwise).
 type Outcome struct {
 	NothingToDo bool
+	Empty       bool // the scope is empty: nothing was asked to change
 	Blocked     bool
 	Drifted     bool // the in-scope fields changed between the preview sample and the live read: re-preview
 	Written     bool
@@ -411,16 +474,23 @@ type Outcome struct {
 
 // Success reports whether the configuration counts as applied: a static
 // write verified in every asked-for field on the adapter the plan was made
-// for, or a switch to DHCP read back on a fresh sample of it (the lease is
-// reported beside it, see LeaseResult). A write that failed, was cut short,
-// or whose read-back lost the adapter's identity is not a success, whatever
-// a zero Result says.
+// for; or, for a switch to automatic addressing, the switch read back on a
+// fresh sample of it and the DNS and metric the plan set beside it verified
+// too (the lease itself is reported beside, see LeaseResult). A write that
+// failed, was cut short, or whose read-back lost the adapter's identity is
+// not a success, whatever a zero Result says.
 func (o Outcome) Success() bool {
 	if !o.Written || o.Err != nil || o.Result.Replaced || o.Lease.Replaced {
 		return false
 	}
 	if o.Lease.Status != LeaseNone {
-		return o.Lease.Success()
+		if !o.Lease.Success() {
+			return false
+		}
+		if o.Result.AdapterName == "" {
+			return true // nothing set beside the switch
+		}
+		return o.Result.Status.Success()
 	}
 	return o.Result.AdapterName != "" && o.Result.Status.Success()
 }
@@ -430,8 +500,16 @@ func (o Outcome) Summary() string {
 	switch {
 	case o.Blocked:
 		return o.Err.Error()
+	case o.Empty:
+		return "[" + o.Result.AdapterName + "] 没有需要应用的字段（地址、DNS、跃点均为保持），未写入"
 	case o.NothingToDo:
 		return "[" + o.Result.AdapterName + "] 已符合目标（" + strings.Join(o.Scope, "、") + "），未写入"
+	case o.Lease.Status != LeaseNone && o.Result.AdapterName != "":
+		lease, rest := o.Lease.Summary(), o.Result.Summary()
+		if strings.Contains(lease, "网卡未连接") && strings.HasSuffix(rest, "；网卡未连接") {
+			rest = strings.TrimSuffix(rest, "；网卡未连接")
+		}
+		return lease + "；" + rest
 	case o.Lease.Status != LeaseNone:
 		return o.Lease.Summary()
 	case o.Result.AdapterName != "":
@@ -459,6 +537,15 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	}
 	if err := ctx.Err(); err != nil {
 		o.aborted(err)
+		return o
+	}
+	if plan.Empty {
+		o.Empty = true
+		name := plan.Identity.Name
+		if name == "" {
+			name = plan.Request.Adapter
+		}
+		o.Result = Result{Status: StatusVerified, AdapterName: name}
 		return o
 	}
 	list, err := ex.Read()
@@ -508,25 +595,13 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 		o.SnapshotID = id
 	}
 	o.PreWrite = cloneAdapter(live)
-	if plan.Metric != nil {
-		if err := ctx.Err(); err != nil {
-			o.aborted(err)
-			return o
-		}
-		st := Step{Name: fmt.Sprintf("接口跃点数 → %d", *plan.Metric)}
-		if st.Err = ex.SetMetric(live.Name, *plan.Metric); st.Err != nil {
-			st.Err = fmt.Errorf("设置接口跃点数失败：%w", st.Err)
-			o.Steps = append(o.Steps, st)
-			o.Err = st.Err
-			return o
-		}
-		o.Steps = append(o.Steps, st)
-		o.Written, o.Changed = true, true
-	}
 	if err := ctx.Err(); err != nil {
 		o.aborted(err)
 		return o
 	}
+	// The whole plan goes through one write: netcfg.Commands validates every
+	// line (the metric's included, written once through the request) before
+	// the first one runs, so an invalid plan executes nothing.
 	st := Step{Name: plan.Write.String()}
 	req := cloneRequest(plan.Request)
 	req.Adapter = live.Name
@@ -559,7 +634,7 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 	// reads are filtered by identity, and the full samples still reach
 	// the callbacks. A same-name replacement marks the outcome.
 	rb := &identityRead{identity: plan.Identity, source: ex.Read, onUpdate: opts.OnUpdate}
-	if plan.Target.DHCP {
+	if plan.Target.AddressMode == ModeAuto {
 		lctx, cancel := context.WithTimeout(ctx, opts.LeaseTimeout)
 		defer cancel()
 		o.Lease = WaitLease(lctx, live.Name, plan.PrevStatic, rb.read, LeaseOptions{
@@ -568,6 +643,23 @@ func Execute(ctx context.Context, plan Plan, ex Executor, opts ExecuteOptions) O
 		})
 		o.Lease.Replaced = rb.replaced
 		if o.Lease.Status == LeaseCanceled {
+			o.Err = context.Canceled
+			return o
+		}
+		// The switch is read back; what the plan set beside it (the DNS
+		// servers or their source, the interface metric) is read back too,
+		// on the same identity-filtered reads, and the outcome counts as
+		// applied only when both agree.
+		rest := plan.Target.Frozen()
+		rest.Scope &= ScopeDNS | ScopeMetric
+		if rest.Scope == 0 || !o.Lease.Switched {
+			return o
+		}
+		sctx, cancel := context.WithTimeout(ctx, opts.StaticTimeout)
+		defer cancel()
+		o.Result = Wait(sctx, rest, rb.read, Options{Interval: opts.Interval, Now: opts.Now, OnUpdate: rb.update})
+		o.Result.Replaced = rb.replaced
+		if o.Result.Status == StatusCanceled {
 			o.Err = context.Canceled
 		}
 		return o
@@ -644,26 +736,104 @@ func identityWhy(id Identity, other netcfg.Adapter) string {
 // Drift reports how live differs from the plan's own sample in the fields
 // the plan changes, or "": a change there means the user confirmed a
 // preview of a state that no longer exists. Fields outside the scope are
-// not looked at, and neither is the DNS server list when the write makes
-// DNS automatic (its source is unreadable, and a lease's servers are not
-// a change the user made).
+// not looked at; a reading the sample did not carry (the DNS source, a
+// metric) is not compared either.
 func (p Plan) Drift(live netcfg.Adapter) string {
-	base := p.Target.Frozen()
-	base.DHCP = p.Live.DHCP
-	base.AddressMode = ModeManual
-	if p.Live.DHCP {
-		base.AddressMode = ModeAuto
+	// The baseline is the plan's own sample, field by field, and only the
+	// fields the plan changes; a reading the sample did not carry is left
+	// out rather than compared as "kept".
+	scope := p.Target.Scope
+	base := Target{Adapter: p.Target.Adapter, AddressMode: ModeKeep, DNSMode: ModeKeep}
+	if scope&ScopeMode != 0 {
+		base.AddressMode, base.DHCP = boolMode(p.Live.DHCP), p.Live.DHCP
+		base.Scope |= ScopeMode
 	}
-	base.IPv4, base.Masks = cloneStrings(p.Live.IPv4), cloneStrings(p.Live.Masks)
-	base.Gateways = nil
-	for _, g := range p.Live.Gateways {
-		base.Gateways = append(base.Gateways, model.Gateway{Addr: g})
+	if scope&ScopeAddresses != 0 {
+		base.AddressMode = ModeManual
+		base.DHCP = false
+		base.Scope |= ScopeAddresses
+		base.IPv4, base.Masks = cloneStrings(p.Live.IPv4), cloneStrings(p.Live.Masks)
 	}
-	base.DNS, base.DNSAuto, base.DNSMode = cloneStrings(p.Live.DNS), false, ModeManual
-	if p.Target.DNSAuto {
-		base.Scope &^= ScopeDNS
+	if scope&ScopeGateways != 0 {
+		base.Scope |= ScopeGateways
+		base.Gateways = gatewaysOf(p.Live.Gateways)
 	}
-	return Compare(base, live).Differences()
+	if scope&ScopeDNS != 0 {
+		if p.Live.DNSMode.Known() {
+			base.setDNS(p.Live.DNSMode.Mode, p.Live.DNSMode.Servers)
+			if p.Live.DNSMode.Mode == ModeManual {
+				// The servers in effect are what the write asked for; the source's
+				// own list may differ in order.
+				base.DNS = cleanAll(p.Live.DNS)
+			}
+		} else {
+			base.setDNS(ModeManual, p.Live.DNS) // the list only
+		}
+	}
+	cmpLive := live
+	if scope&ScopeDNS != 0 && !p.Live.DNSMode.Known() {
+		// The preview sample did not carry the source: compare the server
+		// list only, not a source that has since become readable.
+		cmpLive.DNSMode = netcfg.DNSConfig{Mode: base.DNSMode, Servers: cmpLive.DNS}
+	}
+	var parts []string
+	if base.Scope != 0 {
+		if d := Compare(base, cmpLive).Differences(); d != "" {
+			parts = append(parts, d)
+		}
+	}
+	// Gateway metrics are part of a gateway write when the plan set one;
+	// a reading the preview sample carried is compared with the live one
+	// (a key with 0 is a value, a missing key is unknown).
+	if scope&ScopeGateways != 0 {
+		for _, g := range p.Target.Gateways {
+			if strings.TrimSpace(g.Addr) == "" || g.Metric <= 0 {
+				continue
+			}
+			want, had := gatewayMetricOf(p.Live, g.Addr)
+			if !had {
+				continue
+			}
+			got, ok := gatewayMetricOf(live, g.Addr)
+			if !ok || got != want {
+				parts = append(parts, fmt.Sprintf("%s 目标 %s|%d，当前 %s", FieldGatewayMetric, strings.TrimSpace(g.Addr), want, metricOrUnknown(ok, got)))
+			}
+		}
+	}
+	// The interface metric is an in-scope field only when the plan set it;
+	// compare the sample's reading with the live one when the sample had
+	// one, keeping an unread automatic/manual source out of the comparison.
+	if scope&ScopeMetric != 0 && p.Live.InterfaceMetric.Read {
+		sm, lm := p.Live.InterfaceMetric, live.InterfaceMetric
+		differ := !lm.Read || lm.Value != sm.Value ||
+			(sm.Automatic != netcfg.Unknown && lm.Automatic != sm.Automatic)
+		if differ {
+			parts = append(parts, fmt.Sprintf("%s 目标 %s，当前 %s", FieldMetric, interfaceMetricLabel(sm), lm.String()))
+		}
+	}
+	return strings.Join(parts, "；")
+}
+
+// interfaceMetricLabel renders a reading the way the metric comparison's
+// target side does.
+func interfaceMetricLabel(m netcfg.InterfaceMetric) string {
+	switch m.Automatic {
+	case netcfg.Yes:
+		return "自动"
+	case netcfg.No:
+		return fmt.Sprintf("手动 %d", m.Value)
+	}
+	return fmt.Sprintf("当前 %d（自动/手动未知）", m.Value)
+}
+
+// gatewaysOf turns the gateway addresses of a sample into metric-less
+// gateways (the plan's sample carries no request metrics of its own).
+func gatewaysOf(addrs []string) []model.Gateway {
+	out := make([]model.Gateway, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, model.Gateway{Addr: a})
+	}
+	return out
 }
 
 func cloneStrings(vs []string) []string { return append([]string(nil), vs...) }

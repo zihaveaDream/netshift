@@ -182,12 +182,15 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 	if s := p.Summary(); s != "将修改 [以太网] 的 模式、地址、网关、DNS（4 处变更）" {
 		t.Errorf("summary = %q", s)
 	}
-	// The same request without DNS servers is a plan too, noted.
+	// The same request without DNS servers is a plan too: the live fixture
+	// carries a known manual DNS source, so the legacy automatic target is a
+	// real difference (not an unread-source note).
 	got = nil
 	app.Form.DNS1, app.Form.DNS2 = "", ""
 	app.applyNow()
 	waitIdle(t, app)
-	if len(got) != 1 || got[0].plan.NothingToDo || !got[0].plan.Target.DNSAuto || !strings.Contains(strings.Join(got[0].plan.Notes, "|"), "DNS 设为自动获取") {
+	if len(got) != 1 || got[0].plan.NothingToDo || !got[0].plan.Target.DNSAuto ||
+		!strings.Contains(got[0].plan.Changes.Differences(), "DNS 来源 目标 自动获取，当前 手动") {
 		t.Errorf("form plan without DNS = %+v", got)
 	}
 
@@ -236,25 +239,48 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 		t.Errorf("dhcp restore plan = %+v job=%+v form=%+v", p, got[0], app.Form)
 	}
 
-	// The advanced page with a custom metric: the metric rides along and
-	// nothing is skipped.
+	// The advanced page with a custom metric: the page's three-way choice
+	// rides in the request (MetricSetting feeds request()), the plan's one
+	// write applies it once, and the metric is in the verification scope.
 	got = nil
 	app.Form = Form{Mode: 1, IP: "192.168.1.10", Mask: "255.255.255.0", DNS1: "223.5.5.5"}
 	app.loadAdvancedFromForm()
-	app.Adv.MetricAuto, app.Adv.MetricCustom = false, "10"
+	app.Adv.MetricMode, app.Adv.MetricAuto, app.Adv.MetricCustom = model.ModeManual, false, "10"
 	app.advancedApply(false)
 	waitIdle(t, app)
+	if len(got) != 1 {
+		t.Fatalf("advanced plan not submitted: %q", app.statusText())
+	}
 	p = got[0].plan
-	if p.Source != "高级选项" || p.Metric == nil || *p.Metric != 10 || p.NothingToDo || p.ScopeFields()[0] != "跃点数" {
+	if p.Source != "高级选项" || p.Request.ResolveMetric() != model.ModeManual || p.Request.InterfaceMetric.Value != 10 ||
+		p.Target.Scope&configsvc.ScopeMetric == 0 || p.NothingToDo || p.ScopeFields()[0] != "跃点数" {
 		t.Errorf("advanced plan = %+v", p)
 	}
-	// Auto metric is the form's apply.
+	// The legacy boolean alone decides nothing: with the mode on keep the
+	// page is the form's own apply, with no metric in the plan.
 	got = nil
-	app.Adv.MetricAuto = true
+	app.Adv.MetricMode, app.Adv.MetricAuto = model.ModeKeep, true
 	app.advancedApply(false)
 	waitIdle(t, app)
-	if len(got) != 1 || got[0].plan.Source != "表单" || got[0].plan.Metric != nil {
+	if len(got) != 1 || got[0].plan.Source != "表单" || got[0].plan.Target.Scope&configsvc.ScopeMetric != 0 {
+		t.Errorf("advanced keep-metric plan = %+v", got)
+	}
+	// Automatic is a real setting: the plan writes metric=automatic once.
+	got = nil
+	app.Adv.MetricMode, app.Adv.MetricAuto = model.ModeAuto, true
+	app.advancedApply(false)
+	waitIdle(t, app)
+	if len(got) != 1 || got[0].plan.Source != "高级选项" || got[0].plan.Request.ResolveMetric() != model.ModeAuto ||
+		got[0].plan.Target.Scope&configsvc.ScopeMetric == 0 || got[0].done != "" {
 		t.Errorf("advanced auto-metric plan = %+v", got)
+	}
+	// A value out of range is refused before any plan.
+	got = nil
+	app.Adv.MetricMode, app.Adv.MetricCustom = model.ModeManual, "0"
+	app.advancedApply(false)
+	waitIdle(t, app)
+	if len(got) != 0 || !strings.Contains(app.statusText(), "跃点数") {
+		t.Errorf("out-of-range metric: plans=%d status=%q", len(got), app.statusText())
 	}
 
 	// Each advanced page: its own write and scope, no log.
@@ -328,7 +354,7 @@ func TestPreviewDialogDecidesThePlan(t *testing.T) {
 	pending := &pendingApply{Job: applyJob{plan: plan}, Conflict: &netdiag.ConflictResult{IP: "192.168.1.10", Occupied: true, MAC: "AA:BB:CC:DD:EE:FF"}}
 	text := app.applyPreviewText(pending)
 	for _, want := range []string{"网卡：以太网（nic-1）", "来源：表单", "范围：模式、地址、网关、DNS\n", "保持（不改动）：跃点数\n",
-		"地址 目标 192.168.1.10/255.255.255.0，当前 无", "网关 192.168.1.1 的跃点数 5 无法从网卡列表回读",
+		"地址 目标 192.168.1.10/255.255.255.0，当前 无", "网关 192.168.1.1 的跃点数 5 未读取",
 		"冲突预检：192.168.1.10 已被设备 AA:BB:CC:DD:EE:FF 占用（ARP）", "确定写入以上变更吗？"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("preview lacks %q:\n%s", want, text)
@@ -518,7 +544,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	app := newApp(t, switched, lease)
 	app.applyDHCP()
 	waitIdle(t, app)
-	if got := app.statusText(); got != "✓ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），已获取 IP：192.168.1.33；network_config.log 已记录" {
+	if got := app.statusText(); got != "✓ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），已获取 IP：192.168.1.33；已验证：DNS 自动获取；network_config.log 已记录" {
 		t.Errorf("status = %q", got)
 	}
 	if logged, _ := os.ReadFile(app.store.LogPath()); !strings.Contains(string(logged), "获取方式：自动获取 IP 和 DNS") {
@@ -536,7 +562,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	app.applyDHCP()
 	waitIdle(t, app)
 	if got := app.statusText(); !strings.HasPrefix(got, "✓ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），") ||
-		!strings.Contains(got, "重新取得与原静态地址相同的 IP：192.168.1.20") || !strings.HasSuffix(got, "；network_config.log 已记录") {
+		!strings.Contains(got, "重新取得与原静态地址相同的 IP：192.168.1.20") || !strings.HasSuffix(got, "；已验证：DNS 自动获取；network_config.log 已记录") {
 		t.Errorf("status = %q", got)
 	}
 
@@ -546,7 +572,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	app.applyDHCP()
 	waitIdle(t, app)
 	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），暂未获取到 IP（等待 ") ||
-		!strings.HasSuffix(got, "请检查网络或稍后点击「刷新数据」；network_config.log 已记录") {
+		!strings.HasSuffix(got, "请检查网络或稍后点击「刷新数据」；已验证：DNS 自动获取；network_config.log 已记录") {
 		t.Errorf("status = %q", got)
 	}
 	if len(app.dhcpHistory.Entries) != 0 {
@@ -557,7 +583,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	app = newApp(t, old, leaseEth("169.254.3.3"))
 	app.applyDHCP()
 	waitIdle(t, app)
-	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），仅获取到自动专用地址") || !strings.HasSuffix(got, "；network_config.log 已记录") {
+	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），仅获取到自动专用地址") || !strings.HasSuffix(got, "；已验证：DNS 自动获取；network_config.log 已记录") {
 		t.Errorf("status = %q", got)
 	}
 
@@ -578,7 +604,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	app = newApp(t, old, down)
 	app.applyDHCP()
 	waitIdle(t, app)
-	if got := app.statusText(); got != "⚠ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），当前网卡未连接；network_config.log 已记录" {
+	if got := app.statusText(); got != "⚠ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），当前网卡未连接；已验证：DNS 自动获取；network_config.log 已记录" {
 		t.Errorf("status = %q", got)
 	}
 
@@ -596,7 +622,7 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	app.applyDHCP()
 	waitIdle(t, app)
 	got := app.statusText()
-	if !strings.HasPrefix(got, "✓ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），已获取 IP：192.168.1.33；network_config.log 已记录；保存 DHCP 历史失败") ||
+	if !strings.HasPrefix(got, "✓ 已恢复 [以太网] 自动获取，已切换为自动获取（已验证），已获取 IP：192.168.1.33；已验证：DNS 自动获取；network_config.log 已记录；保存 DHCP 历史失败") ||
 		!strings.Contains(got, "本次记录已撤销") {
 		t.Errorf("status = %q", got)
 	}
@@ -606,9 +632,11 @@ func TestDHCPRestoreReportsItsLease(t *testing.T) {
 	_ = os.RemoveAll(app.store.DHCPHistoryPath())
 }
 
-// leaseEth is 以太网 in DHCP mode holding ip (with a mask), up.
+// leaseEth is 以太网 in DHCP mode holding ip (with a mask), up, its DNS
+// source read as automatic the way List reads it after a switch.
 func leaseEth(ip string) netcfg.Adapter {
-	ad := netcfg.Adapter{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: true, IfType: 6, Masks: []string{"255.255.255.0"}}
+	ad := netcfg.Adapter{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: true, IfType: 6, Masks: []string{"255.255.255.0"},
+		DNSMode: netcfg.DNSConfig{Mode: model.ModeAuto}}
 	if ip != "" {
 		ad.IPv4 = []string{ip}
 	}

@@ -93,14 +93,17 @@ func TestCompareFullStaticMatch(t *testing.T) {
 		[]string{"10.0.0.5", "192.168.1.10"}, []string{"255.255.255.128", "255.255.255.0"}, // Windows lists its own order
 		[]string{"10.0.0.1", "192.168.1.1"}, // gateway order follows metrics, not the request
 		[]string{"223.5.5.5", "114.114.114.114", "8.8.8.8"})
+	// The manual list's source is read by the real List; the gateway metric
+	// is the one unread field this test leaves unknown.
+	live.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: append([]string(nil), live.DNS...)}
 	d := Compare(target, live)
 	// One item for the mode, one per address pair, one for the gateway set
 	// and one for the DNS sequence.
 	if !d.AllMatch() || d.HasChanges() || d.Compared() != 5 {
 		t.Errorf("match: all=%v changes=%v compared=%d items=%+v", d.AllMatch(), d.HasChanges(), d.Compared(), d.Items)
 	}
-	if m, df, u, sk := d.counts(); m != 5 || df != 0 || u != 1 || sk != 0 {
-		t.Errorf("counts = %d %d %d %d, want 5 0 1 0", m, df, u, sk)
+	if m, df, u, sk := d.counts(); m != 5 || df != 0 || u != 1 || sk != 1 {
+		t.Errorf("counts = %d %d %d %d, want 5 0 1 1 (one gateway metric unread, the interface metric out of scope)", m, df, u, sk)
 	}
 	if got := strings.Join(d.Unverified(), "|"); got != "网关跃点数 192.168.1.1|5" {
 		t.Errorf("unverified = %q", got)
@@ -203,6 +206,9 @@ func TestCompareDNSInOrder(t *testing.T) {
 
 func TestCompareStaysWithinScope(t *testing.T) {
 	lease := liveAdapter("以太网", true, []string{"169.254.1.1"}, []string{"255.255.0.0"}, []string{"192.168.1.1"}, []string{"223.5.5.5", "114.114.114.114"})
+	// The DNS-only check needs the source reading to tell manual from
+	// automatic: the fixture explicitly holds the manual source List reads.
+	lease.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: append([]string(nil), lease.DNS...)}
 
 	// A DNS-only write: mode, address and gateways are skipped even though
 	// they differ from what a full request would ask.
@@ -211,8 +217,8 @@ func TestCompareStaysWithinScope(t *testing.T) {
 	if !d.AllMatch() || d.Compared() != 1 {
 		t.Errorf("DNS-only: all=%v compared=%d items=%+v", d.AllMatch(), d.Compared(), d.Items)
 	}
-	if m, _, u, sk := d.counts(); m != 1 || u != 0 || sk != 3 {
-		t.Errorf("DNS-only counts = %d %d %d, want 1 0 3", m, u, sk)
+	if m, _, u, sk := d.counts(); m != 1 || u != 0 || sk != 4 {
+		t.Errorf("DNS-only counts = %d %d %d, want 1 0 4 (mode, addresses, gateways and the metric kept)", m, u, sk)
 	}
 
 	// A gateway-only write on a DHCP adapter: the mode is not looked at.
@@ -232,8 +238,8 @@ func TestCompareStaysWithinScope(t *testing.T) {
 	if !d.AllMatch() || d.Compared() != 3 {
 		t.Errorf("address page: all=%v compared=%d items=%+v", d.AllMatch(), d.Compared(), d.Items)
 	}
-	if m, _, _, sk := d.counts(); m != 3 || sk != 1 {
-		t.Errorf("address page counts = %d %d, want 3 1", m, sk)
+	if m, _, _, sk := d.counts(); m != 3 || sk != 2 {
+		t.Errorf("address page counts = %d %d, want 3 2 (DNS and the metric kept)", m, sk)
 	}
 	d = Compare(addr, lease)
 	if d.AllMatch() || itemByField(d, FieldMode)[0].State != StateDiffer {
@@ -262,7 +268,7 @@ func TestCompareModeAndUnverifiableFields(t *testing.T) {
 		t.Errorf("dhcp: all=%v compared=%d items=%+v", d.AllMatch(), d.Compared(), d.Items)
 	}
 	src := itemByField(d, FieldDNSSource)
-	if len(src) != 1 || src[0].State != StateUnknown || src[0].Target != "自动获取" || src[0].Actual != "223.5.5.5" {
+	if len(src) != 1 || src[0].State != StateUnknown || src[0].Target != "自动获取" || src[0].Actual != "未知" {
 		t.Errorf("dns source item = %+v", src)
 	}
 	if got := strings.Join(d.Unverified(), "|"); got != "DNS 来源 自动获取" {
@@ -320,7 +326,14 @@ func (s *scriptedReadback) read() ([]netcfg.Adapter, error) {
 }
 
 func staticSample(ip, mask string, gateways, dns []string) netcfg.Adapter {
-	return liveAdapter("以太网", false, []string{ip}, []string{mask}, gateways, dns)
+	ad := liveAdapter("以太网", false, []string{ip}, []string{mask}, gateways, dns)
+	// The real List reads the DNS source with the servers: a static adapter
+	// carrying a manual list reads as mode manual. Tests that need an unread
+	// source clear DNSMode explicitly.
+	if len(dns) > 0 {
+		ad.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: append([]string(nil), dns...)}
+	}
+	return ad
 }
 
 func TestWaitVerifiedOnceTheStateSettles(t *testing.T) {
@@ -472,7 +485,7 @@ func TestWaitCanceledAndNothingToCompare(t *testing.T) {
 	if res.Status != StatusUnverified || res.Status.Success() || res.Samples != 1 || rb.calls != 1 || res.Diff.Compared() != 0 || !res.Found {
 		t.Errorf("dns auto = %+v calls=%d", res, rb.calls)
 	}
-	if s := res.Summary(); s != "未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）" {
+	if s := res.Summary(); s != "未验证：DNS 来源 自动获取（DNS 来源未读取，无法确认已改为自动获取）" {
 		t.Errorf("summary = %q", s)
 	}
 	if len(res.Unverified()) != 1 || res.Status.String() != "未验证" {
@@ -563,7 +576,7 @@ func TestWaitSeparatesVerifiedFromPartiallyVerified(t *testing.T) {
 		partial.Diff.Compared() != 3 || strings.Join(partial.Unverified(), "|") != "DNS 来源 自动获取" {
 		t.Errorf("static without DNS = %+v calls=%d", partial, rb.calls)
 	}
-	if s := partial.Summary(); s != "部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）" {
+	if s := partial.Summary(); s != "部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（DNS 来源未读取，无法确认已改为自动获取）" {
 		t.Errorf("summary = %q", s)
 	}
 	// The lease's servers were not compared with the empty list: no DNS item
@@ -581,7 +594,7 @@ func TestWaitSeparatesVerifiedFromPartiallyVerified(t *testing.T) {
 		strings.Join(partial.Unverified(), "|") != "网关跃点数 192.168.1.1|5" {
 		t.Errorf("gateway with metric = %+v", partial)
 	}
-	if s := partial.Summary(); s != "部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）" {
+	if s := partial.Summary(); s != "部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网关跃点数未读取）" {
 		t.Errorf("summary = %q", s)
 	}
 

@@ -79,8 +79,15 @@ func waitIdle(t *testing.T, a *App) {
 // the test GUID every 以太网 sample of these tests carries (the plan's
 // identity check compares GUIDs).
 func staticEth(ips, masks, gateways, dns []string) netcfg.Adapter {
-	return netcfg.Adapter{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: false, IfType: 6,
+	ad := netcfg.Adapter{GUID: testGUID, Name: "以太网", MAC: "021A2B3C4D5E", Up: true, DHCP: false, IfType: 6,
 		IPv4: ips, Masks: masks, Gateways: gateways, DNS: dns}
+	// The real List reads the DNS source with the servers: a static adapter
+	// carrying a manual list reads as mode manual. Tests that need an unread
+	// source clear DNSMode explicitly.
+	if len(dns) > 0 {
+		ad.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: append([]string(nil), dns...)}
+	}
+	return ad
 }
 
 // testGUID is the GUID of the 以太网 the UI tests script.
@@ -434,12 +441,15 @@ func TestExecuteApplyReqStaticWithoutDNSIsOnlyPartiallyVerified(t *testing.T) {
 	profile := app.buildFullProfile("办公室", "北京")
 	// Windows lists the lease's servers on the static adapter; they must not
 	// be compared with the empty target, and the source stays unverified.
+	// The fixture explicitly has no source reading (the old List could not
+	// read one), so the automatic source is unverified rather than manual.
 	dhcpDNS := staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1", "114.114.114.114"})
+	dhcpDNS.DNSMode = netcfg.DNSConfig{}
 	f := &fakeSystem{}
 	f.install(t, app, staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil), dhcpDNS)
 	app.executeApplyReq(req, profile)
 	waitIdle(t, app)
-	want := "⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）；未记录日志"
+	want := "⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取（DNS 来源未读取，无法确认已改为自动获取）；未记录日志"
 	if got := app.statusText(); got != want {
 		t.Errorf("status = %q\nwant     %q", got, want)
 	}
@@ -489,9 +499,13 @@ func TestApplyProfileCountsUseOnlyWhenVerified(t *testing.T) {
 	}
 
 	// A profile without DNS servers only verifies in part: no count, no log.
+	// The fixture keeps the source unread, so the legacy automatic DNS target
+	// is unverified rather than a known manual source.
 	app.profiles[0].DNS = nil
+	leak := staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1"})
+	leak.DNSMode = netcfg.DNSConfig{}
 	f = &fakeSystem{}
-	f.install(t, app, staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"192.168.1.1"}))
+	f.install(t, app, leak)
 	app.applyProfile(app.profiles[0])
 	waitIdle(t, app)
 	if got := app.statusText(); !strings.HasPrefix(got, "⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；未验证：DNS 来源 自动获取") ||
@@ -635,7 +649,7 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 	if ran != 1 {
 		t.Fatalf("gateway page wrote %d times", ran)
 	}
-	if got := app.statusText(); got != "⚠ 已写入 [以太网]，部分验证：已确认 网关 192.168.1.1；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）" {
+	if got := app.statusText(); got != "⚠ 已写入 [以太网]，部分验证：已确认 网关 192.168.1.1；未验证：网关跃点数 192.168.1.1|5（网关跃点数未读取）" {
 		t.Errorf("gateway page status = %q", got)
 	}
 	// A gateway without metric is fully verifiable; the adapter goes back to
@@ -669,12 +683,18 @@ func TestApplyCurrentPageVerifiesEachPage(t *testing.T) {
 		t.Errorf("dns page status = %q", got)
 	}
 
-	// DNS page back to automatic: nothing the list can confirm, said so,
-	// and not a success.
+	// DNS page back to automatic: with the source unread (the old List
+	// fixture this case pins), nothing can confirm it, said so, and not a
+	// success. The rest of the live fixture keeps a known manual source,
+	// which would instead report a source mismatch.
+	unreadDNS := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"114.114.114.114", "223.5.5.5"})
+	unreadDNS.DNSMode = netcfg.DNSConfig{}
+	useAdapters(app, []netcfg.Adapter{unreadDNS})
+	f.install(t, app, unreadDNS)
 	app.Adv.DNS = nil
 	app.applyCurrentPage(app.currentAdapter())
 	waitIdle(t, app)
-	if got := app.statusText(); got != "⚠ 已写入 [以太网]，未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）" {
+	if got := app.statusText(); got != "⚠ 已写入 [以太网]，未验证：DNS 来源 自动获取（DNS 来源未读取，无法确认已改为自动获取）" {
 		t.Errorf("dns auto status = %q", got)
 	}
 }
@@ -721,7 +741,11 @@ func TestStaticStatusLine(t *testing.T) {
 	metricDiff := configsvc.Compare(configsvc.FullTarget(netcfg.Request{Adapter: "以太网", IPv4: []string{"192.168.1.10"}, Masks: []string{"255.255.255.0"},
 		Gateways: []model.Gateway{{Addr: "192.168.1.1", Metric: 5}}, DNS: []string{"223.5.5.5"}}),
 		staticEth([]string{"192.168.1.10"}, []string{"255.255.255.0"}, []string{"192.168.1.1"}, []string{"223.5.5.5"}))
-	autoDiff := configsvc.Compare(configsvc.DNSTarget("以太网", nil), live)
+	// The DNS source the old List could not read is explicitly unknown here:
+	// back to automatic is then unverified, not a claimed success.
+	unreadDNS := live
+	unreadDNS.DNSMode = netcfg.DNSConfig{}
+	autoDiff := configsvc.Compare(configsvc.DNSTarget("以太网", nil), unreadDNS)
 	cases := []struct {
 		name     string
 		res      configsvc.Result
@@ -741,13 +765,13 @@ func TestStaticStatusLine(t *testing.T) {
 			"✓ 已应用方案 办公室，已验证：静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114；network_config.log 已记录；方案 办公室 的使用次数未能保存：拒绝访问"},
 		{"partially verified, static without DNS", configsvc.Result{Status: configsvc.StatusPartialVerified, AdapterName: "以太网", Diff: metricDiff},
 			applyReport{done: "x", log: "x"}, nil, nil,
-			"⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）；未记录日志"},
+			"⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网关跃点数未读取）；未记录日志"},
 		{"partially verified, page without a log entry", configsvc.Result{Status: configsvc.StatusPartialVerified, AdapterName: "以太网", Diff: metricDiff},
 			applyReport{done: "x"}, nil, nil,
-			"⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网卡列表不提供网关跃点数）"},
+			"⚠ 已写入 [以太网]，部分验证：已确认 静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5；未验证：网关跃点数 192.168.1.1|5（网关跃点数未读取）"},
 		{"unverified, DNS back to automatic", configsvc.Result{Status: configsvc.StatusUnverified, AdapterName: "以太网", Diff: autoDiff},
 			applyReport{done: "已恢复自动获取 DNS"}, nil, nil,
-			"⚠ 已写入 [以太网]，未验证：DNS 来源 自动获取（网卡列表不提供 DNS 来源，无法确认已改为自动获取）"},
+			"⚠ 已写入 [以太网]，未验证：DNS 来源 自动获取（DNS 来源未读取，无法确认已改为自动获取）"},
 		{"timed out", configsvc.Result{Status: configsvc.StatusTimeout, AdapterName: "以太网", Seen: true, Found: true, LatestOK: true, Sampled: true, Samples: 1, Adapter: live, Late: true, Diff: diff, Elapsed: 2500 * time.Millisecond},
 			applyReport{done: "x", log: "x"}, nil, nil,
 			"✗ 已写入 [以太网]，验证超时：期限后返回的读取已符合目标（静态；地址 192.168.1.10/255.255.255.0；网关 192.168.1.1；DNS 223.5.5.5, 114.114.114.114）；未记录日志"},
