@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"netshift/internal/model"
 )
@@ -63,12 +64,82 @@ func TestOldFormatReadsAsLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(s.Dir, ProfileFile))
-	if hasModeKeys(string(raw)) {
+	if fileHasModes(raw) {
 		t.Errorf("saving an unchanged old file wrote mode keys:\n%s", raw)
 	}
 	if got := names(t, s, "ip.dat.bak-migration-"); len(got) != 0 {
 		t.Errorf("an unchanged old file triggered a migration backup: %v", got)
 	}
+}
+
+// TestMigrationIsJudgedByTheParser: whether the old file is in the new shape
+// is decided by decoding and parsing it, as Load does — never by a text
+// search. A comment naming a key, a value carrying one, or a file in UTF-16
+// still counts as the old shape and gets its backup; a mode in any case
+// counts as the new shape and gets none; a value this version does not know
+// counts as old, so the file is protected.
+func TestMigrationIsJudgedByTheParser(t *testing.T) {
+	newShape := []model.Profile{{Name: "new", DHCP: true, DNSMode: model.ModeAuto}}
+	for _, tc := range []struct {
+		name   string
+		old    []byte
+		backup bool
+		loads  int // profiles Load returns from the old file; -1 when it fails
+	}{
+		{"comment naming a key", []byte("; AddressMode=auto\r\n[old]\r\nDHCP=1\r\n"), true, 1},
+		{"comment naming every key", []byte("# DNSMode=manual InterfaceMetric=auto InterfaceMetricValue=5\n[old]\nDHCP=1\n"), true, 1},
+		{"value carrying a key", []byte("[old]\nComputer=AddressMode=auto\nDHCP=1\n"), true, 1},
+		{"key with spaces and unknown value", []byte("[old]\n AddressMode = sometimes \nDHCP=1\n"), true, 1},
+		{"unparseable file", []byte("[old\nno equals sign\n"), true, -1},
+		{"the original tool's obfuscated file", []byte("[old]\n0=1A2B3C\n1=5F6A\n"), true, -1},
+		{"utf-16 old file", utf16LEWithBOM("\ufeff[old]\r\nDHCP=1\r\nDNS=1.1.1.1\r\n"), true, 1},
+		{"mode in capitals", []byte("[old]\nDHCP=1\nAddressMode=AUTO\n"), false, 1},
+		{"utf-16 new-shape file", utf16LEWithBOM("\ufeff[old]\r\nDHCP=1\r\nDNSMode=manual\r\n"), false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(t.TempDir())
+			if err := os.WriteFile(filepath.Join(s.Dir, ProfileFile), tc.old, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if loaded, err := s.Load(); (err != nil) != (tc.loads < 0) || err == nil && len(loaded) != tc.loads {
+				t.Fatalf("precondition: Load() = %d profiles, %v", len(loaded), err)
+			}
+			stamp := time.Date(2026, 12, 16, 9, 0, 0, 0, time.Local)
+			defer setMigrationNow(t, stamp)()
+			if err := s.Save(newShape); err != nil {
+				t.Fatalf("Save() = %v", err)
+			}
+			backups := names(t, s, "ip.dat.bak-migration-")
+			if tc.backup && len(backups) != 1 {
+				t.Errorf("no pre-migration backup: %v", backups)
+			}
+			if !tc.backup && len(backups) != 0 {
+				t.Errorf("a backup was made over a file already in the new shape: %v", backups)
+			}
+			if tc.backup {
+				if back, err := os.ReadFile(filepath.Join(s.Dir, backups[0])); err != nil || !bytes.Equal(back, tc.old) {
+					t.Errorf("the backup is not the old file's bytes: %v", err)
+				}
+			}
+		})
+	}
+	if fileHasModes([]byte("; AddressMode=auto\n[old]\nDHCP=1\n")) {
+		t.Error("a comment naming a key passed for the new shape")
+	}
+	if !fileHasModes([]byte("\ufeff[old]\nDNSMode=Keep\n")) {
+		t.Error("a recorded mode in capitals did not pass for the new shape")
+	}
+}
+
+// utf16LEWithBOM encodes s as Notepad's "Unicode": UTF-16LE with a byte
+// order mark.
+func utf16LEWithBOM(s string) []byte {
+	units := utf16.Encode([]rune(s))
+	out := []byte{0xFF, 0xFE}
+	for _, u := range units {
+		out = append(out, byte(u), byte(u>>8))
+	}
+	return out
 }
 
 // TestFirstSaveInTheNewShapeBacksUpTheOldFile: replacing a pre-v0.2.0 file

@@ -218,8 +218,11 @@ func profileSubtitle(p model.Profile) string {
 }
 
 func (a *App) presetsEditorPanel(c *ui.Context) {
-	panel(c, "待应用的配置信息", 0, func() {
-		// The advanced lists double the editor's height, so the body scrolls.
+	// The lists' entry sits in the card's title bar, so it is in view at the
+	// window's default size without scrolling; the body below scrolls.
+	panelHeader(c, "待应用的配置信息", 0, func() {
+		button(c, a.presetListsToggleLabel(), 112, a.togglePresetLists)
+	}, func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Gap(rowGap).Children(func() {
 				formRow(c, "方案名:", func() {
@@ -272,11 +275,11 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 				editMono("MAC 地址:", &a.Pre.Edit.MAC, false, "可选，AA-BB-CC-DD-EE-FF", nil)
 				ui.Divider(c)
 				// The advanced lists come last, so expanding them moves nothing
-				// above and the scroll takes up the extra height.
-				ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+				// above and the scroll takes up the extra height; the entry button
+				// is in the card's title bar.
+				ui.Row(c).Height(rowH).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, a.presetCounts()).FontSize(hintSize).TextColor(colTextMuted).
 						SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-					button(c, a.presetListsToggleLabel(), 112, a.togglePresetLists)
 				})
 				if a.Pre.ListsOpen {
 					a.presetLists(c)

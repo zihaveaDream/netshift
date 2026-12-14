@@ -184,20 +184,45 @@ type Advanced struct {
 	MetricCustom string
 	PageOnly     bool
 
+	// MetricMode is what the advanced page asks to do with the interface
+	// metric: keep it (the default — an unknown or untouched page changes
+	// nothing), let Windows compute it, or set MetricCustom. MetricAuto stays
+	// in step with it for callers that know only the boolean.
+	MetricMode model.Mode
 	// MetricRead is the adapter's interface metric as last read from Windows
 	// (ReadInterfaceMetric, on demand from the 其他功能 page); unread until
-	// then, so the page can say 未知 rather than show a guess.
-	MetricRead netcfg.InterfaceMetric
+	// then, so the page can say 未知 rather than show a guess. MetricReadGen
+	// counts the reads so a late answer for an earlier adapter or an earlier
+	// read is dropped.
+	MetricRead    netcfg.InterfaceMetric
+	MetricReadGen uint64
 }
 
-// MetricSetting is the interface metric the advanced page asks for:
-// automatic, or the custom value.
+// MetricSetting is the interface metric the advanced page asks for: keep,
+// automatic, or the custom value (an unparseable custom value is manual with
+// 0, which Validate reports by name).
 func (a *App) MetricSetting() model.MetricSetting {
-	if a.Adv.MetricAuto {
+	switch a.Adv.MetricMode {
+	case model.ModeAuto:
 		return model.MetricSetting{Mode: model.ModeAuto}
+	case model.ModeManual:
+		value, _ := strconv.Atoi(strings.TrimSpace(a.Adv.MetricCustom))
+		return model.MetricSetting{Mode: model.ModeManual, Value: value}
 	}
-	value, _ := strconv.Atoi(strings.TrimSpace(a.Adv.MetricCustom))
-	return model.MetricSetting{Mode: model.ModeManual, Value: value}
+	return model.MetricSetting{}
+}
+
+// setAdvancedMetric puts the page's metric choice and its value in step.
+func (a *App) setAdvancedMetric(setting model.MetricSetting) {
+	a.Adv.MetricMode = setting.Effective()
+	if a.Adv.MetricMode == model.ModeLegacy {
+		a.Adv.MetricMode = model.ModeKeep
+	}
+	a.Adv.MetricCustom = ""
+	if a.Adv.MetricMode == model.ModeManual {
+		a.Adv.MetricCustom = strconv.Itoa(setting.Value)
+	}
+	a.Adv.MetricAuto = a.Adv.MetricMode != model.ModeManual
 }
 
 // Presets is the state of the presets window. The editor works on a complete
@@ -772,8 +797,9 @@ func (a *App) reloadAdaptersQuietly() {
 	}()
 }
 
-// loadAdvancedFromAdapter seeds the advanced tables with all live addresses of ad,
-// and the metric page with the adapter's interface metric when it was read.
+// loadAdvancedFromAdapter seeds the advanced tables with all live addresses of ad
+// and the metric page with the adapter's interface metric when it was read;
+// the reading of another adapter does not carry over.
 func (a *App) loadAdvancedFromAdapter(ad netcfg.Adapter) {
 	a.Adv.IPs = nil
 	a.Adv.GWs = nil
@@ -791,8 +817,9 @@ func (a *App) loadAdvancedFromAdapter(ad netcfg.Adapter) {
 	for _, d := range ad.DNS {
 		a.Adv.DNS = append(a.Adv.DNS, AddressRow{Value: d})
 	}
-	if ad.InterfaceMetric.Read {
-		a.Adv.MetricRead = ad.InterfaceMetric
+	a.Adv.MetricRead = ad.InterfaceMetric
+	if !a.Adv.MetricRead.Read {
+		a.Adv.MetricRead = netcfg.InterfaceMetric{}
 	}
 }
 
@@ -815,48 +842,44 @@ func (a *App) loadAdvancedFromForm() {
 	}
 }
 
-// syncFormToAdvanced keeps the primary entries of Adv aligned with Form while
-// preserving any extra IPs, gateways or DNS servers configured in Advanced.
+// syncFormToAdvanced writes the form's address, gateway and two DNS servers
+// into the first row of the advanced tables. It is idempotent: the first row
+// keeps its place even when the form's slot is blank, so syncing again
+// writes the same rows and the rows after the first are never touched; blank
+// rows are left out only when a request or a record is built from the tables,
+// which keeps the request, the record and what the advanced page shows in
+// agreement. The first gateway keeps its metric when its address changes.
 func (a *App) syncFormToAdvanced() {
-	ip := strings.TrimSpace(a.Form.IP)
-	mask := strings.TrimSpace(a.Form.Mask)
-	if ip != "" {
-		if len(a.Adv.IPs) == 0 {
-			a.Adv.IPs = []AddressRow{{Value: ip, Mask: mask}}
-		} else {
-			a.Adv.IPs[0].Value = ip
-			a.Adv.IPs[0].Mask = mask
-		}
-	} else if len(a.Adv.IPs) == 1 {
-		a.Adv.IPs = nil
+	ip, mask := strings.TrimSpace(a.Form.IP), strings.TrimSpace(a.Form.Mask)
+	if len(a.Adv.IPs) == 0 && (ip != "" || mask != "") {
+		a.Adv.IPs = []AddressRow{{}}
+	}
+	if len(a.Adv.IPs) > 0 {
+		a.Adv.IPs[0].Value = ip
+		a.Adv.IPs[0].Mask = mask
 	}
 
 	gw := strings.TrimSpace(a.Form.Gateway)
-	if gw != "" {
-		if len(a.Adv.GWs) == 0 {
-			a.Adv.GWs = []AddressRow{{Value: gw}}
-		} else {
-			a.Adv.GWs[0].Value = gw
-		}
-	} else if len(a.Adv.GWs) == 1 {
-		a.Adv.GWs = nil
+	if len(a.Adv.GWs) == 0 && gw != "" {
+		a.Adv.GWs = []AddressRow{{}}
+	}
+	if len(a.Adv.GWs) > 0 {
+		a.Adv.GWs[0].Value = gw
 	}
 
-	d1 := strings.TrimSpace(a.Form.DNS1)
-	d2 := strings.TrimSpace(a.Form.DNS2)
-	var extraDNS []AddressRow
-	if len(a.Adv.DNS) > 2 {
-		extraDNS = append(extraDNS, a.Adv.DNS[2:]...)
+	d1, d2 := strings.TrimSpace(a.Form.DNS1), strings.TrimSpace(a.Form.DNS2)
+	if len(a.Adv.DNS) == 0 && (d1 != "" || d2 != "") {
+		a.Adv.DNS = []AddressRow{{}, {}}
 	}
-	var nextDNS []AddressRow
-	if d1 != "" {
-		nextDNS = append(nextDNS, AddressRow{Value: d1})
+	if len(a.Adv.DNS) == 1 && d2 != "" {
+		a.Adv.DNS = append(a.Adv.DNS, AddressRow{})
 	}
-	if d2 != "" {
-		nextDNS = append(nextDNS, AddressRow{Value: d2})
+	if len(a.Adv.DNS) >= 1 {
+		a.Adv.DNS[0].Value = d1
 	}
-	nextDNS = append(nextDNS, extraDNS...)
-	a.Adv.DNS = nextDNS
+	if len(a.Adv.DNS) >= 2 {
+		a.Adv.DNS[1].Value = d2
+	}
 }
 
 // formFromAdvanced writes the advanced tables back into the main form.
@@ -884,8 +907,8 @@ func (a *App) formFromAdvanced() {
 // request builds the netcfg request from Form + extra entries in Adv. The
 // address is set only when the form says so (automatic or manual) and the DNS
 // servers only when the DNS choice is manual; a kept one is left out. The
-// interface metric is not part of this request: the advanced page applies it
-// on its own.
+// interface metric rides along as the advanced page asks for it — keep by
+// default, so a page nobody touched changes nothing.
 func (a *App) request() (netcfg.Request, error) {
 	if a.adapter == "" {
 		return netcfg.Request{}, fmt.Errorf("没有可用的网卡")
@@ -898,10 +921,16 @@ func (a *App) request() (netcfg.Request, error) {
 		}
 	}
 	req := netcfg.Request{Adapter: a.adapter, DHCP: a.Form.Mode == formAddressAuto, AddressMode: addressMode(a.Form.Mode), DNSMode: a.Form.DNSMode}
+	// The interface metric as the advanced page asks for it: keep (the
+	// default) gives no command, automatic and a value give theirs.
+	req.InterfaceMetric = a.MetricSetting()
 	// A form carrying no DNS choice means what it did: DNS from DHCP with
 	// DHCP, else the servers — all of them, the advanced rows included.
 	if !req.DNSMode.IsKnown() {
 		req.DNSMode = model.Profile{DHCP: req.DHCP, DNS: servers}.EffectiveDNSMode()
+	}
+	if err := req.InterfaceMetric.Validate(); err != nil {
+		return netcfg.Request{}, err
 	}
 	if req.ResolveAddress() == model.ModeManual {
 		for _, row := range a.Adv.IPs {

@@ -50,9 +50,12 @@ func gatewayMetricText(metric int) string {
 
 // loadAdvancedFromProfile seeds the main window's advanced tables with every
 // address, gateway and DNS server of p, so the main window shows the whole
-// configuration a loaded or applied profile holds, not only its first entries.
+// configuration a loaded or applied profile holds, not only its first entries,
+// and puts the metric page on the profile's interface metric — keep for a
+// profile that carries none.
 func (a *App) loadAdvancedFromProfile(p model.Profile) {
 	a.Adv.IPs, a.Adv.GWs, a.Adv.DNS = profileRows(p)
+	a.setAdvancedMetric(p.InterfaceMetric)
 }
 
 // writeFirstRow returns list with row as its first entry: the first entry

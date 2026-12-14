@@ -119,7 +119,8 @@ func TestAdvancedViewTabs(t *testing.T) {
 	}
 	app.Adv.Tab = 3
 	tt.Frame()
-	for _, want := range []string{"修改适配器跃点数", "自动", "自定义", "释放适配器的 IP 地址", "更新适配器的 IP 地址", "清除 DNS 解析程序缓存"} {
+	// v0.2.0: the metric choice is threefold — 保持 / 自动 / 手动 (was 自动 / 自定义).
+	for _, want := range []string{"修改适配器跃点数", "保持", "自动", "手动", "释放适配器的 IP 地址", "更新适配器的 IP 地址", "清除 DNS 解析程序缓存"} {
 		if !tt.HasText(want) {
 			t.Errorf("other page is missing %q", want)
 		}

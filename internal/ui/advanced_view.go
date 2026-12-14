@@ -225,55 +225,93 @@ func (a *App) moveRow(rows []AddressRow, i, delta int) {
 }
 
 // readInterfaceMetric reads an interface's metric from Windows; a variable so
-// tests can feed a reading instead of running the query.
-var readInterfaceMetric = netcfg.ReadInterfaceMetric
+// tests can feed a reading instead of reading the machine.
+var readInterfaceMetric = netcfg.ReadInterfaceMetricWithFallback
 
 // loadInterfaceMetric reads the selected adapter's interface metric for the
 // 其他功能 page — the effective value and whether Windows computes it — off
-// the UI thread when a window is up, synchronously in headless tests. A
-// reading that cannot be taken is reported as such, never guessed.
+// the UI thread when a window is up, synchronously in headless tests. The
+// reading is shown only if it is still about the adapter the window shows
+// and no later read has started: the answer is matched against the GUID and
+// index it was asked for and against a read counter. A reading that cannot be
+// taken is reported as such, never guessed.
 func (a *App) loadInterfaceMetric() {
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setStatus("✗ 没有可用的网卡")
 		return
 	}
-	index := ad.Index
-	report := func(m netcfg.InterfaceMetric) (string, error) {
-		a.Adv.MetricRead = m
+	guid, index, name := ad.GUID, ad.Index, ad.Name
+	a.Adv.MetricReadGen++
+	gen := a.Adv.MetricReadGen
+	read := func() (netcfg.InterfaceMetric, error) {
+		m := readInterfaceMetric(index)
 		if !m.Read {
-			return "", fmt.Errorf("无法读取 [%s] 的接口跃点（接口索引 %d）", ad.Name, index)
+			return m, fmt.Errorf("无法读取 [%s] 的接口跃点（接口索引 %d）", name, index)
 		}
-		return fmt.Sprintf("[%s] 当前接口跃点：%s", ad.Name, m.String()), nil
+		return m, nil
+	}
+	// show takes the reading into the page only while it is still current.
+	show := func(m netcfg.InterfaceMetric) {
+		if !a.metricReadCurrent(gen, guid, index) {
+			return
+		}
+		a.Adv.MetricRead = m
 	}
 	if a.main == nil {
-		if msg, err := report(readInterfaceMetric(index)); err != nil {
+		m, err := read()
+		show(m)
+		if err != nil {
 			a.setStatus("✗ " + err.Error())
 		} else {
-			a.setStatus("✓ " + msg)
+			a.setStatus("✓ [" + name + "] 当前接口跃点：" + m.String())
 		}
 		return
 	}
 	a.async("正在读取接口跃点…", func() (string, error) {
-		m := readInterfaceMetric(index)
-		var msg string
-		var err error
-		a.post(func() { msg, err = report(m) })
-		return msg, err
+		m, err := read()
+		a.post(func() { show(m) })
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("[%s] 当前接口跃点：%s", name, m.String()), nil
 	})
+}
+
+// metricReadCurrent reports whether a metric read of generation gen, asked
+// for the adapter with that GUID and index, is still the one to show: no
+// later read has started and the window still shows that adapter.
+func (a *App) metricReadCurrent(gen uint64, guid string, index int) bool {
+	if a.Adv.MetricReadGen != gen {
+		return false
+	}
+	cur := a.currentAdapter()
+	return cur.GUID == guid && cur.Index == index
 }
 
 func (a *App) advancedOther(c *ui.Context) {
 	ui.Text(c, "修改适配器跃点数").FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
+	// The page's choice is threefold: keep the metric as it is (the default —
+	// a page nobody touched changes nothing), let Windows compute it, or set
+	// the custom value. A page that carries no choice shows keep.
+	metric := a.Adv.MetricMode
+	if !metric.IsKnown() {
+		metric = model.ModeKeep
+	}
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 		ui.RadioGroup(c, func() {
-			ui.Radio(c, &a.Adv.MetricAuto, true, "自动").FontSize(bodySize)
-			ui.Radio(c, &a.Adv.MetricAuto, false, "自定义").FontSize(bodySize)
+			ui.Radio(c, &metric, model.ModeKeep, "保持").FontSize(bodySize)
+			ui.Radio(c, &metric, model.ModeAuto, "自动").FontSize(bodySize)
+			ui.Radio(c, &metric, model.ModeManual, "手动").FontSize(bodySize)
 		}).Row().Gap(colGap)
 		inlineField(c, &a.Adv.MetricCustom, 96, rowH-2, bodySize).
-			Disabled(a.Adv.MetricAuto).Placeholder("1..9999")
+			Disabled(metric != model.ModeManual).Placeholder("1..9999")
 		hint(c, "跃点数越小，多网卡同时在线时优先级越高")
 	})
+	if metric != a.Adv.MetricMode {
+		a.Adv.MetricMode = metric
+		a.Adv.MetricAuto = metric != model.ModeManual
+	}
 	// What Windows holds now, read on demand: the effective value and
 	// whether Windows computes it, 未知 until read.
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {

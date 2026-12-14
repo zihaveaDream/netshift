@@ -3,66 +3,73 @@
 package netcfg
 
 import (
-	"encoding/base64"
-	"unicode/utf16"
+	"golang.org/x/sys/windows"
 
 	"netshift/internal/model"
 )
 
-// netIPInterfaceScript is the PowerShell that reads every IPv4 interface's
-// metric and whether Windows computes it, one "index,metric,Enabled|Disabled"
-// line per interface, through Get-NetIPInterface. It is the only source of
-// the automatic flag: netsh's `show interfaces` prints the effective metric
-// but not whether it is set. Progress output is switched off so nothing but
-// the lines reaches the caller.
-const netIPInterfaceScript = "$ProgressPreference = 'SilentlyContinue'; " +
-	"Get-NetIPInterface -AddressFamily IPv4 | ForEach-Object { '{0},{1},{2}' -f $_.InterfaceIndex, $_.InterfaceMetric, $_.AutomaticMetric }"
-
-// netIPInterfaceQuery is that script as a command line for Run: handed to
-// PowerShell encoded (base64 of UTF-16LE, -EncodedCommand), so the quotes,
-// the pipe and the $_ never meet cmd.exe's and PowerShell's command-line
-// quoting — a plain -Command "..." comes through Run with its quotes made
-// literal, and PowerShell prints the text instead of running it.
-var netIPInterfaceQuery = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
-	base64.StdEncoding.EncodeToString(encodeUTF16LE(netIPInterfaceScript))
-
-// encodeUTF16LE encodes s the way -EncodedCommand reads it: little-endian UTF-16
-// units without a byte order mark.
-func encodeUTF16LE(s string) []byte {
-	units := utf16.Encode([]rune(s))
-	out := make([]byte, 2*len(units))
-	for i, u := range units {
-		out[2*i], out[2*i+1] = byte(u), byte(u>>8)
-	}
-	return out
-}
-
-// showInterfacesQuery lists the IPv4 interfaces with their effective metric.
+// showInterfacesQuery is the one netsh line that lists every IPv4 interface
+// with its effective metric.
 const showInterfacesQuery = `netsh interface ipv4 show interfaces`
 
-// runMetricQuery runs a command line and returns its output; a variable so
-// tests can feed what Windows printed.
-var runMetricQuery = Run
+// readIpInterfaceEntry reads one IPv4 interface row through the IP Helper
+// API's GetIpInterfaceEntry: in process, read-only, no command started. A
+// variable so tests can inject automatic, manual and failing readings.
+var readIpInterfaceEntry = func(index uint32) (windows.MibIpInterfaceRow, error) {
+	row := windows.MibIpInterfaceRow{Family: windows.AF_INET, InterfaceIndex: index}
+	if err := windows.GetIpInterfaceEntry(&row); err != nil {
+		return windows.MibIpInterfaceRow{}, err
+	}
+	return row, nil
+}
+
+// runShowInterfaces runs showInterfacesQuery; a variable so tests can feed
+// what Windows printed.
+var runShowInterfaces = func() (string, error) { return Run(showInterfacesQuery) }
 
 // ReadInterfaceMetric reads the IPv4 interface metric of the interface with
-// the given index as Windows holds it now: the effective value and whether
-// Windows computes it, from Get-NetIPInterface (PowerShell, on every Windows
-// since 8); when that is not available or does not list the interface, the
-// value alone from netsh, with the automatic flag unknown; when neither
-// reads, nothing is known. It never writes.
+// the given index as Windows holds it now — the effective value and whether
+// Windows computes it — through GetIpInterfaceEntry, in process and without
+// starting anything, so it is safe to call for every adapter of a scan. A
+// read that fails (no such IPv4 interface, index gone) is unknown, not a
+// guess: Read is false and Automatic is Unknown.
 func ReadInterfaceMetric(index int) InterfaceMetric {
 	if index <= 0 {
 		return InterfaceMetric{}
 	}
-	if out, err := runMetricQuery(netIPInterfaceQuery); err == nil {
-		if m, ok := parseNetIPInterfaceMetrics(out)[index]; ok {
-			return m
-		}
+	row, err := readIpInterfaceEntry(uint32(index))
+	if err != nil {
+		return InterfaceMetric{}
 	}
-	if out, err := runMetricQuery(showInterfacesQuery); err == nil {
-		if v, ok := parseShowInterfacesMetric(out)[index]; ok {
-			return InterfaceMetric{Value: v, Automatic: Unknown, Read: true}
-		}
+	return InterfaceMetric{Value: int(row.Metric), Automatic: automaticFromFlag(row.UseAutomaticMetric), Read: true}
+}
+
+// ReadInterfaceMetricsNetsh is the value-only fallback: one netsh call for
+// the whole machine, giving each interface's effective metric with the
+// automatic flag unknown. It starts a process, so it is for a single
+// on-demand read, never once per adapter of a scan; a nil map means nothing
+// was read.
+func ReadInterfaceMetricsNetsh() map[int]InterfaceMetric {
+	out, err := runShowInterfaces()
+	if err != nil {
+		return nil
+	}
+	m := map[int]InterfaceMetric{}
+	for idx, value := range parseShowInterfacesMetric(out) {
+		m[idx] = InterfaceMetric{Value: value, Automatic: Unknown, Read: true}
+	}
+	return m
+}
+
+// ReadInterfaceMetricWithFallback reads the metric natively and, when that
+// is not available for the interface, the value alone through one netsh call
+// with the automatic flag unknown; when neither reads, nothing is known.
+func ReadInterfaceMetricWithFallback(index int) InterfaceMetric {
+	if m := ReadInterfaceMetric(index); m.Read {
+		return m
+	}
+	if m, ok := ReadInterfaceMetricsNetsh()[index]; ok {
+		return m
 	}
 	return InterfaceMetric{}
 }

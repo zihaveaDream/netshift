@@ -166,16 +166,17 @@ func (s *Store) Save(profiles []model.Profile) error {
 	// and the copy read back first, and a backup that cannot be made or does
 	// not read back keeps the old file as it is. A file already in the new
 	// shape, or one the new content does not change the shape of, needs none.
-	newText := b.String()
+	// Both sides are judged through the parser, never through a text search.
 	existing, err := os.ReadFile(s.profilePath())
 	switch {
-	case err == nil && !hasModeKeys(string(existing)) && hasModeKeys(newText):
+	case err == nil && !fileHasModes(existing) && profilesHaveModes(stamped):
 		if _, err := s.backupBeforeMigration(existing, migrationNow()); err != nil {
 			return fmt.Errorf("备份迁移前的 %s 失败，未保存：%w", ProfileFile, err)
 		}
 	case err != nil && !os.IsNotExist(err):
 		return err
 	}
+	newText := b.String()
 	// The temporary file is created exclusively: a file or directory already
 	// under that name is someone else's (another NetShift saving, a stale
 	// leftover) and is neither written through nor removed. Everything after
@@ -371,26 +372,35 @@ func writeSection(b *strings.Builder, p model.Profile) {
 	}
 }
 
-// modeKeys are the keys the v0.2.0 optional fields are written under; a
-// file holding none of them is in the pre-v0.2.0 shape.
-var modeKeys = []string{"addressmode=", "dnsmode=", "interfacemetric=", "interfacemetricvalue="}
-
-// hasModeKeys reports whether the text of an ip.dat carries any of the
-// optional mode keys.
-func hasModeKeys(text string) bool {
-	lower := strings.ToLower(text)
-	for _, k := range modeKeys {
-		if strings.Contains(lower, k) {
+// profilesHaveModes reports whether any profile carries one of the optional
+// modes — the new shape of ip.dat.
+func profilesHaveModes(ps []model.Profile) bool {
+	for _, p := range ps {
+		if p.AddressMode.IsKnown() || p.DNSMode.IsKnown() || p.InterfaceMetric.Mode.IsKnown() {
 			return true
 		}
 	}
 	return false
 }
 
-// parseMode reads a mode key's value: auto, manual or keep; anything else,
-// including a value a newer version writes, reads as legacy.
+// fileHasModes reports whether the bytes of an ip.dat hold any of the
+// optional modes, judged the way Load judges a file: decoded (BOM, UTF-16,
+// code page), then parsed, then the parsed fields looked at — so a comment
+// mentioning a key, a value containing one, whitespace or case cannot pass
+// for the new shape. A file that does not parse cannot be judged, and reads
+// as the old shape, so that a save over it makes the pre-migration backup.
+func fileHasModes(raw []byte) bool {
+	ps, err := parseINI(netcfg.DecodeText(raw))
+	if err != nil {
+		return false
+	}
+	return profilesHaveModes(ps)
+}
+
+// parseMode reads a mode key's value: auto, manual or keep, in any case;
+// anything else, including a value a newer version writes, reads as legacy.
 func parseMode(val string) model.Mode {
-	m := model.Mode(strings.TrimSpace(val))
+	m := model.Mode(strings.ToLower(strings.TrimSpace(val)))
 	if m.IsKnown() {
 		return m
 	}

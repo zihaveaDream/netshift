@@ -90,13 +90,17 @@ func TestRequestFollowsTheDNSChoiceApartFromTheAddress(t *testing.T) {
 	if req.ResolveAddress() != model.ModeKeep || req.ResolveDNS() != model.ModeManual || len(req.IPv4) != 0 || len(req.DNS) != 1 {
 		t.Errorf("dns-only request = %+v", req)
 	}
-	// The interface metric is not part of this request: the advanced page
-	// applies it on its own.
-	app.Adv.MetricAuto = false
-	app.Adv.MetricCustom = "7"
+	// The interface metric rides along as the page asks: keep gives none, a
+	// manual value is the request's too.
+	app.setAdvancedMetric(model.MetricSetting{})
 	req, _ = app.request()
 	if req.ResolveMetric() != model.ModeKeep {
-		t.Errorf("request carries the metric: %+v", req.InterfaceMetric)
+		t.Errorf("kept metric rides into the request: %+v", req.InterfaceMetric)
+	}
+	app.setAdvancedMetric(model.MetricSetting{Mode: model.ModeManual, Value: 7})
+	req, _ = app.request()
+	if req.InterfaceMetric != (model.MetricSetting{Mode: model.ModeManual, Value: 7}) {
+		t.Errorf("request metric = %+v, want manual 7", req.InterfaceMetric)
 	}
 }
 
@@ -108,8 +112,7 @@ func TestBuildFullProfileRecordsModesAndMetric(t *testing.T) {
 	useAdapter(app, "以太网", true, nil, netcfg.DNSConfig{}, netcfg.InterfaceMetric{})
 	app.Form = Form{Mode: formAddressAuto, DNSMode: model.ModeManual, DNS1: "1.1.1.1", DNS2: "8.8.8.8"}
 	app.Adv.DNS = []AddressRow{{Value: "1.1.1.1"}, {Value: "8.8.8.8"}}
-	app.Adv.MetricAuto = false
-	app.Adv.MetricCustom = "7"
+	app.setAdvancedMetric(model.MetricSetting{Mode: model.ModeManual, Value: 7})
 	p := app.buildFullProfile("x", "")
 	if !p.DHCP || p.AddressMode != model.ModeAuto || p.DNSMode != model.ModeManual || len(p.DNS) != 2 || len(p.IPv4) != 0 {
 		t.Errorf("dhcp + manual dns record = %+v", p)
@@ -120,13 +123,29 @@ func TestBuildFullProfileRecordsModesAndMetric(t *testing.T) {
 	if err := p.Validate(); err != nil {
 		t.Errorf("Validate() = %v", err)
 	}
-	// Automatic metric; an invalid custom value is not recorded at all.
-	app.Adv.MetricAuto = true
+	// The request carries the page's metric as it is: manual with its value,
+	// automatic, and nothing for keep.
+	req, err := app.request()
+	if err != nil || req.InterfaceMetric != (model.MetricSetting{Mode: model.ModeManual, Value: 7}) {
+		t.Errorf("request metric = %+v, %v", req.InterfaceMetric, err)
+	}
+	app.setAdvancedMetric(model.MetricSetting{Mode: model.ModeAuto})
 	if p := app.buildFullProfile("x", ""); p.InterfaceMetric != (model.MetricSetting{Mode: model.ModeAuto}) {
 		t.Errorf("automatic metric = %+v", p.InterfaceMetric)
 	}
-	app.Adv.MetricAuto = false
-	app.Adv.MetricCustom = "abc"
+	if req, _ := app.request(); req.InterfaceMetric.Mode != model.ModeAuto {
+		t.Errorf("request metric = %+v, want automatic", req.InterfaceMetric)
+	}
+	app.setAdvancedMetric(model.MetricSetting{})
+	if req, _ := app.request(); req.ResolveMetric() != model.ModeKeep {
+		t.Errorf("kept metric rides into the request: %+v", req.InterfaceMetric)
+	}
+	// A manual value that does not parse stops the request by name and is
+	// not recorded.
+	app.Adv.MetricMode, app.Adv.MetricCustom = model.ModeManual, "abc"
+	if _, err := app.request(); err == nil || !strings.Contains(err.Error(), "接口跃点数应在 1..9999") {
+		t.Errorf("request with an unparseable metric = %v", err)
+	}
 	if p := app.buildFullProfile("x", ""); p.InterfaceMetric != (model.MetricSetting{}) {
 		t.Errorf("unparseable custom metric recorded: %+v", p.InterfaceMetric)
 	}
@@ -393,13 +412,40 @@ func TestLoadInterfaceMetricHeadless(t *testing.T) {
 	if app.Adv.MetricRead.Read || !strings.HasPrefix(app.statusText(), "✗ 无法读取 [以太网] 的接口跃点") {
 		t.Errorf("unread = %+v status %q", app.Adv.MetricRead, app.statusText())
 	}
-	// The metric the page asks for: automatic or the custom value.
-	app.Adv.MetricAuto = true
-	if app.MetricSetting() != (model.MetricSetting{Mode: model.ModeAuto}) {
-		t.Errorf("MetricSetting() = %+v", app.MetricSetting())
+	// The metric the page asks for: keep, automatic or the custom value.
+	if app.MetricSetting() != (model.MetricSetting{}) {
+		t.Errorf("MetricSetting() with no choice = %+v, want keep", app.MetricSetting())
 	}
-	app.Adv.MetricAuto, app.Adv.MetricCustom = false, "25"
-	if app.MetricSetting() != (model.MetricSetting{Mode: model.ModeManual, Value: 25}) {
-		t.Errorf("MetricSetting() = %+v", app.MetricSetting())
+	app.setAdvancedMetric(model.MetricSetting{Mode: model.ModeAuto})
+	if app.MetricSetting() != (model.MetricSetting{Mode: model.ModeAuto}) || !app.Adv.MetricAuto {
+		t.Errorf("MetricSetting() = %+v auto %v", app.MetricSetting(), app.Adv.MetricAuto)
+	}
+	app.setAdvancedMetric(model.MetricSetting{Mode: model.ModeManual, Value: 25})
+	if app.MetricSetting() != (model.MetricSetting{Mode: model.ModeManual, Value: 25}) || app.Adv.MetricAuto || app.Adv.MetricCustom != "25" {
+		t.Errorf("MetricSetting() = %+v auto %v custom %q", app.MetricSetting(), app.Adv.MetricAuto, app.Adv.MetricCustom)
+	}
+	app.setAdvancedMetric(model.MetricSetting{})
+	if app.MetricSetting() != (model.MetricSetting{}) || app.Adv.MetricMode != model.ModeKeep {
+		t.Errorf("MetricSetting() = %+v mode %q, want keep for a profile that carries none", app.MetricSetting(), app.Adv.MetricMode)
+	}
+	// The page shows the three choices with keep selected when nothing was chosen.
+	app.Adv.MetricMode = model.ModeLegacy
+	tt.Frame()
+	for _, want := range []string{"保持", "自动", "手动"} {
+		if !tt.HasText(want) {
+			t.Errorf("metric page lacks the %q choice", want)
+		}
+	}
+	if err := tt.Click("手动"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Adv.MetricMode != model.ModeManual || app.Adv.MetricAuto {
+		t.Errorf("after 手动: mode %q auto %v", app.Adv.MetricMode, app.Adv.MetricAuto)
+	}
+	if err := tt.Click("保持"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Adv.MetricMode != model.ModeKeep || !app.Adv.MetricAuto {
+		t.Errorf("after 保持: mode %q auto %v", app.Adv.MetricMode, app.Adv.MetricAuto)
 	}
 }
