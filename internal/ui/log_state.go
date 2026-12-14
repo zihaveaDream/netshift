@@ -30,6 +30,7 @@ type LogState struct {
 
 	exporting     bool
 	exportDoc     *logExportDoc
+	exportGen     uint64
 	PendingExport string
 	ConfirmExport bool
 
@@ -59,11 +60,12 @@ func (a *App) postLogResult(fn func()) {
 	a.post(fn)
 }
 
-// flushLogReads waits for background log reads to finish and drains their
-// queued headless callbacks.
+// flushLogReads waits for background log tasks (tail reads and exports) to
+// finish and drains their queued headless callbacks, including tasks started
+// by an earlier callback.
 func (a *App) flushLogReads() {
-	a.Log.wg.Wait()
 	for {
+		a.Log.wg.Wait()
 		a.Log.pendingMu.Lock()
 		if len(a.Log.pending) == 0 {
 			a.Log.pendingMu.Unlock()

@@ -388,15 +388,14 @@ func (a *App) LogView(c *ui.Context) {
 			doc := a.Log.exportDoc
 			a.Log.exportDoc = nil
 			a.Log.PendingExport = ""
+			a.Log.ConfirmExport = false
 			a.writeLogExport(path, doc, true)
 		case 0:
-			a.Log.exportDoc = nil
-			a.Log.PendingExport = ""
+			a.cancelPendingLogExport()
 			a.setStatus("已取消导出，原文件保持不变")
 		default:
 			if !a.Log.ConfirmExport {
-				a.Log.exportDoc = nil
-				a.Log.PendingExport = ""
+				a.cancelPendingLogExport()
 			}
 		}
 	}
