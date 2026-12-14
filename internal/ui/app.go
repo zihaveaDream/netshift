@@ -1104,13 +1104,13 @@ func (a *App) invalidateAll() {
 // async runs work off the UI thread and reports back on the main one. While
 // the first load is still running nothing is started: the data a write
 // depends on is not in yet, and the status bar says so.
-func (a *App) async(label string, work func() (string, error)) {
+func (a *App) async(label string, work func() (string, error)) bool {
 	if a.isClosed() {
-		return
+		return false
 	}
 	if a.isLoading() {
 		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(label, "正在"))
-		return
+		return false
 	}
 	a.mu.Lock()
 	a.busy++
@@ -1141,6 +1141,7 @@ func (a *App) async(label string, work func() (string, error)) {
 			a.mu.Unlock()
 		})
 	}()
+	return true
 }
 
 // busyNow reports whether a job is running or the first load is: the
@@ -1207,9 +1208,10 @@ func (a *App) formIntent(req netcfg.Request, profile model.Profile, conflictChec
 		ad = netcfg.Adapter{Name: req.Adapter}
 	}
 	prevStatic := ""
-	if req.DHCP {
+	if req.ResolveAddress() == model.ModeAuto {
 		prevStatic = a.prevStaticIP(req.Adapter)
 	}
+	conflict := conflictCheck && req.ResolveAddress() == model.ModeManual && len(req.IPv4) > 0
 	return configsvc.Intent{
 		Source:        "表单",
 		Adapter:       ad,
@@ -1220,14 +1222,14 @@ func (a *App) formIntent(req netcfg.Request, profile model.Profile, conflictChec
 		Profile:       profile,
 		Site:          profile.Location,
 		Computer:      profile.Computer,
-		ConflictCheck: conflictCheck,
+		ConflictCheck: conflict,
 	}
 }
 
 // dhcpHistoryReason is the DHCP history's word for a switch to automatic
 // addressing, "" for anything else.
 func dhcpHistoryReason(req netcfg.Request, reason string) string {
-	if req.DHCP {
+	if req.ResolveAddress() == model.ModeAuto {
 		return reason
 	}
 	return ""
@@ -1264,7 +1266,9 @@ func (a *App) applyDHCP() {
 		ad = netcfg.Adapter{Name: adapterName}
 	}
 	a.Form.Mode = 0
-	req := netcfg.Request{Adapter: adapterName, DHCP: true}
+	// Automatic for the address and the DNS, as the button always meant; the
+	// interface metric is left as it is.
+	req := netcfg.Request{Adapter: adapterName, DHCP: true, AddressMode: model.ModeAuto, DNSMode: model.ModeAuto}
 	profile := a.Form.Profile(a.profileName(), a.profileLocation(), adapterName)
 	in := configsvc.Intent{
 		Source:     "恢复自动获取",
@@ -1582,15 +1586,22 @@ func (a *App) applyProfile(p model.Profile) {
 	if ad.Name != a.adapter {
 		ad = netcfg.Adapter{Name: a.adapter}
 	}
-	req := netcfg.Request{Adapter: a.adapter, DHCP: p.DHCP}
-	if !p.DHCP {
+	// The request carries the profile's three modes as it resolves them
+	// (a record from before the modes resolves from DHCP and the lists);
+	// a kept setting carries no values, so nothing is written for it.
+	req := netcfg.Request{Adapter: a.adapter, DHCP: p.DHCP,
+		AddressMode: p.EffectiveAddressMode(), DNSMode: p.EffectiveDNSMode(),
+		InterfaceMetric: model.MetricSetting{Mode: p.EffectiveMetric(), Value: p.InterfaceMetric.Value}}
+	if req.AddressMode == model.ModeManual {
 		req.IPv4 = p.IPv4
 		req.Masks = p.Masks
 		req.Gateways = p.Gateways
 	}
-	req.DNS = p.DNS
+	if req.DNSMode == model.ModeManual {
+		req.DNS = p.DNS
+	}
 	prevStatic := ""
-	if p.DHCP {
+	if req.AddressMode == model.ModeAuto {
 		prevStatic = a.prevStaticIP(a.adapter)
 	}
 	in := configsvc.Intent{
@@ -1969,13 +1980,17 @@ func (a *App) advancedApply(pageOnly bool) {
 		a.applyCurrentPage(ad)
 		return
 	}
-	if a.Adv.MetricAuto {
+	// The metric choice is the page's three-way one (keep, automatic, a
+	// value); the legacy boolean alone decides nothing. Keep is the form's
+	// own apply; a value must be in range; either way the request carries
+	// the setting and the plan's single write applies it once.
+	setting := a.MetricSetting()
+	if setting.Effective() == model.ModeKeep {
 		a.applyNow()
 		return
 	}
-	metric, err := strconv.Atoi(strings.TrimSpace(a.Adv.MetricCustom))
-	if err != nil || metric < 1 || metric > 9999 {
-		a.setStatus("✗ 自定义跃点数需要 1..9999 的数字")
+	if err := setting.Validate(); err != nil {
+		a.setStatus("✗ " + err.Error())
 		return
 	}
 	// Snapshot immutable values on the UI thread to prevent data races.
@@ -1989,11 +2004,12 @@ func (a *App) advancedApply(pageOnly bool) {
 		a.setStatus("✗ " + err.Error())
 		return
 	}
+	if req.ResolveMetric() != setting.Effective() || (setting.Effective() == model.ModeManual && req.InterfaceMetric.Value != setting.Value) {
+		a.setStatus("✗ 跃点数设置与请求不一致，请重新打开高级选项")
+		return
+	}
 	in := a.formIntent(req, profile, false)
 	in.Source = "高级选项"
-	in.Metric = &metric
-	// The interface metric is not in the adapter list, so the live state
-	// is never knowable here: nothing is skipped, and the notes say why.
 	a.submitPlan(applyJob{plan: configsvc.NewPlan(in, in.Adapter), history: dhcpHistoryReason(req, "应用配置")})
 }
 
@@ -2002,14 +2018,19 @@ func (a *App) advancedApply(pageOnly bool) {
 func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 	switch a.Adv.Tab {
 	case 0:
-		if len(a.Adv.IPs) == 0 {
-			a.setStatus("✗ IP 地址页没有条目")
-			return
-		}
-		req := netcfg.Request{Adapter: ad.Name}
+		// Blank rows stay in the table as empty slots and are never written.
+		req := netcfg.Request{Adapter: ad.Name, AddressMode: model.ModeManual, DNSMode: model.ModeKeep,
+			InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}}
 		for _, row := range a.Adv.IPs {
+			if strings.TrimSpace(row.Value) == "" {
+				continue
+			}
 			req.IPv4 = append(req.IPv4, strings.TrimSpace(row.Value))
 			req.Masks = append(req.Masks, strings.TrimSpace(row.Mask))
+		}
+		if len(req.IPv4) == 0 {
+			a.setStatus("✗ IP 地址页没有有效条目")
+			return
 		}
 		for _, row := range a.Adv.GWs {
 			if v := strings.TrimSpace(row.Value); v != "" {
@@ -2045,7 +2066,8 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 			a.setStatus("✗ 网关地址页没有有效条目")
 			return
 		}
-		req := netcfg.Request{Adapter: ad.Name, Gateways: gateways}
+		req := netcfg.Request{Adapter: ad.Name, AddressMode: model.ModeKeep, DNSMode: model.ModeKeep,
+			InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}, Gateways: gateways}
 		a.submitPlan(applyJob{plan: pagePlan(ad, "网关页", configsvc.WriteGateways, configsvc.GatewayTarget(ad.Name, gateways), req)})
 	case 2:
 		var servers []string
@@ -2054,8 +2076,17 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 				servers = append(servers, v)
 			}
 		}
-		req := netcfg.Request{Adapter: ad.Name, DNS: servers}
-		a.submitPlan(applyJob{plan: pagePlan(ad, "DNS 页", configsvc.WriteDNS, configsvc.DNSTarget(ad.Name, servers), req)})
+		// The DNS page carries no mode control: resolve its legacy semantics
+		// explicitly (a list is manual, an empty one is automatic) so the
+		// request and target agree without ever turning manual-empty into
+		// automatic.
+		dnsMode := (model.Profile{DNS: servers}).EffectiveDNSMode()
+		req := netcfg.Request{Adapter: ad.Name, AddressMode: model.ModeKeep, DNSMode: dnsMode,
+			InterfaceMetric: model.MetricSetting{Mode: model.ModeKeep}}
+		if dnsMode == model.ModeManual {
+			req.DNS = servers
+		}
+		a.submitPlan(applyJob{plan: pagePlan(ad, "DNS 页", configsvc.WriteDNS, configsvc.DNSTargetMode(ad.Name, dnsMode, servers), req)})
 	default:
 		a.setStatus("✗ 「其他功能」页没有可单独应用的列表")
 	}

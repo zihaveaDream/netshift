@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,131 +19,170 @@ import (
 
 // Scope is the set of fields a write changes, and so the set the read-back
 // compares. A page that edits only DNS leaves the address and the gateways
-// alone, and the read-back must not fault the adapter for them.
+// alone, and the read-back must not fault the adapter for them. ScopeMetric
+// is 1<<4 as agreed with 2E's snapshot scope.
 type Scope uint8
 
 const (
-	ScopeMode      Scope = 1 << iota // DHCP or static
+	ScopeMode      Scope = 1 << iota // the address mode: automatic or manual
 	ScopeAddresses                   // every IP/mask pair
-	ScopeGateways                    // the gateway addresses
-	ScopeDNS                         // the DNS servers, in order
+	ScopeGateways                    // the gateway addresses (with their metrics when set)
+	ScopeDNS                         // the DNS servers, in order, and their source
+	ScopeMetric                      // the interface metric
 )
 
-// Mode is what a write asks of a setting: keep it as it is (out of the
-// plan's scope), make it automatic, or set it by hand. 2A's model.Mode
-// lands with the same three values; the integration maps
-// Request.ResolveAddress() and Request.ResolveDNS() onto these, so that a
+// Mode is what a write asks of a setting, 2A's model.Mode: keep it as it
+// is (out of the plan's scope), make it automatic, or set it by hand. A
+// Target never carries ModeLegacy: its constructors resolve a request's
+// modes first (Request.ResolveAddress, ResolveDNS, ResolveMetric), so a
 // field the request keeps is left out of the scope instead of being read
-// as "automatic" or as an empty list. Today's constructors derive the
-// modes from what the current request carries: the DHCP flag, and an empty
-// DNS list (which SetDNSCommands turns into source=dhcp).
-type Mode int
+// as "automatic" or as an empty list.
+type Mode = model.Mode
 
 const (
-	ModeKeep   Mode = iota // not in scope: left as it is
-	ModeAuto               // automatic (DHCP)
-	ModeManual             // set by hand
+	ModeKeep   = model.ModeKeep   // not in scope: left as it is
+	ModeAuto   = model.ModeAuto   // automatic (DHCP, or Windows-computed)
+	ModeManual = model.ModeManual // set by hand
 )
 
-// String names the mode for reports.
-func (m Mode) String() string {
+// modeLabel names the mode the way the status bar shows it.
+func modeLabel(m Mode) string {
 	switch m {
 	case ModeAuto:
 		return "自动获取"
 	case ModeManual:
 		return "手动"
-	default:
+	case ModeKeep:
 		return "保持"
 	}
+	return "未解析"
+}
+
+// addressLabel names an address mode the way the main window does.
+func addressLabel(m Mode) string {
+	switch m {
+	case ModeAuto:
+		return "自动获取"
+	case ModeManual:
+		return "静态"
+	}
+	return modeLabel(m)
 }
 
 // Target is what a write asked Windows to set, reduced to what the adapter
 // list can read back, and the scope: the fields the write changes. Fields
-// outside the scope are kept and never compared. Gateway metrics and the
-// DNS source are not part of the list's answer: Compare reports them as
-// unverified rather than as a match.
+// outside the scope are kept and never compared. The list reads the address
+// mode (DHCP), the DNS source (DNSMode), the interface metric
+// (InterfaceMetric) and the default-route metric of each gateway
+// (GatewayMetrics); a reading that was not taken is reported as unverified
+// rather than as a match.
 type Target struct {
 	Adapter     string
-	DHCP        bool     // the address mode as the list reads it: true = automatic (DHCP); = AddressMode == ModeAuto
+	DHCP        bool     // = AddressMode == ModeAuto, the address mode as the list reads it
 	AddressMode Mode     // what the write asks of the addressing, when ScopeMode is set
 	IPv4        []string // with Masks, pair by pair, when ScopeAddresses is set
 	Masks       []string
-	Gateways    []model.Gateway // addresses, when ScopeGateways is set
-	DNS         []string        // servers in order, when ScopeDNS is set and DNSMode is ModeManual
-	DNSAuto     bool            // = DNSMode == ModeAuto: the write asked for automatic DNS, which the list cannot confirm
-	DNSMode     Mode            // what the write asks of the DNS, when ScopeDNS is set
+	Gateways    []model.Gateway     // addresses, when ScopeGateways is set; a metric > 0 is compared through GatewayMetrics
+	DNS         []string            // servers in order, when ScopeDNS is set and DNSMode is ModeManual (possibly none: static with no server)
+	DNSAuto     bool                // = DNSMode == ModeAuto
+	DNSMode     Mode                // what the write asks of the DNS, when ScopeDNS is set
+	Metric      model.MetricSetting // the interface metric the write sets, when ScopeMetric is set; its Effective() is Auto or Manual
 	Scope       Scope
 }
 
-// FullTarget is the read-back target of netcfg.Apply: the mode and, for a
-// static request, every address, gateway and DNS server. No DNS servers
-// means SetDNSCommands hands DNS back to DHCP (source=dhcp), for a DHCP
-// request as for a static one, and the list cannot confirm the source: the
-// mode and the addresses are compared, the DNS source is reported as
-// unverified.
+// FullTarget is the read-back target of netcfg.Apply, field by field as the
+// request's modes decide: the address mode, the addresses with their
+// gateways when manual, the DNS servers and their source, and the interface
+// metric. A request that keeps everything gives an empty scope, which no
+// write may run; a manual DNS with no server is a manual target with an
+// empty list, never automatic.
 func FullTarget(r netcfg.Request) Target {
-	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode | ScopeDNS}
-	t.AddressMode, t.DNSMode = ModeManual, ModeManual
-	if r.DHCP {
-		t.AddressMode, t.DNSMode, t.DNSAuto = ModeAuto, ModeAuto, true
-		return t
-	}
-	t.Scope |= ScopeAddresses | ScopeGateways
-	t.IPv4, t.Masks = cleanAll(r.IPv4), cleanAll(r.Masks)
-	t.Gateways = append([]model.Gateway(nil), r.Gateways...)
-	t.DNS = cleanAll(r.DNS)
-	t.DNSAuto = len(t.DNS) == 0
-	if t.DNSAuto {
-		t.DNSMode = ModeAuto
+	t := Target{Adapter: r.Adapter}
+	t.setAddress(r.ResolveAddress(), r.IPv4, r.Masks, r.Gateways)
+	t.setDNS(r.ResolveDNS(), r.DNS)
+	if m := r.ResolveMetric(); m != ModeKeep {
+		t.Scope |= ScopeMetric
+		t.Metric = model.MetricSetting{Mode: m, Value: r.InterfaceMetric.Value}
 	}
 	return t
 }
 
-// AddressTarget is the target of netcfg.ApplyAddresses: the mode, the
-// addresses and the gateways they carry; DNS is not touched.
-func AddressTarget(r netcfg.Request) Target {
-	t := Target{Adapter: r.Adapter, DHCP: r.DHCP, Scope: ScopeMode, AddressMode: ModeManual}
-	if r.DHCP {
-		t.AddressMode = ModeAuto
-		return t
+// setAddress sets the addressing part of the target: the mode (keep
+// included, so the target never carries an unresolved mode), and for a
+// manual one the addresses with their gateways.
+func (t *Target) setAddress(mode Mode, ips, masks []string, gateways []model.Gateway) {
+	t.AddressMode, t.DHCP = mode, mode == ModeAuto
+	switch mode {
+	case ModeAuto:
+		t.Scope |= ScopeMode
+	case ModeManual:
+		t.Scope |= ScopeMode | ScopeAddresses | ScopeGateways
+		t.IPv4, t.Masks = cleanAll(ips), cleanAll(masks)
+		t.Gateways = append([]model.Gateway(nil), gateways...)
 	}
-	t.Scope |= ScopeAddresses | ScopeGateways
-	t.IPv4, t.Masks = cleanAll(r.IPv4), cleanAll(r.Masks)
-	t.Gateways = append([]model.Gateway(nil), r.Gateways...)
+}
+
+// setDNS sets the DNS part of the target: automatic compares the source
+// only, manual the servers in order and the source, keep nothing.
+func (t *Target) setDNS(mode Mode, servers []string) {
+	t.DNSMode, t.DNSAuto = mode, mode == ModeAuto
+	switch mode {
+	case ModeAuto:
+		t.Scope |= ScopeDNS
+	case ModeManual:
+		t.Scope |= ScopeDNS
+		t.DNS = cleanAll(servers)
+	}
+}
+
+// AddressTarget is the target of netcfg.ApplyAddresses: the address mode,
+// the addresses and the gateways they carry; DNS and the metric are not
+// touched (kept).
+func AddressTarget(r netcfg.Request) Target {
+	t := Target{Adapter: r.Adapter, DNSMode: ModeKeep}
+	t.setAddress(r.ResolveAddress(), r.IPv4, r.Masks, r.Gateways)
 	return t
 }
 
 // GatewayTarget is the target of netcfg.ApplyGateways: the gateway addresses
-// only, in any order (Windows orders them by metric, which the list does not
-// expose).
+// only, in any order (Windows orders them by metric), with the metric of
+// each when the request sets one; addressing, DNS and the metric are kept.
 func GatewayTarget(adapter string, gateways []model.Gateway) Target {
-	return Target{Adapter: adapter, Gateways: append([]model.Gateway(nil), gateways...), Scope: ScopeGateways}
+	return Target{Adapter: adapter, AddressMode: ModeKeep, DNSMode: ModeKeep,
+		Gateways: append([]model.Gateway(nil), gateways...), Scope: ScopeGateways}
 }
 
-// DNSTarget is the target of netcfg.ApplyDNS. No servers means automatic
-// (SetDNSCommands falls back to source=dhcp), which the list cannot confirm:
-// the comparison then has nothing to read back, and says so.
+// DNSTarget is the target of netcfg.ApplyDNS under its legacy semantics
+// (SetDNSCommands: no servers means source=dhcp): the DNS page, which does
+// not record a mode, applies as it always did. Addressing and the metric
+// are kept.
 func DNSTarget(adapter string, servers []string) Target {
-	t := Target{Adapter: adapter, DNS: cleanAll(servers), Scope: ScopeDNS, DNSMode: ModeManual}
-	if len(t.DNS) == 0 {
-		t.DNSAuto, t.DNSMode = true, ModeAuto
-	}
+	return DNSTargetMode(adapter, (model.Profile{DNS: servers}).EffectiveDNSMode(), servers)
+}
+
+// DNSTargetMode is the target of a DNS write with an explicit mode: manual
+// sets the servers in order (none at all for an empty list), automatic
+// hands them to DHCP.
+func DNSTargetMode(adapter string, mode Mode, servers []string) Target {
+	t := Target{Adapter: adapter, AddressMode: ModeKeep}
+	t.setDNS(mode, servers)
 	return t
 }
 
-// comparable reports whether any field in scope is one the list can read
-// back; when none is, waiting cannot change the answer.
+// comparable reports whether any field in scope is one the adapter list
+// always carries: the address mode, a manual address list, the gateway
+// addresses, a manual DNS list. The DNS source and the metrics depend on a
+// reading the sample may not hold; a target with only those is sampled
+// once and judged on what the sample says, not polled for a reading that
+// is not there.
 func (t Target) comparable() bool {
-	if t.Scope&ScopeMode != 0 {
-		return true
-	}
-	if t.Scope&ScopeAddresses != 0 && len(t.IPv4) > 0 {
+	if t.Scope&(ScopeMode|ScopeAddresses) != 0 {
 		return true
 	}
 	if t.Scope&ScopeGateways != 0 && len(t.Gateways) > 0 {
 		return true
 	}
-	if t.Scope&ScopeDNS != 0 && !t.DNSAuto && len(t.DNS) > 0 {
+	if t.Scope&ScopeDNS != 0 && t.DNSMode == ModeManual {
 		return true
 	}
 	return false
@@ -168,6 +208,7 @@ const (
 	FieldGatewayMetric Field = "网关跃点数"
 	FieldDNSSource     Field = "DNS 来源"
 	FieldDNS           Field = "DNS"
+	FieldMetric        Field = "跃点数"
 )
 
 // State is what the read-back says about one field.
@@ -310,13 +351,24 @@ func (d Diff) Differences() string {
 }
 
 // matched renders what the sample confirmed, grouped by field, for the
-// status bar of a verified write.
+// status bar of a verified write. The DNS source, the interface metric and
+// a gateway's metric are confirmed under their own names.
 func (d Diff) matched() string {
 	var parts []string
-	for _, f := range []Field{FieldMode, FieldAddress, FieldGateway, FieldDNS} {
+	for _, f := range []Field{FieldMetric, FieldMode, FieldAddress, FieldGateway, FieldGatewayMetric, FieldDNS, FieldDNSSource} {
 		var vals []string
 		for _, it := range d.Items {
-			if it.Field == f && it.State == StateMatch {
+			if it.Field != f || it.State != StateMatch {
+				continue
+			}
+			switch f {
+			case FieldDNSSource:
+				vals = append(vals, "DNS "+it.Target)
+			case FieldGatewayMetric:
+				vals = append(vals, "网关跃点 "+it.Target)
+			case FieldMetric:
+				vals = append(vals, "跃点数 "+it.Target)
+			default:
 				vals = append(vals, it.Target)
 			}
 		}
@@ -325,6 +377,11 @@ func (d Diff) matched() string {
 		}
 		if f == FieldMode {
 			parts = append(parts, vals[0])
+			continue
+		}
+		if f == FieldDNSSource || f == FieldGatewayMetric || f == FieldMetric {
+			// These carry their own name already.
+			parts = append(parts, vals...)
 			continue
 		}
 		if f == FieldGateway || f == FieldDNS {
@@ -375,13 +432,6 @@ func pairs(ips, masks []string) []ipMask {
 
 func (p ipMask) String() string { return p.ip + "/" + p.mask }
 
-func modeLabel(dhcp bool) string {
-	if dhcp {
-		return "自动获取"
-	}
-	return "静态"
-}
-
 func joinOr(vals []string, or string) string {
 	if len(vals) == 0 {
 		return or
@@ -397,8 +447,8 @@ func joinOr(vals []string, or string) string {
 func Compare(target Target, live netcfg.Adapter) Diff {
 	var d Diff
 	if target.Scope&ScopeMode != 0 {
-		item := Item{Field: FieldMode, Target: modeLabel(target.DHCP), Actual: modeLabel(live.DHCP)}
-		if target.DHCP == live.DHCP {
+		item := Item{Field: FieldMode, Target: addressLabel(target.AddressMode), Actual: addressLabel(boolMode(live.DHCP))}
+		if target.AddressMode == boolMode(live.DHCP) {
 			item.State = StateMatch
 		} else {
 			item.State = StateDiffer
@@ -444,13 +494,10 @@ func Compare(target Target, live netcfg.Adapter) Diff {
 	}
 
 	if target.Scope&ScopeGateways != 0 {
-		var want, metrics []string
+		var want []string
 		for _, g := range target.Gateways {
 			if addr := strings.TrimSpace(g.Addr); addr != "" {
 				want = append(want, normalizeIPv4(addr))
-				if g.Metric > 0 {
-					metrics = append(metrics, fmt.Sprintf("%s|%d", addr, g.Metric))
-				}
 			}
 		}
 		have := make([]string, 0, len(live.Gateways))
@@ -478,18 +525,67 @@ func Compare(target Target, live netcfg.Adapter) Diff {
 			}
 		}
 		d.Items = append(d.Items, item)
-		if len(metrics) > 0 {
-			d.Items = append(d.Items, Item{Field: FieldGatewayMetric, Target: strings.Join(metrics, ", "), State: StateUnknown,
-				Detail: "网卡列表不提供网关跃点数"})
+		if sameSet(want, have) && item.State == StateMatch {
+			// The addresses agree; their metrics count when the request set
+			// them and the list read them (a missing reading is unknown, 0 is
+			// a value like any other).
+			for _, g := range target.Gateways {
+				addr := strings.TrimSpace(g.Addr)
+				if addr == "" || g.Metric <= 0 {
+					continue
+				}
+				gm, read := gatewayMetricOf(live, addr)
+				mi := Item{Field: FieldGatewayMetric, Target: fmt.Sprintf("%s|%d", addr, g.Metric), Actual: metricOrUnknown(read, gm)}
+				switch {
+				case !read:
+					mi.State, mi.Detail = StateUnknown, "网关跃点数未读取"
+				case gm == g.Metric:
+					mi.State = StateMatch
+				default:
+					mi.State = StateDiffer
+				}
+				d.Items = append(d.Items, mi)
+			}
 		}
 	} else {
 		d.Items = append(d.Items, Item{Field: FieldGateway, State: StateSkipped})
 	}
 
+	if target.Scope&ScopeMetric != 0 {
+		want := target.Metric.Effective()
+		lm := live.InterfaceMetric
+		item := Item{Field: FieldMetric, Target: metricSettingLabel(target.Metric), Actual: lm.String()}
+		switch {
+		case !lm.Read:
+			item.State, item.Detail = StateUnknown, "接口跃点数未读取"
+		case want == ModeManual && lm.Automatic == netcfg.No && lm.Value == target.Metric.Value:
+			item.State = StateMatch
+		case want == ModeManual && lm.Automatic == netcfg.Unknown && lm.Value == target.Metric.Value:
+			item.State, item.Detail = StateUnknown, "接口跃点的自动/手动来源未读取"
+		case want == ModeAuto && lm.Automatic == netcfg.Yes:
+			item.State = StateMatch
+		case want == ModeAuto && lm.Automatic == netcfg.Unknown:
+			item.State, item.Detail = StateUnknown, "接口跃点的自动/手动来源未读取"
+		default:
+			item.State = StateDiffer
+		}
+		d.Items = append(d.Items, item)
+	} else {
+		d.Items = append(d.Items, Item{Field: FieldMetric, State: StateSkipped})
+	}
+
 	if target.Scope&ScopeDNS != 0 {
 		if target.DNSAuto {
-			d.Items = append(d.Items, Item{Field: FieldDNSSource, Target: "自动获取", Actual: joinOr(live.DNS, "无"), State: StateUnknown,
-				Detail: "网卡列表不提供 DNS 来源，无法确认已改为自动获取"})
+			item := Item{Field: FieldDNSSource, Target: "自动获取", Actual: live.DNSMode.String()}
+			switch {
+			case !live.DNSMode.Known():
+				item.State, item.Detail = StateUnknown, "DNS 来源未读取，无法确认已改为自动获取"
+			case live.DNSMode.Mode == ModeAuto:
+				item.State = StateMatch
+			default:
+				item.State, item.Detail = StateDiffer, "DNS 来源仍为手动"
+			}
+			d.Items = append(d.Items, item)
 		} else {
 			want := make([]string, 0, len(target.DNS))
 			for _, s := range target.DNS {
@@ -501,6 +597,7 @@ func Compare(target Target, live netcfg.Adapter) Diff {
 					have = append(have, normalizeIPv4(s))
 				}
 			}
+			// The servers in effect, in order: what the write asked for.
 			item := Item{Field: FieldDNS, Target: joinOr(want, "无"), Actual: joinOr(have, "无")}
 			if sameOrder(want, have) {
 				item.State = StateMatch
@@ -510,17 +607,70 @@ func Compare(target Target, live netcfg.Adapter) Diff {
 				case sameSet(want, have):
 					item.Detail = "顺序不同"
 				case len(want) == 0:
-					item.Detail = "目标为自动获取"
+					item.Detail = "目标为手动且无服务器"
 				default:
 					item.Detail = fmt.Sprintf("第 %d 个起不同", firstMismatch(want, have))
 				}
 			}
 			d.Items = append(d.Items, item)
+			// The source: a manual list must come from a manual setting,
+			// whatever servers happen to be in effect. A source the list did
+			// not read leaves the verification partial; a known manual source
+			// that agrees is not listed (the list item says it).
+			src := Item{Field: FieldDNSSource, Target: "手动", Actual: live.DNSMode.String()}
+			switch {
+			case !live.DNSMode.Known():
+				src.State, src.Detail = StateUnknown, "DNS 来源未读取，未完全验证"
+				d.Items = append(d.Items, src)
+			case live.DNSMode.Mode != ModeManual:
+				src.State, src.Detail = StateDiffer, "DNS 来源为自动获取"
+				d.Items = append(d.Items, src)
+			}
 		}
 	} else {
 		d.Items = append(d.Items, Item{Field: FieldDNS, State: StateSkipped})
 	}
 	return d
+}
+
+// gatewayMetricOf reads the metric of one gateway from the adapter list's
+// map: a key with the value 0 is a known reading, a missing key is unknown.
+func gatewayMetricOf(ad netcfg.Adapter, addr string) (int, bool) {
+	addr = strings.TrimSpace(addr)
+	if v, ok := ad.GatewayMetrics[normalizeIPv4(addr)]; ok {
+		return v, true
+	}
+	if v, ok := ad.GatewayMetrics[addr]; ok {
+		return v, true
+	}
+	return 0, false
+}
+
+// boolMode is the address mode a DHCP flag reads as.
+func boolMode(dhcp bool) Mode {
+	if dhcp {
+		return ModeAuto
+	}
+	return ModeManual
+}
+
+// metricOrUnknown renders a gateway metric reading, or 未知.
+func metricOrUnknown(read bool, v int) string {
+	if !read {
+		return "未知"
+	}
+	return strconv.Itoa(v)
+}
+
+// metricSettingLabel renders the metric a write asks for.
+func metricSettingLabel(m model.MetricSetting) string {
+	switch m.Effective() {
+	case ModeManual:
+		return fmt.Sprintf("手动 %d", m.Value)
+	case ModeAuto:
+		return "自动"
+	}
+	return "保持"
 }
 
 func hasIP(have []ipMask, ip string) bool {
@@ -801,10 +951,12 @@ func Wait(ctx context.Context, target Target, readback func() ([]netcfg.Adapter,
 	return res
 }
 
-// sampleOnce takes a single read for a target with nothing to compare: the
-// adapter is looked up for the refresh, and the outcome is Unverified with
-// it (nothing was checked, and the Diff lists what could not be) or Unknown
-// without it. The context is checked after the read whatever it returned,
+// sampleOnce takes a single read for a target with nothing the list always
+// carries: the adapter is looked up for the refresh, and the outcome is
+// judged on that one sample (Verified when every readable field matches and
+// nothing is unreadable, Unverified when nothing could be checked,
+// Mismatch when what could be checked differs) or Unknown without the
+// adapter. The context is checked after the read whatever it returned,
 // so a read that failed while the wait was cancelled or expired comes back
 // as that, with the read error kept and counted. Elapsed covers the read.
 func sampleOnce(ctx context.Context, target Target, readback func() ([]netcfg.Adapter, error), start time.Time, now func() time.Time) Result {
@@ -843,8 +995,10 @@ func sampleOnce(ctx context.Context, target Target, readback func() ([]netcfg.Ad
 		return res
 	}
 	if res.Found {
-		res.Status = StatusUnverified
 		res.Diff = Compare(target, res.Adapter)
+		// Judged on the one sample: what it could read matches or not, what
+		// it could not read stays unverified; nothing is polled for.
+		res.Status = statusOf(netcfg.AwaitResult{Status: netcfg.AwaitTimeout, Found: true, Seen: true, LatestOK: true, Sampled: true, Samples: 1, List: res.List, Target: res.Adapter}, res.Diff)
 	}
 	return res
 }

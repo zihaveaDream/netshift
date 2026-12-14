@@ -149,11 +149,11 @@ func TestMetricChoiceSurvivesEditorAndMain(t *testing.T) {
 	}
 	// A stale answer is dropped: a later read, or another adapter.
 	app.Adv.MetricReadGen = 7
-	if !app.metricReadCurrent(7, "", app.currentAdapter().Index) {
+	if !app.metricReadCurrent(7, app.currentAdapter().GUID, app.currentAdapter().Index) {
 		t.Error("the current read is not current")
 	}
 	app.Adv.MetricReadGen = 8
-	if app.metricReadCurrent(7, "", app.currentAdapter().Index) {
+	if app.metricReadCurrent(7, app.currentAdapter().GUID, app.currentAdapter().Index) {
 		t.Error("an answer for an earlier read passes")
 	}
 	app.Adv.MetricReadGen = 7

@@ -11,16 +11,18 @@ import (
 )
 
 // TestPlanOwnsItsInputs checks the deep copy: whatever the caller does to
-// its request, target, adapter, profile or metric after NewPlan, the plan
-// writes and verifies what it froze.
+// its request, target, adapter, profile, metric, gateway metrics or DNS
+// servers after NewPlan, the plan writes and verifies what it froze.
 func TestPlanOwnsItsInputs(t *testing.T) {
 	live := staticSample("192.0.2.7", "255.255.255.0", []string{"192.0.2.1"}, []string{"192.0.2.53"})
 	live.GUID, live.Index = "original", 5
 	req := netcfg.Request{Adapter: "以太网", IPv4: []string{"192.0.2.10"}, Masks: []string{"255.255.255.0"},
 		Gateways: []model.Gateway{{Addr: "192.0.2.1"}}, DNS: []string{"192.0.2.53"}}
-	metric := 10
+	req.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: 10}
+	live.GatewayMetrics = map[string]int{"192.0.2.1": 25}
+	live.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: []string{"192.0.2.53"}}
 	in := Intent{Adapter: live, Target: FullTarget(req), Request: req, Write: WriteFull, Source: "表单",
-		Profile: model.Profile{Name: "模拟", IPv4: []string{"192.0.2.10"}, DNS: []string{"a"}}, Metric: &metric}
+		Profile: model.Profile{Name: "模拟", IPv4: []string{"192.0.2.10"}, DNS: []string{"a"}}}
 	p := NewPlan(in, live)
 	// Mutate every input the caller still holds.
 	in.Request.IPv4[0] = "192.0.2.234"
@@ -31,9 +33,12 @@ func TestPlanOwnsItsInputs(t *testing.T) {
 	in.Adapter.IPv4[0] = "192.0.2.236"
 	in.Profile.IPv4[0] = "192.0.2.237"
 	in.Profile.DNS[0] = "b"
-	metric = 20
+	req.InterfaceMetric.Value = 20
 	live.IPv4[0] = "192.0.2.238"
 	live.Gateways[0] = "192.0.2.253"
+	live.GatewayMetrics["192.0.2.1"] = 90
+	live.DNSMode.Servers[0] = "192.0.2.200"
+	in.Target.Metric.Value = 30
 	if p.Request.IPv4[0] != "192.0.2.10" || p.Request.Gateways[0].Addr != "192.0.2.1" || p.Request.DNS[0] != "192.0.2.53" {
 		t.Errorf("request = %+v", p.Request)
 	}
@@ -43,8 +48,15 @@ func TestPlanOwnsItsInputs(t *testing.T) {
 	if p.Identity.IPs[0] != "192.0.2.7" || p.Live.IPv4[0] != "192.0.2.7" || p.Live.Gateways[0] != "192.0.2.1" {
 		t.Errorf("identity/live = %+v / %+v", p.Identity, p.Live)
 	}
-	if p.Profile.IPv4[0] != "192.0.2.10" || p.Profile.DNS[0] != "a" || *p.Metric != 10 {
-		t.Errorf("profile = %+v metric = %v", p.Profile, p.Metric)
+	if p.Profile.IPv4[0] != "192.0.2.10" || p.Profile.DNS[0] != "a" || p.Request.InterfaceMetric.Value != 10 || p.Target.Metric.Value != 10 || p.Target.Scope&ScopeMetric == 0 {
+		t.Errorf("profile = %+v request metric = %+v target = %+v", p.Profile, p.Request.InterfaceMetric, p.Target.Metric)
+	}
+	if p.Live.GatewayMetrics["192.0.2.1"] != 25 || p.Live.DNSMode.Servers[0] != "192.0.2.53" || p.Adapter.GatewayMetrics["192.0.2.1"] != 25 {
+		t.Errorf("mode metadata not copied: %+v", p.Live)
+	}
+	p.Live.GatewayMetrics["192.0.2.1"] = 1
+	if in.Adapter.GatewayMetrics["192.0.2.1"] != 90 {
+		t.Error("the plan's copy aliases the caller's map")
 	}
 	// The frozen intent is a copy too, and Execute re-freezes.
 	frozen := in.Frozen()
@@ -94,18 +106,18 @@ func TestPlanValidateSemantics(t *testing.T) {
 	// A full write whose request disagrees with the target.
 	bad = NewPlan(base(), live)
 	bad.Request.DHCP = true
-	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "目标模式") {
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "与目标") {
 		t.Errorf("request mode = %v", err)
 	}
 	bad = NewPlan(base(), live)
 	bad.Request.IPv4 = []string{"192.0.2.11"}
-	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "地址或 DNS 与请求不一致") {
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "与请求不一致") {
 		t.Errorf("request addresses = %v", err)
 	}
 	// An interface metric out of range.
-	m := 0
 	in = base()
-	in.Metric = &m
+	in.Request.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: 0}
+	in.Target = FullTarget(in.Request)
 	bad = NewPlan(in, live)
 	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "跃点数 0 超出") {
 		t.Errorf("metric range = %v", err)
@@ -116,11 +128,24 @@ func TestPlanValidateSemantics(t *testing.T) {
 			t.Errorf("%v: %v", kind, p.Validate())
 		}
 	}
-	m = 25
 	in = base()
-	in.Metric = &m
+	in.Request.InterfaceMetric = model.MetricSetting{Mode: model.ModeManual, Value: 25}
+	in.Target = FullTarget(in.Request)
 	if p := NewPlan(in, live); p.Validate() != nil {
 		t.Errorf("metric plan: %v", p.Validate())
+	}
+	// The request and the target must agree on the metric: a request that sets
+	// one against a target that does not is refused before anything runs.
+	bad = NewPlan(in, live)
+	bad.Request.InterfaceMetric = model.MetricSetting{}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "与目标") {
+		t.Errorf("request/target metric mismatch = %v", err)
+	}
+	// Modes that were never resolved are refused.
+	bad = NewPlan(base(), live)
+	bad.Target.AddressMode = model.ModeLegacy
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "未经解析") {
+		t.Errorf("unresolved mode = %v", err)
 	}
 }
 
