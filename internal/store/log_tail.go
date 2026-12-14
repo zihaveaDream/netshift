@@ -24,16 +24,19 @@ var (
 // LogTail is what ReadLogTail found at the end of network_config.log: the
 // last lines, and where they sit in the file.
 type LogTail struct {
-	Text       string // the lines joined with \n, read as UTF-8; "" when the file is missing, empty or unreadable
-	Lines      int    // lines in Text
-	TotalLines int    // lines in the whole file; -1 when the read stopped before the file's start
-	FirstLine  int    // 1-based number of Text's first line in the file; 0 when TotalLines is -1
-	Truncated  bool   // the file has lines above Text: more can be loaded
-	BudgetHit  bool   // the read budget stopped the scan before the start. Text then starts at the first whole line in reach, or holds the tail of one line when none was
-	LongLines  int    // lines of Text that were cut at the display length
-	Bytes      int64  // size of the file
-	Encoding   string // UTF-8, UTF-16LE, UTF-16BE, ANSI/GBK or 混合 (old GBK lines above new UTF-8 ones)
-	Err        string // why the file could not be read, when it could not
+	Text        string // the lines joined with \n, read as UTF-8; "" when the file is missing, empty or unreadable
+	Lines       int    // lines in Text
+	TotalLines  int    // lines in the whole file; -1 when the read stopped before the file's start
+	FirstLine   int    // 1-based number of Text's first line in the file; 0 when TotalLines is -1
+	Truncated   bool   // the file has lines above Text: more can be loaded
+	BudgetHit   bool   // the read budget stopped the scan before the start. Text then starts at the first whole line in reach, or holds the tail of one line when none was
+	Budget      int64  // bytes the read was allowed to scan; 0 when the whole file was read
+	BudgetMaxed bool   // BudgetHit at the largest budget a read ever gets: asking for more lines cannot reach further back
+	Window      int64  // bytes the read took as the window, before a partial first line was dropped
+	LongLines   int    // lines of Text that were cut at the display length
+	Bytes       int64  // size of the file
+	Encoding    string // UTF-8, UTF-16LE, UTF-16BE, ANSI/GBK or 混合 (old GBK lines above new UTF-8 ones)
+	Err         string // why the file could not be read, when it could not
 }
 
 // ReadLogTail reads up to the last maxLines lines of network_config.log
@@ -127,7 +130,8 @@ func (s *Store) ReadLogTail(maxLines int) (LogTail, error) {
 	aboveBreaks, aboveContent, aboveCounted := 0, false, false
 	if maxLines > 0 {
 		remaining := maxLines
-		budget := logTailBudget(maxLines, size)
+		budget := s.logTailBudget(maxLines, size)
+		tail.Budget = budget
 		scanned := int64(0)
 		pos := end
 		buf := make([]byte, chunk)
@@ -224,6 +228,8 @@ func (s *Store) ReadLogTail(maxLines int) (LogTail, error) {
 	}
 	tail.Truncated = found || budgetHit
 	tail.BudgetHit = budgetHit
+	tail.BudgetMaxed = budgetHit && tail.Budget >= int64(logTailMaxBudget)
+	tail.Window = end - start
 	if !tail.Truncated {
 		tail.TotalLines, tail.FirstLine = 0, 1
 	}
@@ -256,9 +262,18 @@ func (s *Store) ReadLogTail(maxLines int) (LogTail, error) {
 	return tail, nil
 }
 
-// logTailBudget is how many bytes a read of maxLines lines may scan.
-func logTailBudget(maxLines int, size int64) int64 {
+// logTailBudget is how many bytes a read of maxLines lines may scan:
+// maxLines × 32 KB, at least a chunk, at most logTailMaxBudget. A read that
+// asks for more lines than the last one (加载更早) may scan twice the window
+// the last one took, so each step reaches further back even when the lines
+// in reach are huge, up to the maximum.
+func (s *Store) logTailBudget(maxLines int, size int64) int64 {
 	budget := int64(maxLines) * int64(logTailBytesPerLine)
+	if prev := s.lastTail; prev != nil && maxLines > prev.Lines && prev.Window > 0 {
+		if grown := 2 * prev.Window; grown > budget {
+			budget = grown
+		}
+	}
 	if budget < int64(logTailChunk) {
 		budget = int64(logTailChunk)
 	}
@@ -340,14 +355,22 @@ func hasCJKBytes(b []byte) bool {
 }
 
 // cutLogLine cuts a line longer than the display length, saying how long it
-// was; ok is false for a line that fits.
+// was; ok is false for a line that fits. The line is scanned, never turned
+// into a rune slice: a line of many megabytes is cut without a copy of it.
 func cutLogLine(line string) (string, bool) {
-	if utf8.RuneCountInString(line) <= logMaxLineRunes {
+	total := utf8.RuneCountInString(line)
+	if total <= logMaxLineRunes {
 		return line, false
 	}
-	runes := []rune(line)
-	cut := strings.TrimSuffix(string(runes[:logMaxLineRunes]), "\uFFFD")
-	return fmt.Sprintf("%s…（超长行已截断，原长 %d 字符）", cut, len(runes)), true
+	n := 0
+	for i := range line {
+		if n == logMaxLineRunes {
+			cut := strings.TrimSuffix(line[:i], "\uFFFD")
+			return fmt.Sprintf("%s…（超长行已截断，原长 %d 字符）", cut, total), true
+		}
+		n++
+	}
+	return line, false
 }
 
 // sizeText renders a size for a message: MB, KB or bytes.

@@ -191,8 +191,10 @@ func TestReadLogTailBudgetIsReported(t *testing.T) {
 		t.Errorf("with a larger budget: tail %+v, text %q", tail, got[:20])
 	}
 	// A giant line with nothing else in reach: the window holds no line break,
-	// so the partial line is kept, cut at the line limit and marked.
+	// so the partial line is kept, cut at the line limit and marked. A fresh
+	// read (no previous window to grow from) gets the small budget only.
 	logTailBytesPerLine = 32
+	s.lastTail = nil
 	writeLog(t, s, []byte("old\n"+strings.Repeat("l", 50<<10)+"\n"))
 	got, _ = s.ReadRecentLog(300)
 	lines = strings.Split(got, "\n")
@@ -205,6 +207,7 @@ func TestReadLogTailBudgetIsReported(t *testing.T) {
 	// With a budget that covers it, the giant line is whole (and still cut
 	// for display) and the line above it shows.
 	logTailBytesPerLine = 4096
+	s.lastTail = nil
 	got, _ = s.ReadRecentLog(300)
 	lines = strings.Split(got, "\n")
 	if len(lines) != 2 || lines[0] != "old" || !strings.Contains(lines[1], "已截断") {

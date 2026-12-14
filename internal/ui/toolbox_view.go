@@ -291,7 +291,7 @@ func (a *App) LogView(c *ui.Context) {
 					note(c, rangeText)
 				}
 				if tail.BudgetHit && tail.Err == "" {
-					hint(c, "日志尾部超过单次读取预算，更早的内容需要点「加载更早」分段读取。")
+					hint(c, logBudgetHint(tail))
 				}
 				if refusal := logWholeRefusal(tail, known); refusal != "" {
 					hint(c, refusal)
@@ -312,7 +312,8 @@ func (a *App) LogView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			button(c, "刷新日志", 104, refresh)
-			if known && tail.Truncated && tail.Err == "" {
+			// At the top budget 加载更早 cannot reach further back; the hint says so.
+			if known && tail.Truncated && tail.Err == "" && !tail.BudgetMaxed {
 				button(c, "加载更早 300 行", 132, a.loadMoreLog)
 			}
 			button(c, "复制当前显示", 124, func() { a.copyShownLog(c) }).Disabled(a.LogText == "")

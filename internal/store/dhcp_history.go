@@ -16,6 +16,10 @@ import (
 // DHCPHistoryFile holds the DHCP lease history, next to ip.dat.
 const DHCPHistoryFile = "dhcp_history.json"
 
+// dhcpBackupAttempts is how many names the backup of a damaged history file
+// tries: the time-stamped one, then -1, -2, … up to this many in all.
+const dhcpBackupAttempts = 20
+
 // DHCPHistoryPath returns the full path of dhcp_history.json.
 func (s *Store) DHCPHistoryPath() string { return filepath.Join(s.Dir, DHCPHistoryFile) }
 
@@ -31,13 +35,21 @@ func (s *Store) clock() time.Time {
 	return time.Now()
 }
 
-// savedHistory is the history the store last wrote: its version and the size
-// and modification time of the file it became. A save of the same version
-// over an unchanged file is skipped.
+// savedHistory is the history the store last wrote: its limit settings and
+// records as written, with DNS lists of their own so an edit in place of
+// the caller's entries shows in the comparison, and the size and time of
+// the file it became. A save of the same content over an unchanged file is
+// skipped.
 type savedHistory struct {
-	version model.DHCPVersion
-	size    int64
-	mod     time.Time
+	limit     int
+	unlimited bool
+	entries   []model.DHCPHistoryEntry
+	size      int64
+	mod       time.Time
+}
+
+func (s *savedHistory) history() model.DHCPHistory {
+	return model.DHCPHistory{Limit: s.limit, Unlimited: s.unlimited, Entries: s.entries}
 }
 
 // LoadDHCPHistory reads the DHCP lease history, whatever encoding an editor
@@ -48,15 +60,19 @@ type savedHistory struct {
 // even the backup cannot be written, the error says that too and the store
 // refuses to write the file until a backup succeeds (see SaveDHCPHistory),
 // so an automatic save never destroys the one copy of what the user had.
+// A file that cannot be read at all is never written over either, until a
+// load has read it.
 func (s *Store) LoadDHCPHistory() (model.DHCPHistory, error) {
 	raw, err := os.ReadFile(s.DHCPHistoryPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			s.damaged = false
+			s.damaged, s.unreadable = false, false
 			return model.NewDHCPHistory(), nil
 		}
-		return model.NewDHCPHistory(), err
+		s.unreadable = true
+		return model.NewDHCPHistory(), fmt.Errorf("%s 无法读取（%v）；为避免覆盖未读出的内容，在成功读取之前（关闭占用该文件的程序后重启 NetShift）不会写入该文件", DHCPHistoryFile, err)
 	}
+	s.unreadable = false
 	text := strings.TrimPrefix(netcfg.DecodeText(raw), "\ufeff")
 	if strings.TrimSpace(text) == "" {
 		s.damaged = false
@@ -77,9 +93,58 @@ func (s *Store) LoadDHCPHistory() (model.DHCPHistory, error) {
 	return h, nil
 }
 
-// backupDHCPHistory copies raw next to the history as a time-stamped backup.
+// backupDHCPHistory copies raw next to the history as a time-stamped
+// backup. The backup is created exclusively, so a file of that name (a
+// backup written in the same second) is never overwritten: the next free
+// number is used instead, up to dhcpBackupAttempts. The bytes written are
+// read back and must equal raw, or the backup counts as failed.
 func (s *Store) backupDHCPHistory(raw []byte) error {
-	return os.WriteFile(s.dhcpHistoryBackupPath(s.clock()), raw, 0o644)
+	base := s.dhcpHistoryBackupPath(s.clock())
+	path := ""
+	for n := 0; n < dhcpBackupAttempts; n++ {
+		path = base
+		if n > 0 {
+			path = fmt.Sprintf("%s-%d", base, n)
+		}
+		err := writeFileExclusive(path, raw)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) {
+			return err
+		}
+		if n == dhcpBackupAttempts-1 {
+			return fmt.Errorf("%s 的 %d 个备份名均已被占用", filepath.Base(base), dhcpBackupAttempts)
+		}
+	}
+	back, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(back, raw) {
+		return fmt.Errorf("备份 %s 与原文件不一致", filepath.Base(path))
+	}
+	return nil
+}
+
+// writeFileExclusive writes data to a new file, and only a new one: an
+// existing file of that name is an error, not overwritten. A failed write
+// leaves nothing behind.
+func writeFileExclusive(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 // backupDamaged backs up the damaged file now, for a save that would
@@ -105,18 +170,25 @@ func (s *Store) backupDamaged() error {
 // the Chinese adapter names into mojibake. The history is normalized and cut
 // first, on a copy: the caller's entries are not touched. It writes a
 // temporary file and renames it over the old one, so an interrupted save
-// leaves the previous file whole. Saving the version the file already holds
-// is skipped, unless the file changed since; a damaged file that could not
-// be backed up is not overwritten until its backup succeeds.
+// leaves the previous file whole. Saving the content the file already holds
+// is skipped, compared record by record, unless the file changed since; a
+// damaged file that could not be backed up is not overwritten until its
+// backup succeeds, and a file that could not be read is not overwritten at
+// all until a load has read it.
 func (s *Store) SaveDHCPHistory(h model.DHCPHistory) error {
+	if s.unreadable {
+		if _, err := os.Stat(s.DHCPHistoryPath()); err == nil {
+			return fmt.Errorf("%s 上次无法读取，已阻止覆盖以免丢失未读出的内容；请关闭占用该文件的程序后重启 NetShift", DHCPHistoryFile)
+		}
+		s.unreadable = false
+	}
 	if s.damaged {
 		if err := s.backupDamaged(); err != nil {
 			return fmt.Errorf("%s 无法解析且无法备份（%v），已阻止覆盖以免丢失原文件；请手动备份或处理后重试", DHCPHistoryFile, err)
 		}
 	}
 	h = h.NormalizedCopy()
-	version := h.Version()
-	if s.saved != nil && s.saved.version == version && s.historyFileUnchanged() {
+	if s.saved != nil && model.SameHistoryContent(s.saved.history(), h) && s.historyFileUnchanged() {
 		return nil
 	}
 	var buf bytes.Buffer
@@ -146,9 +218,9 @@ func (s *Store) SaveDHCPHistory(h model.DHCPHistory) error {
 		return err
 	}
 	s.writes++
-	s.saved = nil
+	s.saved = &savedHistory{limit: h.Limit, unlimited: h.Unlimited, entries: h.Clone().Entries}
 	if st, err := os.Stat(s.DHCPHistoryPath()); err == nil {
-		s.saved = &savedHistory{version: version, size: st.Size(), mod: st.ModTime()}
+		s.saved.size, s.saved.mod = st.Size(), st.ModTime()
 	}
 	return nil
 }

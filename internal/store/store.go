@@ -32,7 +32,8 @@ type Store struct {
 	lastTail      *LogTail         // the last ReadLogTail result
 	countLogReads func(n int)      // counts the bytes of log reads; set by tests
 	now           func() time.Time // the clock the backup file names come from; nil is time.Now
-	damaged       bool             // dhcp_history.json did not parse and could not be backed up: do not overwrite it
+	damaged       bool             // dhcp_history.json did not parse and could not be backed up: do not overwrite it until its backup succeeds
+	unreadable    bool             // dhcp_history.json could not be read: do not overwrite it until a load has read it
 	saved         *savedHistory    // the history last written, with the file's size and time
 	writes        int              // how many times a history was written; for the tests
 }

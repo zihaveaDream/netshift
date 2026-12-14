@@ -128,9 +128,11 @@ func (a *App) dhcpHistoryPage(total int) (start, end int) {
 // the footer.
 func (a *App) DHCPHistoryView(c *ui.Context) {
 	useTheme(c)
-	// A filter whose adapter is gone from the history (deleted, cleared)
-	// falls back to 全部网卡 rather than showing nothing forever.
-	if a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll && !stringInList(a.dhcpHistoryAdapterOptions(), a.DHCPHist.AdapterFilter) {
+	// The filter's choices, read once per frame: a filter whose adapter is
+	// gone from the history (deleted, cleared) falls back to 全部网卡 rather
+	// than showing nothing forever.
+	options := a.dhcpHistoryAdapterOptions()
+	if a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll && !stringInList(options, a.DHCPHist.AdapterFilter) {
 		a.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
 	}
 	rows := a.filteredDHCPHistory()
@@ -155,7 +157,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 					})
 					formRow(c, "筛选记录:", func() {
 						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC 或来源筛选").Grow(1)
-						ui.Select(c, &a.DHCPHist.AdapterFilter, a.dhcpHistoryAdapterOptions()).Width(200).Height(rowH - 2).FontSize(bodySize)
+						ui.Select(c, &a.DHCPHist.AdapterFilter, options).Width(200).Height(rowH - 2).FontSize(bodySize)
 					})
 					hint(c, "上限为任意正整数（如 100、1000、10000），勾选「无限制」则永不裁剪；快捷值立即生效。")
 					note(c, a.dhcpHistoryErr)
@@ -453,22 +455,16 @@ func (a *App) clearDHCPHistory() {
 
 // collectDHCPNow records the selected adapter's current lease on request,
 // even when it is unchanged. Without a window (tests, or before the main
-// window is up) the cached adapter list stands in for a fresh one.
+// window is up) the cached adapter list stands in for a fresh one. When the
+// record's save fails, the record is undone (see recordDHCPFromAdapters) and
+// the status says so, with the lease and the way to retry; the refresh that
+// follows records the lease again passively, and if that save succeeds the
+// status says the record landed with the refresh's source instead.
 func (a *App) collectDHCPNow() {
 	name := a.adapter
 	if name == "" {
 		a.setStatus("✗ 没有可用的网卡")
 		return
-	}
-	report := func(list []netcfg.Adapter) string {
-		ad, found := adapterByName(list, name)
-		if !found {
-			return "✗ 未检测到网卡 [" + name + "]"
-		}
-		if ok, reason := a.dhcpRecordable(ad); !ok {
-			return "⚠ [" + name + "] " + reason + "，未采集"
-		}
-		return fmt.Sprintf("✓ 已采集 [%s] 当前 DHCP 租约：%s", name, ad.UsableIPv4())
 	}
 	if a.main == nil {
 		list := a.allAdapters
@@ -477,8 +473,9 @@ func (a *App) collectDHCPNow() {
 		}
 		// Recorded before the refresh so the passive recorder adds no twin.
 		a.recordDHCPFromAdapters(list, "手动采集", name)
+		forcedErr := a.dhcpHistoryErr
 		a.applyRefreshedData(list, a.host, false)
-		a.setStatus(report(list))
+		a.setStatus(a.dhcpCollectStatus(list, forcedErr))
 		return
 	}
 	a.async("正在采集当前网卡的 DHCP 租约…", func() (string, error) {
@@ -487,15 +484,49 @@ func (a *App) collectDHCPNow() {
 			return "", err
 		}
 		host, _ := hostsys.Current()
-		msg := report(list)
 		a.post(func() {
 			a.recordDHCPFromAdapters(list, "手动采集", name)
+			forcedErr := a.dhcpHistoryErr
 			a.applyRefreshedData(list, host, false)
 			a.RefreshTrayMenu()
-			a.setStatus(msg)
+			a.setStatus(a.dhcpCollectStatus(list, forcedErr))
 		})
 		return "", nil
 	})
+}
+
+// dhcpCollectStatus is the status of 立即采集当前 after the record and the
+// refresh that follows it. forcedErr is the manual record's save error, if
+// any: when the refresh's own record saved the lease, the status says the
+// record landed with the refresh's source; when that failed too, the lease
+// was taken but nothing was saved, and the user can retry.
+func (a *App) dhcpCollectStatus(list []netcfg.Adapter, forcedErr string) string {
+	if forcedErr == "" {
+		return a.dhcpCollectReport(list)
+	}
+	name := a.adapter
+	lease := ""
+	if ad, found := adapterByName(list, name); found {
+		lease = ad.UsableIPv4()
+	}
+	if a.dhcpHistoryErr != "" {
+		return fmt.Sprintf("✗ 已采集 [%s] 当前 DHCP 租约：%s，但保存 DHCP 历史失败；本次记录已撤销，可稍后重试：%s", name, lease, forcedErr)
+	}
+	return fmt.Sprintf("⚠ 已采集 [%s] 当前 DHCP 租约：%s；首次保存失败（%s），随后刷新时重试保存成功，记录来源为 自动检测", name, lease, forcedErr)
+}
+
+// dhcpCollectReport is the status of 立即采集当前 when the record went
+// through: what the adapter holds, or why it was not collected.
+func (a *App) dhcpCollectReport(list []netcfg.Adapter) string {
+	name := a.adapter
+	ad, found := adapterByName(list, name)
+	if !found {
+		return "✗ 未检测到网卡 [" + name + "]"
+	}
+	if ok, reason := a.dhcpRecordable(ad); !ok {
+		return "⚠ [" + name + "] " + reason + "，未采集"
+	}
+	return fmt.Sprintf("✓ 已采集 [%s] 当前 DHCP 租约：%s", name, ad.UsableIPv4())
 }
 
 // stringInList reports whether list holds s exactly.

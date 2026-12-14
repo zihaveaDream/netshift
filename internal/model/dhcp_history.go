@@ -28,54 +28,75 @@ type DHCPHistoryEntry struct {
 // entries unless Unlimited is set. The zero value is not meant to be used;
 // NewDHCPHistory or Normalize gives a usable one.
 //
-// The fields beyond Entries are caches, built on demand and checked against
-// the entries they were built for, so a history assembled by hand, loaded from
-// disk or changed through Entries directly still answers correctly. They are
-// not persisted.
+// The fields beyond Entries are the backing array of Entries and caches
+// derived from the entries (see dhcpIndex). A cache answers only while the
+// entries still are the records it was built from, compared field by field
+// with a copy of them, so a history assembled by hand, loaded from disk or
+// changed through Entries directly, in place or as a whole, still answers
+// correctly without anyone invalidating anything. They are not persisted.
 type DHCPHistory struct {
 	Limit     int                `json:"limit"`     // >0: the most entries kept; the default is 50
 	Unlimited bool               `json:"unlimited"` // true: never cut, whatever Limit says
 	Entries   []DHCPHistoryEntry `json:"entries"`   // newest first
 
-	// buf is the backing array of Entries with spare room in front of it, so
-	// Record puts a new entry on top without copying the others; off is where
-	// Entries starts in buf. nil once Entries was replaced from elsewhere.
-	buf []DHCPHistoryEntry
-	off int
-
-	idx *dhcpIndex      // the latest-lease index and the search index; nil once stale
-	fp  dhcpFingerprint // the entries idx was built for
+	live frontBuffer[DHCPHistoryEntry] // the backing array of Entries, with room in front of it
+	idx  *dhcpIndex                    // the caches; nil once dropped
 }
 
-// dhcpFingerprint is what tells a cache its entries changed: how many there
-// are, and the time, adapter, address and source of the newest and the
-// oldest. Every method that changes the entries changes one of them, and so
-// does replacing Entries from elsewhere, unless the replacement agrees with
-// the old list at both ends and in length, which only a list of the same
-// records does.
-type dhcpFingerprint struct {
-	n           int
-	first, last dhcpEnd
+// frontBuffer is a slice kept in a backing array with spare room in front of
+// it, so a new element goes on top without copying the others until the room
+// is used up; then a fresh array with new room is allocated once.
+type frontBuffer[T any] struct {
+	buf []T
+	off int // where the slice starts in buf
 }
 
-// dhcpEnd is the part of an entry the fingerprint keeps.
-type dhcpEnd struct {
-	at               time.Time
-	adapter, ip, src string
+// frontGap is the spare room a fresh backing array keeps in front of the
+// slice, at least; a larger slice gets half its size.
+const frontGap = 64
+
+// holds reports whether view is the slice the buffer handed out: it starts
+// at off and fits in buf. A slice replaced from elsewhere does not.
+func (f *frontBuffer[T]) holds(view []T) bool {
+	return f.buf != nil && f.off+len(view) <= len(f.buf) && (len(view) == 0 || &f.buf[f.off] == &view[0])
 }
 
-func endOf(e DHCPHistoryEntry) dhcpEnd {
-	return dhcpEnd{at: e.At, adapter: e.Adapter, ip: e.IP, src: e.Source}
+// prepend returns view with v in front, in the buffer's room when there is
+// some, else in a fresh array with new room.
+func (f *frontBuffer[T]) prepend(view []T, v T) []T {
+	if !f.holds(view) || f.off == 0 {
+		n := len(view)
+		gap := n / 2
+		if gap < frontGap {
+			gap = frontGap
+		}
+		buf := make([]T, gap+n)
+		copy(buf[gap:], view)
+		f.buf, f.off = buf, gap
+		view = buf[gap:]
+	}
+	f.off--
+	f.buf[f.off] = v
+	return f.buf[f.off : f.off+len(view)+1]
 }
 
 // dhcpIndex is what the history derives from its entries once per change:
 // the newest entry of every adapter, the normalized text a search matches,
-// the adapters to offer in the filter, and the last filter's result.
+// the adapters to offer in the filter, and the last filter's result. They
+// are kept in step with the entries by the history's own methods, and are
+// trustworthy only as long as the entries equal snap, a copy of the records
+// they were built from with DNS lists of their own, so that an edit in
+// place of an entry shows in the comparison.
 type dhcpIndex struct {
-	latest   map[string]int // adapter → index in Entries of its newest entry
-	texts    []string       // SearchText lowercased, parallel to Entries; nil until built
-	adapters []string       // the adapters with entries, the most recent first; nil until built
-	filter   *dhcpFilter    // the last Filter call
+	latest map[string]int // adapter → index in Entries of its newest entry
+
+	snapBuf frontBuffer[DHCPHistoryEntry]
+	snap    []DHCPHistoryEntry // the records the caches describe
+
+	textsBuf frontBuffer[string]
+	texts    []string    // SearchText lowercased, parallel to Entries; nil until built
+	adapters []string    // the adapters with entries, the most recent first; nil until built
+	filter   *dhcpFilter // the last Filter call
 }
 
 // dhcpFilter is one Filter result with the query that produced it.
@@ -89,31 +110,100 @@ func NewDHCPHistory() DHCPHistory {
 	return DHCPHistory{Limit: DefaultDHCPHistoryLimit}
 }
 
-// fingerprint returns the cache key of the entries as they are now.
-func (h *DHCPHistory) fingerprint() dhcpFingerprint {
-	fp := dhcpFingerprint{n: len(h.Entries)}
-	if fp.n > 0 {
-		fp.first, fp.last = endOf(h.Entries[0]), endOf(h.Entries[fp.n-1])
-	}
-	return fp
-}
-
-// invalidate drops the caches; they are rebuilt on the next lookup.
-func (h *DHCPHistory) invalidate() { h.idx = nil }
-
-// index returns the caches for the entries as they are now, rebuilding them
-// when they are missing or were built for other entries.
-func (h *DHCPHistory) index() *dhcpIndex {
-	if h.idx != nil && h.fp == h.fingerprint() {
-		return h.idx
-	}
+// rebuildIndex drops the caches and builds them anew from the entries.
+func (h *DHCPHistory) rebuildIndex() {
 	idx := &dhcpIndex{latest: make(map[string]int)}
+	idx.snap = make([]DHCPHistoryEntry, len(h.Entries))
+	for i, e := range h.Entries {
+		idx.snap[i] = e
+		idx.snap[i].DNS = cleanDNS(e.DNS)
+	}
 	// Oldest to newest, so the newest entry of an adapter wins.
 	for i := len(h.Entries) - 1; i >= 0; i-- {
 		idx.latest[h.Entries[i].Adapter] = i
 	}
-	h.idx, h.fp = idx, h.fingerprint()
-	return idx
+	h.idx = idx
+}
+
+// index returns the caches for the entries as they are now, for what depends
+// on the adapters only (the latest leases, the adapter options): they are
+// rebuilt when the entries are gone or name other adapters. The search texts
+// and the last filter depend on every field; Filter checks for that.
+func (h *DHCPHistory) index() *dhcpIndex {
+	if h.idx == nil || !sameAdapters(h.Entries, h.idx.snap) {
+		h.rebuildIndex()
+	}
+	return h.idx
+}
+
+// indexAll is index for what depends on every field: the caches are rebuilt
+// as soon as any record differs from the copy they were built from.
+func (h *DHCPHistory) indexAll() *dhcpIndex {
+	if h.idx == nil || !sameEntries(h.Entries, h.idx.snap) {
+		h.rebuildIndex()
+	}
+	return h.idx
+}
+
+// sameAdapters reports whether a and b name the same adapters at the same
+// indexes.
+func sameAdapters(a, b []DHCPHistoryEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Adapter != b[i].Adapter {
+			return false
+		}
+	}
+	return true
+}
+
+// sameEntries reports whether a and b hold the same records in the same
+// order, every field compared as it is, DNS servers included. It is what
+// tells a cache its entries were edited in place.
+func sameEntries(a, b []DHCPHistoryEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := &a[i], &b[i]
+		if x.At != y.At || x.Adapter != y.Adapter || x.AdapterType != y.AdapterType || x.MAC != y.MAC ||
+			x.IP != y.IP || x.Mask != y.Mask || x.Gateway != y.Gateway || x.Source != y.Source || !sameStrings(x.DNS, y.DNS) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// SameHistoryContent reports whether both histories would be written to the
+// same file: the same limit settings and the same records in the same order,
+// every field and DNS server included, times as instants. It compares the
+// whole content, so an entry edited in place makes a difference.
+func SameHistoryContent(a, b DHCPHistory) bool {
+	if a.Limit != b.Limit || a.Unlimited != b.Unlimited || len(a.Entries) != len(b.Entries) {
+		return false
+	}
+	for i := range a.Entries {
+		x, y := &a.Entries[i], &b.Entries[i]
+		if !x.At.Equal(y.At) || x.Adapter != y.Adapter || x.AdapterType != y.AdapterType || x.MAC != y.MAC ||
+			x.IP != y.IP || x.Mask != y.Mask || x.Gateway != y.Gateway || x.Source != y.Source || !sameStrings(x.DNS, y.DNS) {
+			return false
+		}
+	}
+	return true
 }
 
 // Normalize repairs a history read from disk or built by hand: a limit that
@@ -135,8 +225,9 @@ func (h *DHCPHistory) Normalize() {
 	if !dropped {
 		return
 	}
-	h.Entries, h.buf, h.off = kept, nil, 0
-	h.invalidate()
+	h.Entries = kept
+	h.live = frontBuffer[DHCPHistoryEntry]{}
+	h.idx = nil
 }
 
 // EffectiveLimit is the number of entries the history keeps: 0 when
@@ -182,6 +273,12 @@ func (h *DHCPHistory) SetLimit(limit int, unlimited bool) error {
 
 // Trim cuts the history to its effective limit; unlimited, it keeps all.
 func (h *DHCPHistory) Trim() {
+	h.trim(false)
+}
+
+// trim cuts the history; validated says the caches were checked against the
+// entries just before (Record does), so they need no second look.
+func (h *DHCPHistory) trim(validated bool) {
 	if h.Unlimited {
 		return
 	}
@@ -189,16 +286,18 @@ func (h *DHCPHistory) Trim() {
 	if lim <= 0 || len(h.Entries) <= lim {
 		return
 	}
-	valid := h.idx != nil && h.fp == h.fingerprint()
-	h.Entries = h.Entries[:lim]
-	if !valid {
+	if h.idx != nil && !(validated || sameAdapters(h.Entries, h.idx.snap)) {
 		h.idx = nil
+	}
+	h.Entries = h.Entries[:lim]
+	if h.idx == nil {
 		return
 	}
-	// The index was right for the entries; drop what the cut took: the
-	// latest entries beyond the new end, the texts beyond it, the adapters
+	// The caches were right for the entries; drop what the cut took: the
+	// latest leases beyond the new end, the texts beyond it, the adapters
 	// that lost their last entry and the last filter.
 	idx := h.idx
+	idx.snap = idx.snap[:lim]
 	for k, i := range idx.latest {
 		if i >= lim {
 			delete(idx.latest, k)
@@ -217,7 +316,6 @@ func (h *DHCPHistory) Trim() {
 		idx.adapters = kept
 	}
 	idx.filter = nil
-	h.fp = h.fingerprint()
 }
 
 // LatestForAdapter returns the newest entry of the adapter, from the index.
@@ -225,7 +323,8 @@ func (h *DHCPHistory) LatestForAdapter(adapter string) (DHCPHistoryEntry, bool) 
 	if len(h.Entries) == 0 {
 		return DHCPHistoryEntry{}, false
 	}
-	i, ok := h.index().latest[adapter]
+	idx := h.index()
+	i, ok := idx.latest[adapter]
 	if !ok || i >= len(h.Entries) {
 		return DHCPHistoryEntry{}, false
 	}
@@ -252,53 +351,40 @@ func (h *DHCPHistory) Record(entry DHCPHistoryEntry, force bool) bool {
 	entry.Gateway = strings.TrimSpace(entry.Gateway)
 	entry.Source = strings.TrimSpace(entry.Source)
 	entry.DNS = cleanDNS(entry.DNS)
+	idx := h.index()
 	if !force {
-		if latest, ok := h.LatestForAdapter(entry.Adapter); ok && latest.SameLease(entry) {
+		if i, ok := idx.latest[entry.Adapter]; ok && i < len(h.Entries) && h.Entries[i].SameLease(entry) {
 			return false
 		}
 	}
-	h.prepend(entry)
-	h.Trim()
+	h.prepend(entry, idx)
+	h.trim(true)
 	return true
 }
 
-// prepend puts entry in front of the others: into the spare room of the
-// backing array when there is some, else into a fresh array with new room.
-func (h *DHCPHistory) prepend(entry DHCPHistoryEntry) {
-	if h.idx != nil && h.fp != h.fingerprint() {
-		// Built for other entries: patching it would be wrong.
-		h.idx = nil
+// prepend puts entry in front of the others, in the backing array's room,
+// and keeps the caches idx describes in step with it: the new entry is index
+// 0 and every other index moved down one. idx must have been checked against
+// the entries just before (index); the texts and the filter are checked
+// again by Filter, so an edit in place elsewhere in the list that the
+// adapter check did not see is caught there.
+func (h *DHCPHistory) prepend(entry DHCPHistoryEntry, idx *dhcpIndex) {
+	h.Entries = h.live.prepend(h.Entries, entry)
+	// The copy of the record for the snapshot, with a DNS list of its own.
+	copied := entry
+	copied.DNS = cleanDNS(entry.DNS)
+	idx.snap = idx.snapBuf.prepend(idx.snap, copied)
+	for k, i := range idx.latest {
+		idx.latest[k] = i + 1
 	}
-	if !h.frontRoom() {
-		n := len(h.Entries)
-		gap := n / 2
-		if gap < dhcpPrependGap {
-			gap = dhcpPrependGap
-		}
-		buf := make([]DHCPHistoryEntry, gap+n)
-		copy(buf[gap:], h.Entries)
-		h.buf, h.off = buf, gap
-		h.Entries = buf[gap:]
+	idx.latest[entry.Adapter] = 0
+	if idx.texts != nil {
+		idx.texts = idx.textsBuf.prepend(idx.texts, lowerSearchText(entry))
 	}
-	h.off--
-	h.buf[h.off] = entry
-	h.Entries = h.buf[h.off : h.off+len(h.Entries)+1]
-	if h.idx != nil {
-		// The caches built for the previous entries: the new one is index 0
-		// and every other index moved down one. The last filter is gone.
-		for k, i := range h.idx.latest {
-			h.idx.latest[k] = i + 1
-		}
-		h.idx.latest[entry.Adapter] = 0
-		if h.idx.texts != nil {
-			h.idx.texts = append([]string{lowerSearchText(entry)}, h.idx.texts...)
-		}
-		if h.idx.adapters != nil {
-			h.idx.adapters = adapterFirst(entry.Adapter, h.idx.adapters)
-		}
-		h.idx.filter = nil
+	if idx.adapters != nil {
+		idx.adapters = adapterFirst(entry.Adapter, idx.adapters)
 	}
-	h.fp = h.fingerprint()
+	idx.filter = nil
 }
 
 // adapterFirst returns adapters with ad first, its later occurrence removed.
@@ -313,62 +399,13 @@ func adapterFirst(ad string, adapters []string) []string {
 	return out
 }
 
-// dhcpPrependGap is the spare room a fresh backing array keeps in front of
-// the entries, at least; larger histories get half their size.
-const dhcpPrependGap = 64
-
-// frontRoom reports whether Entries sits in buf with room in front of it.
-func (h *DHCPHistory) frontRoom() bool {
-	return h.buf != nil && h.off > 0 && h.off+len(h.Entries) <= len(h.buf) &&
-		(len(h.Entries) == 0 || &h.buf[h.off] == &h.Entries[0])
-}
-
-// DHCPVersion identifies what a file holds: the limit settings and the
-// identity of the entries. Two histories with one version are written to the
-// same bytes, so a save of an unchanged history can be told apart.
-type DHCPVersion struct {
-	limit     int
-	unlimited bool
-	entries   dhcpFingerprint
-}
-
-// Version identifies the history's content as it is.
-func (h DHCPHistory) Version() DHCPVersion {
-	return DHCPVersion{limit: h.Limit, unlimited: h.Unlimited, entries: h.fingerprint()}
-}
-
-// NormalizedCopy returns the history as a file holds it: normalized and cut,
-// a copy that writes to no slice of h's. The entries are copied in one piece;
-// a DNS list that is already clean is shared, as it is only read.
-func (h DHCPHistory) NormalizedCopy() DHCPHistory {
-	c := h
-	c.buf, c.off, c.idx = nil, 0, nil
-	if !c.Unlimited && c.Limit <= 0 {
-		c.Limit = DefaultDHCPHistoryLimit
-	}
-	c.Entries = make([]DHCPHistoryEntry, 0, len(h.Entries))
-	for _, e := range h.Entries {
-		if strings.TrimSpace(e.IP) == "" {
-			continue
-		}
-		if dns := sharedCleanDNS(e.DNS); dns != nil {
-			e.DNS = dns
-		}
-		c.Entries = append(c.Entries, e)
-	}
-	c.Trim()
-	return c
-}
-
-// sharedCleanDNS returns nil when dns is already clean (trimmed, no empty
-// server), else a clean list of its own.
-func sharedCleanDNS(dns []string) []string {
-	for _, d := range dns {
-		if d == "" || d != strings.TrimSpace(d) {
-			return cleanDNS(dns)
-		}
-	}
-	return nil
+// Restore puts back the entries a Record changed, as they were handed out
+// before it (Entries before the call): the record is undone and the caches
+// follow the restored list. It is for a save that failed after the record,
+// so the memory holds what the file holds.
+func (h *DHCPHistory) Restore(entries []DHCPHistoryEntry) {
+	h.Entries = entries
+	h.idx = nil
 }
 
 // cleanDNS trims the servers and drops the empty ones, in a slice of its own.
@@ -425,15 +462,7 @@ func (e DHCPHistoryEntry) SameRecord(other DHCPHistoryEntry) bool {
 		e.MAC != other.MAC || e.IP != other.IP || e.Mask != other.Mask || e.Gateway != other.Gateway || e.Source != other.Source {
 		return false
 	}
-	if len(e.DNS) != len(other.DNS) {
-		return false
-	}
-	for i := range e.DNS {
-		if e.DNS[i] != other.DNS[i] {
-			return false
-		}
-	}
-	return true
+	return sameStrings(e.DNS, other.DNS)
 }
 
 // Key is the record's identity as one line of text, for widget keys.
@@ -467,14 +496,15 @@ func (h *DHCPHistory) DeleteAt(index int) bool {
 		return false
 	}
 	h.Entries = append(h.Entries[:index], h.Entries[index+1:]...)
-	h.invalidate()
+	h.idx = nil
 	return true
 }
 
 // Clear removes every entry and keeps the limit settings.
 func (h *DHCPHistory) Clear() {
-	h.Entries, h.buf, h.off = nil, nil, 0
-	h.invalidate()
+	h.Entries = nil
+	h.live = frontBuffer[DHCPHistoryEntry]{}
+	h.idx = nil
 }
 
 // Adapters returns the adapters the history holds entries of, each once,
@@ -500,12 +530,13 @@ func (h *DHCPHistory) Adapters() []string {
 // Filter returns the indices in Entries of the entries that match: of the
 // given adapter ("" for any) and holding query, case-insensitively, in their
 // search text ("" for any), newest first. The result is computed once per
-// query and history: the same call again hands back the same slice. It is
-// the history's cache: read it, do not modify it.
+// query and history: the same call again hands back the same slice, as long
+// as the entries are the same records. It is the history's cache: read it,
+// do not modify it.
 func (h *DHCPHistory) Filter(query, adapter string) []int {
 	q := strings.ToLower(strings.TrimSpace(query))
 	adapter = strings.TrimSpace(adapter)
-	idx := h.index()
+	idx := h.indexAll()
 	if f := idx.filter; f != nil && f.query == q && f.adapter == adapter {
 		return f.rows
 	}
@@ -557,10 +588,51 @@ func lowerSearchText(e DHCPHistoryEntry) string {
 	return strings.TrimSuffix(b.String(), " ")
 }
 
+// NormalizedCopy returns the history as a file holds it: normalized and cut,
+// a copy that writes to no slice of h's. The entries are copied in one piece;
+// a DNS list that is already clean is shared, as it is only read.
+func (h DHCPHistory) NormalizedCopy() DHCPHistory {
+	c := h
+	c.live, c.idx = frontBuffer[DHCPHistoryEntry]{}, nil
+	if !c.Unlimited && c.Limit <= 0 {
+		c.Limit = DefaultDHCPHistoryLimit
+	}
+	c.Entries = make([]DHCPHistoryEntry, 0, len(h.Entries))
+	for _, e := range h.Entries {
+		if strings.TrimSpace(e.IP) == "" {
+			continue
+		}
+		if dns, dirty := normalizedDNS(e.DNS); dirty {
+			e.DNS = dns
+		}
+		c.Entries = append(c.Entries, e)
+	}
+	c.Trim()
+	return c
+}
+
+// normalizedDNS returns dns and false when it is clean (every server
+// trimmed and none empty, no empty list), else the clean list, which is nil
+// when nothing is left, and true.
+func normalizedDNS(dns []string) ([]string, bool) {
+	if dns == nil {
+		return nil, false
+	}
+	if len(dns) == 0 {
+		return nil, true
+	}
+	for _, d := range dns {
+		if d == "" || d != strings.TrimSpace(d) {
+			return cleanDNS(dns), true
+		}
+	}
+	return dns, false
+}
+
 // Clone returns a copy that shares no slice with h.
 func (h DHCPHistory) Clone() DHCPHistory {
 	c := h
-	c.buf, c.off, c.idx = nil, 0, nil
+	c.live, c.idx = frontBuffer[DHCPHistoryEntry]{}, nil
 	if len(h.Entries) == 0 {
 		c.Entries = nil
 		return c

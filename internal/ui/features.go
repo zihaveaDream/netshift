@@ -229,9 +229,14 @@ func (a *App) dhcpRecordable(ad netcfg.Adapter) (ok bool, reason string) {
 // that one. The other adapters are recorded passively, so an unchanged lease
 // adds nothing; and an adapter whose DHCP wait is still running is left to
 // that wait, which records the lease once with the reason of the switch. It
-// returns how many entries were added.
+// returns how many entries were added. When the save fails, the records are
+// taken back out of the history, so the memory holds what the file holds
+// and the next refresh or collection records and saves them again; the
+// failure is reported in dhcpHistoryErr and nothing counts as added.
 func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter string) int {
 	added := 0
+	// The entries before the first record, put back if the save fails.
+	var before []model.DHCPHistoryEntry
 	for _, ad := range list {
 		force := forceAdapter != "" && ad.Name == forceAdapter
 		if !force && a.dhcpWaitingFor(ad.Name) {
@@ -240,17 +245,22 @@ func (a *App) recordDHCPFromAdapters(list []netcfg.Adapter, source, forceAdapter
 		if ok, _ := a.dhcpRecordable(ad); !ok {
 			continue
 		}
+		if added == 0 {
+			before = a.dhcpHistory.Entries
+		}
 		if a.dhcpHistory.Record(dhcpHistoryEntry(ad, source, time.Now()), force) {
 			added++
 		}
 	}
-	if added > 0 {
-		if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-			a.dhcpHistoryErr = err.Error()
-		} else {
-			a.dhcpHistoryErr = ""
-		}
+	if added == 0 {
+		return 0
 	}
+	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
+		a.dhcpHistory.Restore(before)
+		a.dhcpHistoryErr = "保存 DHCP 历史失败（本次记录已撤销，下次刷新或采集时重试）：" + err.Error()
+		return 0
+	}
+	a.dhcpHistoryErr = ""
 	return added
 }
 

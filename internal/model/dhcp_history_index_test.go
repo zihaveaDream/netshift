@@ -348,7 +348,7 @@ func BenchmarkDHCPHistorySearch10000(b *testing.B) {
 	b.Run("Index", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			h.invalidate()
+			h.idx = nil
 			h.Filter("wlan", "")
 		}
 	})

@@ -17,7 +17,9 @@ const logTailLines = 300
 // it mirrors the store's own limit, which the button label explains.
 const logWholeMaxBytes = 64 << 20
 
-// loadMoreLog reads logTailLines more lines than the window shows now.
+// loadMoreLog reads logTailLines more lines than the window shows now. The
+// status never says the whole log is shown while the read budget stopped
+// the read: at the top budget it points at the file instead.
 func (a *App) loadMoreLog() {
 	tail, ok := a.store.LastLogTail()
 	if !ok {
@@ -32,10 +34,12 @@ func (a *App) loadMoreLog() {
 	}
 	a.LogText = more.Text
 	switch {
-	case more.Lines == tail.Lines:
+	case more.BudgetHit && more.BudgetMaxed:
+		a.setStatus(fmt.Sprintf("已加载最近 %d 行；单次读取预算（%s）已用尽，更早的内容请直接打开日志文件", more.Lines, byteSizeText(more.Budget)))
+	case more.BudgetHit:
+		a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行；读取预算（%s）已用尽，再次加载可继续向前", more.Lines, byteSizeText(more.Budget)))
+	case !more.Truncated:
 		a.setStatus(fmt.Sprintf("已显示全部 %d 行，没有更早的记录", more.Lines))
-	case more.BudgetHit && !tail.BudgetHit:
-		a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行；读取预算已用尽，更早的内容需要再次加载", more.Lines))
 	default:
 		a.setStatus(fmt.Sprintf("✓ 已加载最近 %d 行", more.Lines))
 	}
@@ -97,6 +101,16 @@ func logRangeNotes(tail store.LogTail) string {
 		return ""
 	}
 	return fmt.Sprintf("，%d 行超长已截断", tail.LongLines)
+}
+
+// logBudgetHint explains a read the budget stopped: at the top budget, that
+// loading more cannot reach further and the file is the way; otherwise that
+// 加载更早 reads on.
+func logBudgetHint(tail store.LogTail) string {
+	if tail.BudgetMaxed {
+		return fmt.Sprintf("日志尾部 %s 内只有以上内容，更早的部分请直接打开日志文件查看。", byteSizeText(tail.Budget))
+	}
+	return "日志尾部超过单次读取预算，更早的内容需要点「加载更早」分段读取。"
 }
 
 // logFileText is the path line of the log window: the path, and the size

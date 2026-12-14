@@ -26,11 +26,9 @@ func TestLoadDHCPHistoryBackupFailureBlocksOverwrite(t *testing.T) {
 	if err := os.WriteFile(s.DHCPHistoryPath(), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A directory where the backup would go: the backup cannot be written.
-	backup := s.dhcpHistoryBackupPath(at)
-	if err := os.Mkdir(backup, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// Directories where the backups would go: none can be written, whatever
+	// number it takes.
+	blocked := blockBackupNames(t, s, at)
 	h, err := s.LoadDHCPHistory()
 	if err == nil || !strings.Contains(err.Error(), "无法备份") || !strings.Contains(err.Error(), "不会写入") {
 		t.Fatalf("load error = %v, want it to say the backup failed and the file is kept", err)
@@ -60,11 +58,9 @@ func TestLoadDHCPHistoryBackupFailureBlocksOverwrite(t *testing.T) {
 	if len(h.Entries) != 1 {
 		t.Errorf("the refused save dropped the in-memory record: %+v", h.Entries)
 	}
-	// Once the backup can be written, the save goes through: the backup holds
+	// Once the backups can be written, the save goes through: the backup holds
 	// the original bytes, the file the new history.
-	if err := os.Remove(backup); err != nil {
-		t.Fatal(err)
-	}
+	backup := unblockBackupNames(t, blocked)
 	if err := s.SaveDHCPHistory(h); err != nil {
 		t.Fatalf("save after the backup could be written: %v", err)
 	}
@@ -80,7 +76,35 @@ func TestLoadDHCPHistoryBackupFailureBlocksOverwrite(t *testing.T) {
 	}
 }
 
-// TestSaveDHCPHistorySkipIdentical checks the writes are merged by version:
+// blockBackupNames puts a directory at every name a backup of the history
+// written at at could take, so none can be written; it returns the names.
+func blockBackupNames(t *testing.T, s *Store, at time.Time) []string {
+	t.Helper()
+	base := s.dhcpHistoryBackupPath(at)
+	names := []string{base}
+	for n := 1; n < dhcpBackupAttempts; n++ {
+		names = append(names, fmt.Sprintf("%s-%d", base, n))
+	}
+	for _, name := range names {
+		if err := os.Mkdir(name, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return names
+}
+
+// unblockBackupNames removes the blockers and returns the base name.
+func unblockBackupNames(t *testing.T, names []string) string {
+	t.Helper()
+	for _, name := range names {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return names[0]
+}
+
+// TestSaveDHCPHistorySkipIdentical checks the writes are merged by content:
 // saving the same history again is free, a changed one is written, a file
 // that changed behind the store's back is rewritten, and a fresh store
 // writes once before merging.
@@ -243,6 +267,58 @@ func TestRenameOverwriteRetriesWhileHeld(t *testing.T) {
 	if time.Since(start) > 50*time.Millisecond {
 		t.Error("a missing source was retried")
 	}
+}
+
+// BenchmarkDHCPHistorySaveSkip10000 is a save of the content the file already
+// holds: the comparison of all records, and no write.
+func BenchmarkDHCPHistorySaveSkip10000(b *testing.B) {
+	s := New(b.TempDir())
+	h := model.DHCPHistory{Unlimited: true}
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	for i := 0; i < 10000; i++ {
+		h.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "10." + fmt.Sprint(i/256%256) + "." + fmt.Sprint(i%256) + ".7",
+			Mask: "255.255.255.0", Gateway: "192.168.1.1", DNS: []string{"223.5.5.5", "114.114.114.114"}, Source: "自动检测",
+			At: base.Add(time.Duration(i) * time.Second)}, true)
+	}
+	if err := s.SaveDHCPHistory(h); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := s.SaveDHCPHistory(h); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if s.writes != 1 {
+		b.Fatalf("writes = %d, want 1", s.writes)
+	}
+}
+
+// BenchmarkDHCPHistoryLatest10000 is the lookup Record's dedup relies on,
+// on a 10000-entry history whose caches are warm.
+func BenchmarkDHCPHistoryLatest10000(b *testing.B) {
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	h := bigHistoryForBench(10000, base)
+	h.LatestForAdapter("以太网")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := h.LatestForAdapter("以太网"); !ok {
+			b.Fatal("no latest")
+		}
+	}
+}
+
+func bigHistoryForBench(n int, base time.Time) model.DHCPHistory {
+	h := model.DHCPHistory{Unlimited: true}
+	for i := n - 1; i >= 0; i-- {
+		h.Entries = append(h.Entries, model.DHCPHistoryEntry{Adapter: []string{"以太网", "WLAN", "VPN", "以太网 2", "Wi-Fi"}[i%5],
+			AdapterType: "type-" + fmt.Sprint(i%7), MAC: fmt.Sprintf("02-1A-2B-3C-%02X-%02X", i/256, i%256),
+			IP: "10." + fmt.Sprint(i/256%256) + "." + fmt.Sprint(i%256) + ".7", Mask: "255.255.255.0", Gateway: "192.168.1.1",
+			DNS: []string{"223.5.5.5", "114.114.114.114"}, Source: "自动检测", At: base.Add(time.Duration(i) * time.Second)})
+	}
+	return h
 }
 
 // BenchmarkDHCPHistorySave10000 is the write the app does when a lease of a
