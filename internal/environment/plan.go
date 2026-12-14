@@ -13,6 +13,7 @@ import (
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
+	"netshift/internal/sysnet"
 )
 
 // ItemState is what the combined difference preview says about one item.
@@ -495,34 +496,86 @@ func buildRouteOp(env *Environment, spec RouteSpec, live Live, projected []netcf
 		Detail: fmt.Sprintf("将执行 %d 条命令：%s", len(as.Commands()), strings.Join(as.Commands(), "；"))}, ""
 }
 
-// buildProxyOp freezes the system proxy operation and its preview item.
+// buildProxyOp freezes the system proxy operation and its preview item. It
+// reuses sysnet's validation, scope, credential/PAC rules and account guard
+// so the environment and the proxy page share one path.
 func buildProxyOp(spec ProxySpec, live Live, active *ExitRecord) (*ProxyOp, *Item, string) {
 	action := spec.Action.Effective()
 	label := "系统代理"
-	if !live.ProxyOK {
-		reason := "读取系统代理失败：" + live.ProxyErr
+	blocked := func(reason string) (*ProxyOp, *Item, string) {
 		return nil, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemBlocked, Detail: reason}, label + "：" + reason
 	}
+	if !live.ProxyOK {
+		return blocked("读取系统代理失败：" + live.ProxyErr)
+	}
 	have := live.Proxy.Text()
-	switch action {
-	case ActionRestore:
+	scope := sysnet.NormalizeProxyScope(spec.Scope)
+	if action == ActionRestore {
 		if active == nil || active.Proxy == nil {
 			return nil, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemKeep, Have: have, Detail: "尚未记录原值，保持当前值"}, ""
 		}
-		want := active.Proxy.Before
-		op := &ProxyOp{Kind: ActionRestore, Target: want, Before: live.Proxy}
-		if want.Same(live.Proxy) {
-			return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemMatch, Have: have, Want: want.Text(), Detail: "原值"}, ""
+		want := sysnet.NormalizeConfig(active.Proxy.Before)
+		want.Scope = sysnet.NormalizeProxyScope(want.Scope)
+		want.Account = nil
+		if !want.Scope.Valid() {
+			return blocked("原值快照的作用范围无效：" + string(want.Scope))
 		}
-		return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemChange, Have: have, Want: want.Text(), Detail: "原值"}, ""
-	default:
-		want := ProxyConfig{Enabled: spec.Enabled, Server: strings.TrimSpace(spec.Server), Override: strings.TrimSpace(spec.Override)}
-		op := &ProxyOp{Kind: ActionApply, Target: want, Before: live.Proxy}
-		if want.Same(live.Proxy) {
-			return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemMatch, Have: have, Want: want.Text(), Detail: "环境值"}, ""
+		if err := sysnet.ValidateProxyConfig(want); err != nil {
+			return blocked("原值快照无效：" + err.Error())
 		}
-		return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemChange, Have: have, Want: want.Text(), Detail: "环境值"}, ""
+		if live.Proxy.Account != nil {
+			if err := live.Proxy.Account.CheckWrite(want.Scope); err != nil {
+				return blocked("操作账户检查未通过：" + err.Error())
+			}
+			if active.Proxy.Before.Account != nil && !live.Proxy.Account.SameAccount(*active.Proxy.Before.Account) {
+				return blocked("原值快照属于账户「" + active.Proxy.Before.Account.Display() + "」，当前操作账户「" + live.Proxy.Account.Display() + "」不一致，拒绝跨账户恢复")
+			}
+		}
+		before := sysnet.NormalizeConfig(live.Proxy)
+		before.Scope = want.Scope
+		op := &ProxyOp{Kind: ActionRestore, Target: want, Before: before}
+		detail := "原值"
+		if live.Proxy.Account != nil {
+			detail += "；操作账户 " + live.Proxy.Account.Display()
+		}
+		if sysnet.MatchesTarget(live.Proxy, want) {
+			return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemMatch, Have: have, Want: want.Text(), Detail: detail}, ""
+		}
+		return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemChange, Have: have, Want: want.Text(), Detail: detail}, ""
 	}
+	if !scope.Valid() {
+		return blocked("代理作用范围无效：" + string(spec.Scope))
+	}
+	if live.Proxy.Account != nil {
+		if err := live.Proxy.Account.CheckWrite(scope); err != nil {
+			return blocked("操作账户检查未通过：" + err.Error())
+		}
+	}
+	if scope.IncludesUser() && live.Proxy.WinINetReadErr != "" {
+		return blocked("读取用户 WinINet 代理失败：" + live.Proxy.WinINetReadErr)
+	}
+	if scope.IncludesWinHTTP() && live.Proxy.WinHTTPReadErr != "" {
+		return blocked("读取 WinHTTP 代理失败：" + live.Proxy.WinHTTPReadErr)
+	}
+	endpoint := sysnet.ProxyEndpoint{Enabled: spec.Enabled, Server: strings.TrimSpace(spec.Server),
+		Override: sysnet.NormalizeOverride(spec.Override), PAC: strings.TrimSpace(spec.PAC)}
+	want := sysnet.BuildTarget(live.Proxy, scope, endpoint)
+	want.Scope = scope
+	want.Account = nil
+	if err := sysnet.ValidateProxyConfig(want); err != nil {
+		return blocked(err.Error())
+	}
+	before := sysnet.NormalizeConfig(live.Proxy)
+	before.Scope = scope
+	op := &ProxyOp{Kind: ActionApply, Target: want, Before: before}
+	detail := "环境值"
+	if live.Proxy.Account != nil {
+		detail += "；操作账户 " + live.Proxy.Account.Display()
+	}
+	if sysnet.MatchesTarget(live.Proxy, want) {
+		return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemMatch, Have: have, Want: want.Text(), Detail: detail}, ""
+	}
+	return op, &Item{Label: label, Field: FieldProxy, Action: action.String(), State: ItemChange, Have: have, Want: want.Text(), Detail: detail}, ""
 }
 
 // fingerprint hashes the preview's in-scope readings: at execution the same
@@ -833,7 +886,10 @@ func stateKey(cs model.ConfigState, scope model.Scope) string {
 }
 
 func proxyKey(p ProxyConfig) string {
-	return fmt.Sprintf("%v|%s|%s", p.Enabled, strings.TrimSpace(p.Server), strings.TrimSpace(p.Override))
+	p = sysnet.NormalizeConfig(p)
+	p.WinINetReadErr, p.WinHTTPReadErr = "", ""
+	raw, _ := json.Marshal(p)
+	return string(raw)
 }
 
 func undoKey(rec *routing.UndoRecord) string {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"netshift/internal/model"
+	"netshift/internal/sysnet"
 )
 
 // Version is the layout version of environments.json; a file of another
@@ -139,42 +140,24 @@ type RouteSpec struct {
 	DeleteDefault bool          `json:"delete_default,omitempty"`
 }
 
-// ProxySpec is the optional system proxy (WinINet) an environment applies.
+// ProxySpec is the optional system proxy an environment applies. Scope
+// defaults to the current user WinINet store for old saved files; PAC is
+// configuration text only and is validated by the same rules as the proxy
+// page (no credentials, no download/execution).
 type ProxySpec struct {
-	Action   Action `json:"action"`
-	Enabled  bool   `json:"enabled,omitempty"`
-	Server   string `json:"server,omitempty"`
-	Override string `json:"override,omitempty"`
+	Action   Action            `json:"action"`
+	Enabled  bool              `json:"enabled,omitempty"`
+	Server   string            `json:"server,omitempty"`
+	Override string            `json:"override,omitempty"`
+	PAC      string            `json:"pac,omitempty"`
+	Scope    sysnet.ProxyScope `json:"scope,omitempty"`
 }
 
-// ProxyConfig is the system proxy state as the environment reads and writes
-// it; the boundary converts it to and from sysnet.ProxyConfig.
-type ProxyConfig struct {
-	Enabled  bool   `json:"enabled,omitempty"`
-	Server   string `json:"server,omitempty"`
-	Override string `json:"override,omitempty"`
-}
-
-// Same reports whether two proxy states are identical.
-func (p ProxyConfig) Same(o ProxyConfig) bool {
-	return p.Enabled == o.Enabled && strings.TrimSpace(p.Server) == strings.TrimSpace(o.Server) &&
-		strings.TrimSpace(p.Override) == strings.TrimSpace(o.Override)
-}
-
-// Text is the one-line rendering the preview and the report use.
-func (p ProxyConfig) Text() string {
-	if !p.Enabled {
-		if strings.TrimSpace(p.Server) == "" {
-			return "关闭"
-		}
-		return "关闭（上次服务器 " + strings.TrimSpace(p.Server) + "）"
-	}
-	s := "启用 " + strings.TrimSpace(p.Server)
-	if o := strings.TrimSpace(p.Override); o != "" {
-		s += "，例外 " + o
-	}
-	return s
-}
+// ProxyConfig is the proxy state shared with sysnet: flat fields are the
+// user WinINet endpoint (the historical saved format), WinHTTP holds the
+// machine-wide endpoint in a full snapshot, Scope says which stores apply or
+// restore, and Account ties a snapshot to the operation account.
+type ProxyConfig = sysnet.ProxyConfig
 
 // Environment is one named multi-adapter environment.
 type Environment struct {
@@ -324,8 +307,17 @@ func (e *Environment) Validate() error {
 		if !e.Proxy.Action.Valid() {
 			return fmt.Errorf("系统代理的动作无效：%q", e.Proxy.Action)
 		}
-		if e.Proxy.Action.Effective() == ActionApply && e.Proxy.Enabled && strings.TrimSpace(e.Proxy.Server) == "" {
-			return fmt.Errorf("系统代理：启用时必须填写代理服务器地址")
+		scope := sysnet.NormalizeProxyScope(e.Proxy.Scope)
+		if !scope.Valid() {
+			return fmt.Errorf("系统代理的作用范围无效：%q", string(e.Proxy.Scope))
+		}
+		if e.Proxy.Action.Effective() == ActionApply {
+			if err := sysnet.ValidateProxyConfig(ProxyConfig{
+				Enabled: e.Proxy.Enabled, Server: e.Proxy.Server, Override: e.Proxy.Override,
+				PAC: e.Proxy.PAC, Scope: scope,
+			}); err != nil {
+				return fmt.Errorf("系统代理：%w", err)
+			}
 		}
 	}
 	return nil
