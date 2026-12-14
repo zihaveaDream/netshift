@@ -93,9 +93,7 @@ func (a *App) LoadAppearance() error {
 	a.Appearance.Loaded = false
 	a.overviewEnsureSettings()
 	a.appearanceEnsureLoaded()
-	// Set the native source first: mygo.Theme.SetSource works before App.Run
-	// and queues the source for the backend; probing must run after it so a
-	// system theme is read with the system source, not an old forced one.
+	// 在非主线程读取配置时只更新界面配色；原生主题由 WhenReady 在首帧前应用。
 	a.applyNativeThemeSource(a.Appearance.Applied)
 	a.refreshSystemAppearance()
 	a.applyAppearanceSettings(a.Appearance.Applied)
@@ -132,16 +130,17 @@ func nativeThemeSource(settings model.AppearanceSettings) string {
 }
 
 // applyNativeThemeSource keeps mygo's own theme source (title bar controls,
-// native menus) aligned with the chosen appearance. Calling SetSource before
-// App.Run is supported by mygo and makes the backend start in the saved
-// appearance; tests substitute setNativeSource to observe the call.
+// native menus) aligned with the chosen appearance. Before the event loop
+// starts, SetSource from a non-UI goroutine would block in mygo.onMain.
 func (a *App) applyNativeThemeSource(settings model.AppearanceSettings) {
 	src := nativeThemeSource(settings)
 	if a.Appearance.setNativeSource != nil {
 		a.Appearance.setNativeSource(src)
 		return
 	}
-	mygo.Theme.SetSource(mygo.ThemeSource(src))
+	if mygo.App.IsReady() {
+		mygo.Theme.SetSource(mygo.ThemeSource(src))
+	}
 }
 
 // saveSettingsWith applies mutate to a copy of the shared settings and saves
