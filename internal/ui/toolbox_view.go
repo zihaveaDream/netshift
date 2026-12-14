@@ -262,26 +262,40 @@ func (a *App) PingView(c *ui.Context) {
 	})
 }
 
-// LogView shows the recent entries of network_config.log with unified chrome.
+// LogView shows the recent entries of network_config.log with unified chrome:
+// the last logTailLines lines at first, 加载更早 for the lines above them,
+// and two copies with distinct scopes, the lines shown and the whole file.
+// Where the shown lines sit in the file comes from the store's last read.
 func (a *App) LogView(c *ui.Context) {
 	useTheme(c)
+	tail, known := a.store.LastLogTail()
+	rangeText := logRangeText(tail)
+	refresh := func() {
+		a.reloadLog()
+		if tail, _ := a.store.LastLogTail(); tail.Err != "" {
+			a.setStatus("✗ 读取日志失败：" + tail.Err)
+			return
+		}
+		a.setStatus(fmt.Sprintf("✓ 日志已刷新：%s", logRangeText(tail)))
+	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
 			panelHeader(c, "操作日志（network_config.log）", 0, func() {
-				quickChip(c, "刷新", false, func() {
-					a.reloadLog()
-					a.setStatus("✓ 日志已刷新")
-				})
-				quickChip(c, "复制全部", false, func() {
-					if a.LogText == "" {
-						a.setStatus("✗ 日志为空")
-						return
-					}
-					c.WriteClipboard(a.LogText)
-					a.setStatus("✓ 已复制操作日志到剪贴板")
-				})
+				if known && rangeText != "" && tail.Err == "" {
+					pill(c, rangeText, colInfo, colInfoBg, colInfoBorder)
+				}
+				quickChip(c, "刷新", false, refresh)
 			}, func() {
-				ui.Text(c, "路径："+a.store.LogPath()).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+				ui.Text(c, logFileText(a.store.LogPath(), tail, known)).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+				if tail.Err != "" {
+					note(c, rangeText)
+				}
+				if tail.BudgetHit && tail.Err == "" {
+					hint(c, "日志尾部超过单次读取预算，更早的内容需要点「加载更早」分段读取。")
+				}
+				if refusal := logWholeRefusal(tail, known); refusal != "" {
+					hint(c, refusal)
+				}
 				ui.Scroll(c).Grow(1).Background(colCodeBg).Radius(ctrlRadius).Padding(10).Children(func() {
 					ui.Column(c).Gap(2).Children(func() {
 						if strings.TrimSpace(a.LogText) == "" {
@@ -297,18 +311,12 @@ func (a *App) LogView(c *ui.Context) {
 			}).Grow(1)
 		})
 		footerBar(c, func() {
-			button(c, "刷新日志", 104, func() {
-				a.reloadLog()
-				a.setStatus("✓ 日志已刷新")
-			})
-			button(c, "复制日志", 104, func() {
-				if a.LogText == "" {
-					a.setStatus("✗ 日志为空")
-					return
-				}
-				c.WriteClipboard(a.LogText)
-				a.setStatus("✓ 已复制操作日志到剪贴板")
-			})
+			button(c, "刷新日志", 104, refresh)
+			if known && tail.Truncated && tail.Err == "" {
+				button(c, "加载更早 300 行", 132, a.loadMoreLog)
+			}
+			button(c, "复制当前显示", 124, func() { a.copyShownLog(c) }).Disabled(a.LogText == "")
+			button(c, logWholeLabel(tail, known), 0, func() { a.copyWholeLog(c) }).Disabled(!logWholeAllowed(tail, known))
 			ui.Spacer(c).Grow(1)
 			button(c, "关闭", 84, func() { a.closeWindow("log") })
 		})

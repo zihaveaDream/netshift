@@ -22,9 +22,19 @@ const (
 	LegacyFile  = "ip_history.txt"
 )
 
-// Store is the directory the app keeps its files in.
+// Store is the directory the app keeps its files in. It also remembers what
+// its last log read found (LastLogTail) and which history it last wrote, so a
+// view that keeps only the text can still say where the text sits in the
+// file, and saving an unchanged history costs nothing.
 type Store struct {
 	Dir string
+
+	lastTail      *LogTail         // the last ReadLogTail result
+	countLogReads func(n int)      // counts the bytes of log reads; set by tests
+	now           func() time.Time // the clock the backup file names come from; nil is time.Now
+	damaged       bool             // dhcp_history.json did not parse and could not be backed up: do not overwrite it
+	saved         *savedHistory    // the history last written, with the file's size and time
+	writes        int              // how many times a history was written; for the tests
 }
 
 // New returns a store for dir.
@@ -483,24 +493,12 @@ func (s *Store) AppendLog(text string) error {
 	return err
 }
 
-// ReadRecentLog returns up to the last maxLines lines of network_config.log.
-// Missing file returns "", nil. The log may hold GBK entries from the batch
-// script above UTF-8 entries from this app; DecodeText sorts that out.
+// ReadRecentLog returns up to the last maxLines lines of network_config.log,
+// read from the end of the file; see ReadLogTail for the encoding rules,
+// the budget and the line length limit. Missing file returns "", nil.
 func (s *Store) ReadRecentLog(maxLines int) (string, error) {
-	raw, err := os.ReadFile(s.LogPath())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	text := netcfg.DecodeText(raw)
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if maxLines > 0 && len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	return strings.Join(lines, "\n"), nil
+	tail, err := s.ReadLogTail(maxLines)
+	return tail.Text, err
 }
 
 // Names returns the profile names, sorted.
