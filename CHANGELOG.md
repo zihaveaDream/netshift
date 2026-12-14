@@ -2,6 +2,10 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [v0.2.0] - Unreleased
+
+- 开发版本、打包元数据与离线截图版本统一为 `v0.2.0`。各模块的实施范围和验收要求见 [v0.2.0 实施规划](docs/v0.2.0-implementation-plan.md)。
+
 ## [v0.1.3] - 2026-12-02
 
 ### Features / 新功能

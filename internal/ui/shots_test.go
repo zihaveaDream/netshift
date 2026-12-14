@@ -30,7 +30,7 @@ func TestCaptureFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := newTestApp(t)
-	app.version = "0.1.3"
+	app.version = "0.2.0"
 	app.elevated = true
 	// Use deterministic synthetic adapters so generated screenshots never leak
 	// real machine NIC names, IPs or hardware MAC addresses. Two physical and two
