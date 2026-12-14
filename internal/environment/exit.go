@@ -237,12 +237,17 @@ func (ex Executor) restoreExitProxy(pe *ProxyExit) (outcome, detail string) {
 		}
 		return OutNoChange, "已是原值"
 	}
+	var notifyParts []string
 	for _, sc := range toRestore {
 		desired := setProxyEndpoint(cur, sc, proxyScopeEndpoint(pe.Before, sc))
 		desired.Scope = sc
 		desired.Account = nil
-		if err := ex.WriteProxy(desired); err != nil {
-			return OutUndoFailed, "恢复系统代理（" + sc.Label() + "）失败：" + err.Error()
+		warn, werr := envProxyWriteResult(ex.WriteProxy(desired))
+		if werr != nil {
+			return OutUndoFailed, "恢复系统代理（" + sc.Label() + "）失败：" + werr.Error()
+		}
+		if warn != "" {
+			notifyParts = append(notifyParts, warn)
 		}
 		cur = desired
 	}
@@ -255,10 +260,14 @@ func (ex Executor) restoreExitProxy(pe *ProxyExit) (outcome, detail string) {
 			return OutUndoFailed, "恢复系统代理后回读不一致（" + sc.Label() + "）"
 		}
 	}
-	if len(external) > 0 {
-		return OutCompensated, "已恢复部分作用域，外部修改保留（当前 " + after.Text() + "）"
+	notifySuffix := ""
+	if len(notifyParts) > 0 {
+		notifySuffix = "；" + strings.Join(notifyParts, "；")
 	}
-	return OutCompensated, "已恢复为 " + pe.Before.Text()
+	if len(external) > 0 {
+		return OutCompensated, "已恢复部分作用域，外部修改保留（当前 " + after.Text() + "）" + notifySuffix
+	}
+	return OutCompensated, "已恢复为 " + pe.Before.Text() + notifySuffix
 }
 
 // ActiveRecords lists the environments whose original values are still owed

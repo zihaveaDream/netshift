@@ -261,3 +261,57 @@ func TestEnvironmentProxyExitPreservesExternalScopeAndRestoresOther(t *testing.T
 		t.Errorf("WinHTTP scope not restored: %+v", f.proxy.WinHTTPEndpoint())
 	}
 }
+
+func TestEnvironmentProxyNotifyFailureReportedIndependently(t *testing.T) {
+	f := newFakeSystem()
+	good := proxyTestAccount()
+	f.proxy = ProxyConfig{Enabled: false, Server: "old:1", Account: &good}
+	env := proxyOnlyEnv(&ProxySpec{Action: ActionApply, Enabled: true, Server: "10.0.0.9:8080", Scope: sysnet.ProxyScopeUser})
+	ex := f.executor()
+	baseWrite := ex.WriteProxy
+	ex.WriteProxy = func(cfg ProxyConfig) error {
+		if err := baseWrite(cfg); err != nil {
+			return err
+		}
+		return &sysnet.ProxyNotifyError{Scope: sysnet.ProxyScopeUser, Err: errors.New("模拟系统通知失败")}
+	}
+	plan, err := ex.Preview(env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := ex.Execute(context.Background(), env, nil, plan.Fingerprint)
+	if res.Status != StatusVerified {
+		t.Fatalf("notify failure should not fail verified write: %s %v %v", res.Status, res.Err, res.Details())
+	}
+	if f.proxy.Server != "10.0.0.9:8080" {
+		t.Errorf("write did not complete: %+v", f.proxy)
+	}
+	found := false
+	for _, it := range res.Items {
+		if it.Field == FieldProxy && strings.Contains(it.Detail, "系统通知失败") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("notify failure not reported independently: %v", res.Details())
+	}
+	// Exit restore also reports the independent notification warning while
+	// completing the restore.
+	f.proxy.Account = &good
+	exit := ex.RestoreExit(context.Background(), f.activeExit(env.ID))
+	if exit.Status != StatusExitVerified {
+		t.Fatalf("exit with notify failure = %s %v %v", exit.Status, exit.Err, exit.Details())
+	}
+	if f.proxy.Enabled || f.proxy.Server != "old:1" {
+		t.Errorf("exit did not restore: %+v", f.proxy)
+	}
+	found = false
+	for _, it := range exit.Items {
+		if it.Field == FieldProxy && strings.Contains(it.Detail, "系统通知失败") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("exit notify failure not reported: %v", exit.Details())
+	}
+}
