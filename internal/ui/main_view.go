@@ -235,7 +235,7 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		}
 		quickChip(c, "配置历史", false, a.openSnapshotHistory).Tooltip("每次修改前的配置快照：对比、恢复、另存预设与临时配置倒计时")
 	}
-	panelHeader(c, "Internet 协议版本 4 (TCP/IPv4) 属性", 0, headerRight, func() {
+	panelHeader(c, "IPv4 与 DNS", 0, headerRight, func() {
 		// The nearest temporary configuration's countdown sits on the panel's
 		// first row, under the title, so the header keeps its two chips within
 		// the panel's width; red for a change that touched the mode or the

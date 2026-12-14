@@ -186,7 +186,6 @@ func (a *App) advancedDNS(c *ui.Context) {
 			ui.Radio(c, &mode, model.ModeManual, "使用以下 DNS").FontSize(bodySize)
 			ui.Radio(c, &mode, model.ModeKeep, "DNS 保持不变").FontSize(bodySize)
 		}).Row().Gap(colGap)
-		hint(c, "自动获取由 DHCP 下发；手动按列表顺序写入；保持不变不改动 DNS")
 	})
 	if mode != shown {
 		a.Form.DNSMode = mode

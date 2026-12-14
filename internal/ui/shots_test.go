@@ -39,6 +39,8 @@ func TestCaptureFrames(t *testing.T) {
 	list := []netcfg.Adapter{
 		{
 			Name:          "以太网",
+			GUID:          "00000000-0000-4000-8000-000000000001",
+			DNSMode:       netcfg.DNSConfig{Mode: model.ModeManual, Servers: []string{"223.5.5.5", "114.114.114.114"}},
 			Description:   "PCIe GbE Controller",
 			Index:         12,
 			Up:            true,
@@ -76,6 +78,7 @@ func TestCaptureFrames(t *testing.T) {
 	// Wi-Fi sorts before Ethernet, so tell the app which one the frame is about:
 	// the form values below belong to 以太网.
 	app.adapter = "以太网"
+	app.adapterGUID = app.currentAdapter().GUID
 	app.adapterLabel = app.adapterChoice()
 	app.profiles = []model.Profile{
 		{
@@ -104,6 +107,7 @@ func TestCaptureFrames(t *testing.T) {
 		},
 	}
 	app.Form.Mode = 1
+	app.Form.DNSMode = model.ModeManual
 	app.Form.IP = "192.168.1.10"
 	app.Form.Mask = "255.255.255.0"
 	app.Form.Gateway = "192.168.1.1"
@@ -114,7 +118,20 @@ func TestCaptureFrames(t *testing.T) {
 	app.Form.MAC = "02-1A-2B-3C-4D-5E"
 	app.Sub.IP = "192.168.1.10"
 	app.recalcSubnet()
-	app.captureSnapshot(app.adapter)
+	// 截图使用临时目录中的构造记录，固定时间和数值，避免读取真实系统配置。
+	app.Snap.now = func() time.Time { return time.Date(2026, 11, 28, 9, 42, 0, 0, time.Local) }
+	current := app.currentAdapter()
+	current.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: current.DNS}
+	before := current
+	before.IPv4 = []string{"192.168.1.33"}
+	id, err := app.SaveSnapshotBefore(before, model.ScopeAll, "应用方案", "北京总部", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.FinishSnapshot(id, current, "已验证"); err != nil {
+		t.Fatal(err)
+	}
+	app.Snap.Selected = id
 	// A synthetic DHCP lease history, so the main window's chip shows a count
 	// and the history window has rows; every name, address and MAC is made up.
 	app.dhcpHistory = model.NewDHCPHistory()
@@ -163,6 +180,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"route", routeW, routeH, app.RouteView},
 		{"route-table", routeW, routeH, app.RouteView},
 		{"dhcp-history", 920, 640, app.DHCPHistoryView},
+		{"snapshots", 1000, 720, app.SnapshotHistoryView},
 		{"log", 740, 540, app.LogView},
 		{"about", 540, 440, app.AboutView},
 	}

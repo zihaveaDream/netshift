@@ -31,7 +31,7 @@ func TestMainViewBuilds(t *testing.T) {
 		"选择硬件", "网络适配器:", "启用网卡", "禁用网卡", "刷新数据",
 		"计算机信息", "计算机名:", "工作组:", "修改计算机名", "修改工作组",
 		"网卡 MAC 地址管理", "MAC 地址:", "随机生成MAC地址", "还原MAC地址",
-		"Internet 协议版本 4 (TCP/IPv4) 属性", "自动获取地址", "使用以下地址",
+		"IPv4 与 DNS", "自动获取地址", "使用以下地址",
 		"IP 地址:", "子网掩码:", "默认网关:", "首选 DNS:", "备用 DNS:",
 		"应用配置", "恢复自动获取", "导入配置", "保存当前配置", "高级选项", "工具箱", "DHCP 历史",
 	} {
@@ -1254,7 +1254,7 @@ func TestMainViewHistoryChipFits(t *testing.T) {
 		app.dhcpHistory.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "10.0.0." + strconv.Itoa(i)}, true)
 	}
 	tt := ui.NewTester(app.MainView, 1020, 620)
-	title := bounds(t, tt, "Internet 协议版本 4 (TCP/IPv4) 属性")
+	title := bounds(t, tt, "IPv4 与 DNS")
 	rollback := bounds(t, tt, "回退上次")
 	precheck := bounds(t, tt, "应用前预检 IP 冲突")
 	hist := bounds(t, tt, "DHCP 历史 (3)")

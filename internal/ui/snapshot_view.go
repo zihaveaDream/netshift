@@ -25,25 +25,23 @@ type snapshotRow struct {
 	h   *model.AdapterHistory
 }
 
-// snapshotHistories returns every loaded history, loading the files of the
-// adapters not yet loaded, newest adapter first.
+// 视图只读已发布的数据，磁盘查询留给启动和显式刷新。
 func (a *App) snapshotHistories() []*model.AdapterHistory {
-	keys, _ := a.store.SnapshotKeys()
-	for _, key := range keys {
-		_, _ = a.historyFor(key)
-	}
 	a.Snap.mu.Lock()
-	defer a.Snap.mu.Unlock()
 	out := make([]*model.AdapterHistory, 0, len(a.Snap.entries))
-	for _, key := range keys {
-		if e, ok := a.Snap.entries[key]; ok && len(e.h.Entries) > 0 {
+	for _, e := range a.Snap.entries {
+		if e.h != nil && len(e.h.Entries) > 0 {
 			out = append(out, e.h)
 		}
 	}
+	a.Snap.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		x, y := out[i].Latest(), out[j].Latest()
 		if x == nil || y == nil {
 			return x != nil
+		}
+		if x.At.Equal(y.At) {
+			return x.ID < y.ID
 		}
 		return x.At.After(y.At)
 	})
@@ -157,7 +155,7 @@ func (a *App) SnapshotHistoryView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "刷新", 84, func() { a.refreshSnapshots(); a.setStatus("✓ 配置历史已刷新") })
+			button(c, "刷新", 84, a.refreshSnapshots).Disabled(a.busyNow() || a.ApplyBusy())
 			if len(pending) > 0 {
 				button(c, "全部保留", 96, func() { a.keepAllSnapshots() }).Disabled(a.busyNow())
 			}
@@ -180,7 +178,22 @@ func (a *App) snapshotAdapterKnown(histories []*model.AdapterHistory, name strin
 
 // refreshSnapshots reloads every history from its files.
 func (a *App) refreshSnapshots() {
-	a.loadSnapshots()
+	if a.isClosed() || a.busyNow() || a.ApplyBusy() {
+		return
+	}
+	a.Snap.mu.Lock()
+	startedAt := a.Snap.StartedAt
+	a.Snap.mu.Unlock()
+	histories, errs := a.readSnapshots()
+	if len(errs) > 0 {
+		a.setSnapshotErr(errs[0])
+		a.setStatus(fmt.Sprintf("⚠ 配置历史刷新失败，已保留当前记录（%d 项错误）：%v", len(errs), errs[0]))
+		return
+	}
+	a.publishSnapshots(histories, nil, startedAt)
+	a.releaseSnapshotTimer()
+	a.ensureSnapshotTimer()
+	a.setStatus("✓ 配置历史已刷新")
 }
 
 func (a *App) keepAllSnapshots() {

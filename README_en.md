@@ -96,15 +96,15 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 | **Adapter Selection** | Adapter dropdown (name + current IP, sorted with connected Wi-Fi & physical Ethernet first), one-click Virtual/VPN filter toggle with prompt to include on demand, status/DHCP/link-speed badges, Enable/Disable NIC, Refresh, Open Network Connections (`ncpa.cpl`); displays MAC, adapter type, interface index, DHCP flag, and one-click summary copy |
 | **Computer Info** | View and update Computer Name and Workgroup, generate random hostnames, and reboot computer with confirmation dialog (takes effect after restart) |
 | **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
-| **IPv4 Properties** | Obtain automatically (DHCP) or static IP/Mask/Gateway/Primary & Secondary DNS; quick chips for `/24`, `/16`, AliDNS, 114DNS, and Google DNS; pre-apply & manual IP conflict check; **DHCP History** shortcut; one-click **Rollback Last** snapshot restore |
+| **IPv4 & DNS** | Select automatic, manual, or unchanged settings independently for IP and DNS. Supports DHCP with manual DNS, quick fills, conflict checks, change previews, read-back verification, and rollback. |
 | **System Tray** | Shows active adapter, clicks to restore main window, quick-switches up to 8 saved presets, restores DHCP, and launches Diagnostics or Proxy/Hosts Manager |
 
 ### Advanced Options (4 Tabs)
 
 - **IP Addresses**: Multiple `IP + Subnet Mask` pairs per adapter with add, delete, and reorder controls (entry #1 syncs with the main window).
 - **Gateways**: Multiple default gateways with optional custom metrics and ordering.
-- **DNS Servers**: Ordered list of DNS servers (entry #1 as primary, remaining as alternates).
-- **Other**: Interface metric (`Auto` or `1–9999`), Release IP (`ipconfig /release`), Renew IP (`ipconfig /renew`), Flush DNS cache (`ipconfig /flushdns`); supports both **Apply This Tab Only** and **Apply All**.
+- **DNS Servers**: Shares the main form's DNS mode. Applying this tab alone respects Keep and Auto. Manual applies the ordered list; an empty manual list clears static servers.
+- **Other**: Keep the current interface metric, use Auto, or set a manual value (1–9999). Release or renew an IP address and flush the DNS cache.
 
 ### Presets Manager (`ip.dat`)
 
@@ -112,10 +112,11 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 - **Site Inheritance**: Click **Inherit Same-Site Settings** to reuse the mask, gateway, and DNS from the most-used profile at the same site while keeping or editing your host IP.
 - **Legacy Import**: When `ip.dat` is absent, NetShift verifies a byte-for-byte backup of `ip_history.txt`, saves and reads back the profiles, then archives the original. A failed write leaves the original and backup intact. Retries reuse identical backups. Skipped or incomplete records are reported with counts, sample line numbers and reasons.
 
-### Toolbox (7 Built-in Utilities)
+### Toolbox
 
 | Utility | Highlights |
 |---|---|
+| **Configuration history and recovery** | Snapshots in `snapshots/` are grouped by adapter GUID. Compare changes, annotate or lock records, save a preset, and set timed or session-only changes. Keep, extend or restore while the app is running. After a restart, unfinished plans await your decision. |
 | **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / offline / pending), hover RTT tooltip, click-to-reprobe single host, one-click **Set as Static IP**, and copy all online IPs |
 | **Connectivity Diagnostics** | Concurrent checks for Default Gateway (ICMP), DNS resolution, and Public Internet (ICMP with automatic TCP:53 fallback); custom host + TCP port tester with quick chips for `22 / 80 / 443 / 445 / 3306 / 3389` |
 | **Subnet Mask Calculator** | Supports IP or direct CIDR input (e.g. `10.0.0.1/22`), prefix slider with `-`/`+` buttons, and `/8 /16 /20 /24 /25 /26 /30` quick chips; computes mask, network, broadcast, usable host range, usable count, and total addresses; one-click fill mask to main form or copy range |

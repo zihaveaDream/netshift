@@ -127,13 +127,17 @@ func (a *App) readSnapshots() ([]*model.AdapterHistory, []error) {
 // this run started, due or not. They are shown in the history window and
 // never restored without the user.
 func (a *App) applySnapshots(histories []*model.AdapterHistory, errs []error) {
+	a.publishSnapshots(histories, errs, a.clock())
+}
+
+func (a *App) publishSnapshots(histories []*model.AdapterHistory, errs []error, startedAt time.Time) {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
 	a.Snap.entries = map[string]*historyEntry{}
 	for _, h := range histories {
 		a.Snap.entries[store.SnapshotKey(h.Adapter.GUID)] = &historyEntry{h: h}
 	}
-	a.Snap.StartedAt = a.clock()
+	a.Snap.StartedAt = startedAt
 	var msgs []string
 	for _, err := range errs {
 		msgs = append(msgs, err.Error())
@@ -408,6 +412,10 @@ func (a *App) entry(guid string) (*historyEntry, error) {
 	h, err := a.store.LoadSnapshots(model.AdapterIdentity{GUID: strings.TrimSpace(guid)})
 	e := &historyEntry{h: h, loadErr: err}
 	a.Snap.mu.Lock()
+	if current, ok := a.Snap.entries[key]; ok {
+		a.Snap.mu.Unlock()
+		return current, current.loadErr
+	}
 	if a.Snap.entries == nil {
 		a.Snap.entries = map[string]*historyEntry{}
 	}

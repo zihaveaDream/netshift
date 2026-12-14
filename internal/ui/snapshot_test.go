@@ -1186,7 +1186,7 @@ func TestSnapshotHistoryWindowAndActions(t *testing.T) {
 		}
 	}
 	restore := bounds(t, mt, "立即恢复")
-	title := bounds(t, mt, "Internet 协议版本 4 (TCP/IPv4) 属性")
+	title := bounds(t, mt, "IPv4 与 DNS")
 	if restore.X+restore.W > title.X-13+382 || restore.X <= title.X {
 		t.Errorf("the countdown row runs past the panel: 立即恢复 %v, panel from %v", restore, title.X-13)
 	}

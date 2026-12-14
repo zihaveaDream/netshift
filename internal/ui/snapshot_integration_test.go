@@ -426,6 +426,12 @@ func TestIntegrationApplyRecordDrivesTemporaryCountdown(t *testing.T) {
 	live, restored := []netcfg.Adapter{after}, []netcfg.Adapter{before}
 	rf := &snapFake{}
 	installFake(t, app, rf, &live, &restored)
+	// 打开历史并刷新不应把本次计时计划变成上次会话的遗留记录。
+	now = base.Add(time.Minute)
+	app.refreshSnapshots()
+	if app.UnfinishedSnapshots() != 0 || app.planStatus() == "" {
+		t.Fatal("刷新历史后本次会话的倒计时被停用")
+	}
 	now = base.Add(6 * time.Minute)
 	app.snapshotTick(now)
 	waitIdle(t, app)
