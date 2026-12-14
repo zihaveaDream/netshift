@@ -25,10 +25,11 @@ type trayEnvEntry struct {
 // runs the menu says so and offers nothing that writes.
 func (a *App) SetupTray() {
 	a.Launch.TrayUsable = false
+	a.localeEnsureLoaded()
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "com.oayy.netshift.tray",
 		Icon:    assets.IconPNG,
-		ToolTip: "NetShift · 网络配置工具箱",
+		ToolTip: a.trayTooltip(),
 		Menu:    a.buildTrayMenu(),
 	})
 	if err != nil {
@@ -126,7 +127,7 @@ func (a *App) trayEnvironments() ([]trayEnvEntry, string) {
 // (the preference statistics it updates with countProfileUse do).
 func (a *App) trayFingerprint() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%v|", a.Loading)
+	fmt.Fprintf(&b, "%v|%s|", a.Loading, currentUILanguage())
 	if ad, ok := a.currentAdapterOK(); ok {
 		fmt.Fprintf(&b, "%s|%s|%v|%v|%v|%v|", ad.GUID, ad.Label(), ad.IPv4, ad.Masks, ad.Gateways, ad.DNS)
 	} else {
@@ -235,18 +236,19 @@ func (a *App) showMainWindow() {
 
 func (a *App) buildTrayMenu() *mygo.Menu {
 	a.menuBuilds++
+	a.localeEnsureLoaded()
 	a.ensureProfilePrefs()
 	a.ensureRecommendations()
-	adLabel := "当前网卡：无"
+	adLabel := tr("tray.adapter_none")
 	if ad, ok := a.currentAdapterOK(); ok {
-		adLabel = "网卡：" + ad.Label()
+		adLabel = trf("tray.adapter_prefix", map[string]string{"name": ad.Label()})
 	}
 	if a.Loading {
-		adLabel = "网卡：正在加载…"
+		adLabel = tr("tray.adapter_loading")
 	}
 	items := []*mygo.MenuItem{
 		{
-			Label: "显示主窗口",
+			Label: tr("tray.show_main"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.showMainWindow() },
 		},
 		{
@@ -257,13 +259,13 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 	}
 
 	// 网卡 entry: switch the selected adapter.
-	adapterItem := &mygo.MenuItem{Label: "切换网卡"}
+	adapterItem := &mygo.MenuItem{Label: tr("tray.switch_adapter")}
 	if a.Loading {
 		adapterItem.Disabled = true
-		adapterItem.Submenu = []*mygo.MenuItem{{Label: "（正在加载网卡…）", Disabled: true}}
+		adapterItem.Submenu = []*mygo.MenuItem{{Label: tr("tray.adapters_loading"), Disabled: true}}
 	} else if len(a.adapters) == 0 {
 		adapterItem.Disabled = true
-		adapterItem.Submenu = []*mygo.MenuItem{{Label: "（暂无可用网卡）", Disabled: true}}
+		adapterItem.Submenu = []*mygo.MenuItem{{Label: tr("tray.adapters_none"), Disabled: true}}
 	} else {
 		for _, ad := range a.adapters {
 			label := ad.Label()
@@ -277,19 +279,19 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 
 	// 环境切换 entry: the latest environment list; clicking a name opens the
 	// existing preview and confirmation instead of writing anything.
-	envItem := &mygo.MenuItem{Label: "切换网络环境"}
+	envItem := &mygo.MenuItem{Label: tr("tray.switch_environment")}
 	if a.Loading {
 		envItem.Disabled = true
-		envItem.Submenu = []*mygo.MenuItem{{Label: "（正在加载网络环境…）", Disabled: true}}
+		envItem.Submenu = []*mygo.MenuItem{{Label: tr("tray.env_loading"), Disabled: true}}
 	} else {
 		envs, envErr := a.trayEnvironments()
 		switch {
 		case envErr != "":
 			envItem.Disabled = true
-			envItem.Submenu = []*mygo.MenuItem{{Label: "读取网络环境失败：" + envErr, Disabled: true}}
+			envItem.Submenu = []*mygo.MenuItem{{Label: trf("tray.env_load_failed", map[string]string{"error": envErr}), Disabled: true}}
 		case len(envs) == 0:
 			envItem.Disabled = true
-			envItem.Submenu = []*mygo.MenuItem{{Label: "（暂无网络环境）", Disabled: true}}
+			envItem.Submenu = []*mygo.MenuItem{{Label: tr("tray.env_none"), Disabled: true}}
 		default:
 			for _, e := range envs {
 				id := e.ID
@@ -303,10 +305,10 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 	items = append(items, envItem)
 
 	if a.Loading {
-		items = append(items, &mygo.MenuItem{Label: "（正在读取方案与网卡…）", Disabled: true})
+		items = append(items, &mygo.MenuItem{Label: tr("tray.profiles_loading"), Disabled: true})
 	} else if len(a.profiles) == 0 {
 		items = append(items, &mygo.MenuItem{
-			Label:    "（暂无预设方案）",
+			Label:    tr("tray.profiles_none"),
 			Disabled: true,
 		})
 	} else {
@@ -316,42 +318,42 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 	items = append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{
-			Label:    "恢复自动获取 (DHCP)",
+			Label:    tr("tray.restore_dhcp"),
 			Disabled: a.Loading,
 			Click:    func(_ *mygo.MenuItem, _ *mygo.Window) { a.applyDHCP() },
 		},
 	)
 	if _, ok := a.currentSnapshot(); ok && !a.Loading {
 		items = append(items, &mygo.MenuItem{
-			Label: "回退上次配置",
+			Label: tr("tray.rollback"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.rollbackSnapshot() },
 		})
 	} else {
-		items = append(items, &mygo.MenuItem{Label: "回退上次配置", Disabled: true})
+		items = append(items, &mygo.MenuItem{Label: tr("tray.rollback"), Disabled: true})
 	}
 	items = append(items,
 		&mygo.MenuItem{
-			Label: "网络连通性诊断",
+			Label: tr("tray.diag"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.showMainWindow()
 				a.openDiag()
 			},
 		},
 		&mygo.MenuItem{
-			Label: "代理与 Hosts 管理",
+			Label: tr("tray.sysnet"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.showMainWindow()
 				a.openSysNet()
 			},
 		},
 		&mygo.MenuItem{
-			Label:    "刷新网卡数据",
+			Label:    tr("tray.refresh"),
 			Disabled: a.Loading,
 			Click:    func(_ *mygo.MenuItem, _ *mygo.Window) { a.refreshData() },
 		},
 		mygo.Separator(),
 		&mygo.MenuItem{
-			Label: "退出程序",
+			Label: tr("tray.quit"),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				// Temporary configurations pending: the main window asks what to
 				// do with them first (RequestQuit); otherwise quitApp at once.
@@ -376,7 +378,7 @@ func trayProfileSub(p model.Profile) string {
 func (a *App) trayProfileItem(p model.Profile) *mygo.MenuItem {
 	name := p.Name
 	return &mygo.MenuItem{
-		Label: fmt.Sprintf("切换方案：%s (%s)", name, trayProfileSub(p)),
+		Label: trf("tray.profile_switch", map[string]string{"name": name, "sub": trayProfileSub(p)}),
 		Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 			a.applyProfileNamed(name)
 		},
@@ -413,7 +415,7 @@ func (a *App) trayProfileSections() []*mygo.MenuItem {
 			pinned = append(pinned, p)
 		}
 	}
-	appendSection("置顶方案", pinned)
+	appendSection(tr("tray.section_pinned"), pinned)
 
 	matched, matchErr := a.trayMatchedRecommendations(time.Now())
 	var matchedList []model.Profile
@@ -423,9 +425,9 @@ func (a *App) trayProfileSections() []*mygo.MenuItem {
 		}
 	}
 	if matchErr != "" {
-		out = append(out, trayHeader("匹配方案"), &mygo.MenuItem{Label: "读取本机环境失败：" + matchErr, Disabled: true})
+		out = append(out, trayHeader(tr("tray.section_matched")), &mygo.MenuItem{Label: trf("tray.match_load_failed", map[string]string{"error": matchErr}), Disabled: true})
 	} else {
-		appendSection("匹配方案", matchedList)
+		appendSection(tr("tray.section_matched"), matchedList)
 	}
 
 	var recent []model.Profile
@@ -440,7 +442,7 @@ func (a *App) trayProfileSections() []*mygo.MenuItem {
 	if len(recent) > 5 {
 		recent = recent[:5]
 	}
-	appendSection("最近使用", recent)
+	appendSection(tr("tray.section_recent"), recent)
 
 	var frequent []model.Profile
 	for _, p := range ordered {
@@ -459,10 +461,10 @@ func (a *App) trayProfileSections() []*mygo.MenuItem {
 	if len(frequent) > 5 {
 		frequent = frequent[:5]
 	}
-	appendSection("高频方案", frequent)
+	appendSection(tr("tray.section_frequent"), frequent)
 
 	for _, g := range groupProfilesByLocation(ordered) {
-		appendSection("地点："+g.Label, g.Profiles)
+		appendSection(trf("tray.section_location", map[string]string{"location": g.Label}), g.Profiles)
 	}
 	return out
 }

@@ -96,21 +96,25 @@ func (a *App) profileMatchesSearch(p model.Profile, q string) bool {
 	if q == "" {
 		return true
 	}
-	hay := []string{p.Name, p.Location, p.Adapter, p.Computer, p.Workgroup}
-	hay = append(hay, p.IPv4...)
-	hay = append(hay, p.Masks...)
-	for _, g := range p.Gateways {
-		hay = append(hay, g.Addr)
+	// 逐段短路，不为每个候选项构造临时的字段切片。
+	contains := func(s string) bool { return s != "" && strings.Contains(strings.ToLower(s), q) }
+	if contains(p.Location) || contains(p.Name) || contains(p.Adapter) || contains(p.Computer) || contains(p.Workgroup) {
+		return true
 	}
-	hay = append(hay, p.DNS...)
-	pref := a.Pre.Prefs.Pref(p.Name)
-	hay = append(hay, pref.Note, profileColorLabel(pref.ColorTag))
-	for _, s := range hay {
-		if strings.Contains(strings.ToLower(s), q) {
+	for _, list := range [][]string{p.IPv4, p.Masks, p.DNS} {
+		for _, s := range list {
+			if contains(s) {
+				return true
+			}
+		}
+	}
+	for _, g := range p.Gateways {
+		if contains(g.Addr) {
 			return true
 		}
 	}
-	return false
+	pref := a.Pre.Prefs.Pref(p.Name)
+	return contains(pref.Note) || contains(profileColorLabel(pref.ColorTag))
 }
 
 // profileMatchesType is the address-mode/duplicate type filter; the adapter

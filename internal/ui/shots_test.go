@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netshift/internal/locale"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/netdiag"
@@ -172,6 +173,8 @@ func TestCaptureFrames(t *testing.T) {
 		view func(*ui.Context)
 	}{
 		{"main", mainW, mainH, app.MainView},
+		{"main-en", 1020, 620, app.MainView},
+		{"toolbox-en", 480, 636, app.ToolboxView},
 		{"main-compact", 780, 580, app.MainView},
 		{"main-narrow", 680, 540, app.MainView},
 		{"overview", 1020, 720, app.OverviewView},
@@ -202,6 +205,11 @@ func TestCaptureFrames(t *testing.T) {
 	for _, tc := range cases {
 		func() {
 			switch tc.name {
+			case "main-en", "toolbox-en":
+				app.localeEnsureLoaded()
+				old := currentUILanguage()
+				defer setUILanguage(old)
+				setUILanguage(locale.English)
 			case "overview":
 				app.Overview.TableRead = true
 				app.Overview.TableAt = leaseAt(28, 9, 42)

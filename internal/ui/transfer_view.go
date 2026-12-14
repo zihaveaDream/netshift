@@ -67,6 +67,7 @@ func transferArchivedLabel(sections []string) string {
 // the confirmed import writes profiles through commitProfiles (ip.dat + tray).
 func (a *App) TransferView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.transferEnsureSelection()
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
@@ -77,23 +78,23 @@ func (a *App) TransferView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("transfer") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("transfer") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
 }
 
 func (a *App) transferExportPanel(c *ui.Context) {
-	panelHeader(c, "本地备份（导出）", 0, func() {
+	panelHeader(c, tr("transfer.export.title"), 0, func() {
 		pill(c, "仅本地文件", colInfo, colInfoBg, colInfoBorder)
 	}, func() {
 		hint(c, "只导出当前 NetShift 数据目录与本地方案；不含日志、临时运行态、待恢复项、快照或凭据。敏感身份字段与 DHCP 历史默认不选。")
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "输出文件:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			ui.Text(c, tr("transfer.output")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			if textField(c, &a.Transfer.OutputPath, 0).Grow(1).Placeholder("选择或填写本地备份 JSON 路径").Changed() {
 				a.Transfer.ConfirmOverwrite = false
 			}
-			button(c, "选择输出文件…", 156, a.transferChooseOutputFile)
+			button(c, tr("transfer.choose_output"), 156, a.transferChooseOutputFile)
 		})
 		ui.Checkbox(c, &a.Transfer.ConfirmOverwrite, "允许覆盖已存在的输出文件（需明确勾选；应用自身数据文件始终禁止覆盖）").
 			FontSize(hintSize)
@@ -147,21 +148,21 @@ func (a *App) transferExportPanel(c *ui.Context) {
 			hint(c, a.Transfer.ExportMsg)
 		}
 		actionRow(c, func() {
-			primaryButton(c, "导出备份", 116, func() { a.transferExport() })
+			primaryButton(c, tr("transfer.export"), 116, func() { a.transferExport() })
 			hint(c, "备份校验通过后才替换目标文件。")
 		})
 	})
 }
 
 func (a *App) transferImportPanel(c *ui.Context) {
-	panelHeader(c, "导入预览（仅写方案库 ip.dat）", 0, func() {
+	panelHeader(c, tr("transfer.import.title"), 0, func() {
 		pill(c, "确认前不写入", colWarn, colWarnBg, colWarnBorder)
 	}, func() {
 		hint(c, "先校验格式、版本、大小、条数、字段与 SHA-256 内容摘要；其他备份分区只在文档中归档，不导入、不改动当前设置/环境/DHCP 历史/子网记录。")
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "备份文件:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			ui.Text(c, tr("transfer.backup_file")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			textField(c, &a.Transfer.ImportPath, 0).Grow(1).Placeholder("选择要预览的本地备份 JSON 文件")
-			button(c, "选择备份文件…", 156, a.transferChooseImportFile)
+			button(c, tr("transfer.choose_backup"), 156, a.transferChooseImportFile)
 		})
 		ui.Checkbox(c, &a.Transfer.IncludeImportIdentity, "导入身份字段：计算机名、工作组、MAC（默认不导入，敏感内容不选）").
 			FontSize(hintSize)
@@ -172,7 +173,7 @@ func (a *App) transferImportPanel(c *ui.Context) {
 			hint(c, a.Transfer.ImportMsg)
 		}
 		actionRow(c, func() {
-			primaryButton(c, "预览导入", 116, func() { a.transferPreviewImport() })
+			primaryButton(c, tr("transfer.preview_import"), 116, func() { a.transferPreviewImport() })
 			hint(c, "预览不会写入任何文件；进入下方逐项选择与确认。")
 		})
 		if a.Transfer.ImportLoaded && a.Transfer.ImportPreview != nil {
@@ -259,7 +260,7 @@ func (a *App) transferImportPreviewBody(c *ui.Context, preview *store.ImportPrev
 					name = opt.NewName
 				}
 				ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "改名目标:").Width(labelWNarrow).FontSize(hintSize).TextColor(colLabel).SingleLine()
+					ui.Text(c, tr("transfer.rename_target")).Width(labelWNarrow).FontSize(hintSize).TextColor(colLabel).SingleLine()
 					in := textField(c, &name, 0).Grow(1).Placeholder("输入不重复的新方案名")
 					if in.Changed() {
 						a.transferSetItemRename(item.Index, name)
@@ -281,7 +282,7 @@ func (a *App) transferImportPreviewBody(c *ui.Context, preview *store.ImportPrev
 	}
 	ui.Divider(c)
 	actionRow(c, func() {
-		primaryButton(c, "确认写入方案库", 148, func() { a.transferConfirmImport() })
+		primaryButton(c, tr("transfer.confirm_import"), 148, func() { a.transferConfirmImport() })
 	})
 	hint(c, "确认时会再次核对当前方案库、GUID 映射与预览是否一致；改写前独占备份并核对原 ip.dat。")
 	hint(c, "导入只写入方案库 ip.dat 并刷新托盘，不写系统、不应用、不改设置/环境/DHCP 历史/子网记录；失败保留旧文件与草稿。")

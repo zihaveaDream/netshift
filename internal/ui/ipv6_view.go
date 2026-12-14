@@ -14,6 +14,7 @@ import (
 // dialog, and every write goes through the injected executor seams.
 func (a *App) IPv6View(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.ipv6RenderInitial()
 	locked := a.busyNow()
 	st := &a.IPv6
@@ -27,11 +28,11 @@ func (a *App) IPv6View(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "重新读取", 100, a.ipv6Refresh).Disabled(locked)
-			primaryButton(c, "预览变更", 108, func() { a.ipv6Preview() }).Disabled(locked)
-			primaryButton(c, "确认并应用", 126, a.ipv6RequestConfirm).Disabled(st.Preview == nil || locked)
+			button(c, tr("v6.reload"), 100, a.ipv6Refresh).Disabled(locked)
+			primaryButton(c, tr("v6.preview"), localeWidth(108, 160), func() { a.ipv6Preview() }).Disabled(locked)
+			primaryButton(c, tr("v6.confirm"), localeWidth(126, 160), a.ipv6RequestConfirm).Disabled(st.Preview == nil || locked)
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("ipv6") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("ipv6") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -62,7 +63,7 @@ func (a *App) ipv6RenderInitial() {
 
 func (a *App) ipv6InfoPanel(c *ui.Context, locked bool) {
 	st := &a.IPv6
-	panelHeader(c, "本机 IPv6 信息（仅当前所选接口）", 0, func() {
+	panelHeader(c, tr("v6.info"), 0, func() {
 		if st.Loaded {
 			pill(c, fmt.Sprintf("%d 个地址", len(st.State.Addresses)), colInfo, colInfoBg, colInfoBorder)
 			dnsFg, dnsBg, dnsBorder := colTextMuted, colSurfaceSubtle, colBorderSoft
@@ -71,11 +72,11 @@ func (a *App) ipv6InfoPanel(c *ui.Context, locked bool) {
 			}
 			pill(c, "DNS 来源："+st.State.DNS.StateLabel(), dnsFg, dnsBg, dnsBorder)
 		}
-		quickChip(c, "重新读取", locked, a.ipv6Refresh)
+		quickChip(c, tr("v6.reload"), locked, a.ipv6Refresh)
 	}, func() {
 		row := func(label, value string) {
 			ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, label).Width(labelW).FontSize(bodySize).TextColor(colLabel).SingleLine()
+				ui.Text(c, label).Width(localeWidth(150, 156)).FontSize(bodySize).TextColor(colLabel).SingleLine()
 				longNameText(c, emptyDash(value), "", hintSize, colText).Grow(1)
 			})
 		}
@@ -93,15 +94,15 @@ func (a *App) ipv6InfoPanel(c *ui.Context, locked bool) {
 			}
 			return
 		}
-		row("IPv6 索引:", strconv.Itoa(st.State.Index))
+		row(tr("v6.index"), strconv.Itoa(st.State.Index))
 		link := "已断开"
 		if st.State.Up {
 			link = "已连接"
 		}
-		row("连接状态:", link)
-		row("IPv6 网关:", ipv6JoinOrDash(st.State.Gateways))
-		row("IPv6 DNS 服务器:", ipv6JoinOrDash(st.State.DNS.Servers))
-		row("IPv6 DNS 来源:", st.State.DNS.StateLabel())
+		row(tr("v6.link"), link)
+		row(tr("v6.gateway"), ipv6JoinOrDash(st.State.Gateways))
+		row(tr("v6.servers"), ipv6JoinOrDash(st.State.DNS.Servers))
+		row(tr("v6.source"), st.State.DNS.StateLabel())
 		if !st.State.DNS.Known() {
 			hint(c, "DNS 来源未知：读取不到自动或手动的来源标签，无法保存 DNS 的恢复记录，因此不会修改 DNS；增删手动地址不受影响。")
 		}
@@ -150,7 +151,7 @@ func (a *App) ipv6AddressPanel(c *ui.Context, locked bool) {
 		hint(c, "链路本地、路由器通告、DHCPv6、链路层自动、随机与来源未知的地址一律保留：既不会删除，也不会被改动。")
 		ui.Divider(c)
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "新增手动地址:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			ui.Text(c, tr("v6.address")).Width(localeWidth(120, 136)).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			monoField(c, &st.NewIP, 230).Placeholder("如 2001:db8::20").Disabled(locked)
 			ui.Text(c, "前缀 /").FontSize(hintSize).TextColor(colLabel).SingleLine()
 			monoField(c, &st.NewPrefix, 54).Placeholder("64").Disabled(locked)

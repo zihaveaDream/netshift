@@ -22,6 +22,7 @@ func (a *App) openEnvironments() {
 // difference preview awaiting confirmation and the last report.
 func (a *App) EnvironmentsView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
@@ -40,11 +41,11 @@ func (a *App) EnvironmentsView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			if a.Env.Draft == nil {
-				button(c, "新建环境", 96, a.envStartNew).Disabled(a.busyNow() || a.ApplyBusy())
+				button(c, tr("environment.new"), 96, a.envStartNew).Disabled(a.busyNow() || a.ApplyBusy())
 			}
-			button(c, "刷新", 80, a.envRefresh).Disabled(a.busyNow() || a.ApplyBusy())
+			button(c, tr("common.refresh"), 80, a.envRefresh).Disabled(a.busyNow() || a.ApplyBusy())
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("environments") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("environments") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -56,7 +57,7 @@ func (a *App) envActivePanel(c *ui.Context) {
 	if len(a.Env.Active) == 0 {
 		return
 	}
-	panelHeader(c, "待恢复原值（退出环境时恢复本次涉及的设置）", 0, func() {
+	panelHeader(c, tr("environment.restore_pending"), 0, func() {
 		pill(c, fmt.Sprintf("%d 个环境活动中", len(a.Env.Active)), colSuccess, colSuccessBg, colSuccessBorder)
 	}, func() {
 		for _, rec := range a.Env.Active {
@@ -67,7 +68,7 @@ func (a *App) envActivePanel(c *ui.Context) {
 				if len(rec.Pending) > 0 {
 					pill(c, fmt.Sprintf("待重试 %d 项", len(rec.Pending)), colWarn, colWarnBg, colWarnBorder)
 				}
-				button(c, "退出并恢复原值", 128, func() { a.envExitActive(rec.EnvironmentID) }).Disabled(a.busyNow() || a.ApplyBusy())
+				button(c, tr("environment.exit_restore"), 128, func() { a.envExitActive(rec.EnvironmentID) }).Disabled(a.busyNow() || a.ApplyBusy())
 			})
 		}
 	})
@@ -80,7 +81,7 @@ func (a *App) envListPanel(c *ui.Context) {
 			pill(c, "读取失败", colDanger, colDangerBg, colDangerBorder)
 		}
 	}
-	panelHeader(c, "网络环境（多网卡组合，按网卡 GUID）", 0, headerRight, func() {
+	panelHeader(c, tr("environment.list.title"), 0, headerRight, func() {
 		if a.Env.LoadErr != "" {
 			note(c, a.Env.LoadErr)
 		}
@@ -106,20 +107,20 @@ func (a *App) envListPanel(c *ui.Context) {
 						pill(c, "活动中", colSuccess, colSuccessBg, colSuccessBorder)
 					}
 					ui.Text(c, env.Summary()).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
-					button(c, "选择", 56, func() {
+					button(c, tr("environment.select"), 56, func() {
 						a.Env.Selected = env.ID
 						a.Env.DeleteArmed = ""
 					})
-					button(c, "载入", 60, func() {
+					button(c, tr("environment.load"), 60, func() {
 						a.Env.Selected = env.ID
 						a.Env.DeleteArmed = ""
 						a.envPreviewByID(env.ID)
 					}).Disabled(a.busyNow() || a.ApplyBusy())
-					button(c, "编辑", 60, func() {
+					button(c, tr("environment.edit"), 60, func() {
 						a.Env.Selected = env.ID
 						a.envEditSelected()
 					}).Disabled(a.busyNow() || a.ApplyBusy())
-					button(c, "复制", 60, func() {
+					button(c, tr("environment.copy"), 60, func() {
 						a.Env.Selected = env.ID
 						a.envCopySelected()
 					}).Disabled(a.busyNow() || a.ApplyBusy())
@@ -166,8 +167,8 @@ func (a *App) envEditorPanel(c *ui.Context) {
 		ui.Divider(c)
 		a.envDraftProxyRow(c, d)
 		ui.Row(c).Height(rowH + 6).Gap(8).AlignItems(ui.Center).Children(func() {
-			primaryButton(c, "保存环境", 104, a.envSaveDraft).Disabled(a.busyNow())
-			button(c, "放弃编辑", 96, a.envCancelEdit)
+			primaryButton(c, tr("environment.save"), 104, a.envSaveDraft).Disabled(a.busyNow())
+			button(c, tr("environment.discard"), 96, a.envCancelEdit)
 			ui.Spacer(c).Grow(1)
 			hint(c, "保存只写入 environments.json，不修改任何系统设置。")
 		})
@@ -316,7 +317,7 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 			pill(c, fmt.Sprintf("%d 项阻止", len(p.Blockers)), colDanger, colDangerBg, colDangerBorder)
 		}
 	}
-	panelHeader(c, "组合差异预览 — 确认后才会写入", 0, headerRight, func() {
+	panelHeader(c, tr("environment.preview.title"), 0, headerRight, func() {
 		ui.Column(c).Gap(3).Children(func() {
 			for _, it := range p.Items {
 				ui.Row(c).MinHeight(22).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -340,8 +341,8 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 		}
 		hint(c, "确认后按环境顺序写入网卡配置、分流路由与系统代理；写前保存完整组合快照与退出恢复记录；任一步失败只补偿本次已确认改变的项目，并保留外部改动。")
 		ui.Row(c).Height(rowH + 6).Gap(8).AlignItems(ui.Center).Children(func() {
-			primaryButton(c, "确认执行", 110, a.envConfirmApply).Disabled(len(p.Blockers) > 0 || p.NoChange || a.busyNow() || a.ApplyBusy())
-			button(c, "取消", 84, a.envCancelPreview)
+			primaryButton(c, tr("environment.confirm"), 110, a.envConfirmApply).Disabled(len(p.Blockers) > 0 || p.NoChange || a.busyNow() || a.ApplyBusy())
+			button(c, tr("common.cancel"), 84, a.envCancelPreview)
 			ui.Spacer(c).Grow(1)
 			if p.NoChange && len(p.Blockers) == 0 {
 				hint(c, "系统已符合该环境，无需写入。")
@@ -355,7 +356,7 @@ func (a *App) envReportPanel(c *ui.Context) {
 	r := a.Env.Report
 	headerRight := func() {
 		pill(c, string(r.Status), colInfo, colInfoBg, colInfoBorder)
-		quickChip(c, "关闭报告", false, func() { a.Env.ReportOpen = false })
+		quickChip(c, tr("environment.close_report"), false, func() { a.Env.ReportOpen = false })
 	}
 	title := "执行报告"
 	if r.Err != nil {

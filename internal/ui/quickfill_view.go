@@ -24,7 +24,7 @@ func (a *App) quickFillRow(c *ui.Context, auto, dnsOff bool) {
 	a.ensureQuickFill()
 	prefs := a.work.Quick.Prefs
 	ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "快填:").FontSize(hintSize).TextColor(colLabel).SingleLine()
+		ui.Text(c, tr("main.quick.label")).FontSize(hintSize).TextColor(colLabel).SingleLine()
 		shownMask := map[string]bool{}
 		for _, preset := range quickFillBuiltinMasks {
 			p := preset
@@ -75,7 +75,7 @@ func (a *App) quickFillRow(c *ui.Context, auto, dnsOff bool) {
 			quickChip(c, quickFillDNSLabel(e), dnsOff, func() { a.quickFillUsesDNS(e) }).
 				Tooltip("自定义 " + quickFillDNSTooltip(e))
 		}
-		quickChip(c, "管理快填…", false, a.openQuickFill).
+		quickChip(c, tr("main.quick.manage"), false, a.openQuickFill).
 			Tooltip("编辑自定义及最近使用的 DNS / 掩码快填；所有快填只改表单草稿，不写入系统")
 		if a.work.Quick.Err != "" {
 			quickChip(c, "⚠ 快填偏好异常", false, a.openQuickFill).Tooltip(a.work.Quick.Err)
@@ -88,6 +88,7 @@ func (a *App) quickFillRow(c *ui.Context, auto, dnsOff bool) {
 // failure protection: the lists change only after the file write succeeds.
 func (a *App) QuickFillView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.ensureQuickFill()
 	q := &a.work.Quick
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
@@ -208,7 +209,7 @@ func (a *App) QuickFillView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("quickfill") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("quickfill") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})

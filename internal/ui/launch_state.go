@@ -538,7 +538,7 @@ func (a *App) consumeLaunchWake() {
 func (a *App) launchSettingsPanel(c *ui.Context) {
 	a.launchEnsureLoaded()
 	admin := a.launchIsElevated()
-	panel(c, "启动、权限与关闭行为", 0, func() {
+	panel(c, tr("launch.title"), 0, func() {
 		if admin {
 			hint(c, "当前进程：管理员模式（可修改网络配置；无需再次请求提权）")
 		} else {
@@ -552,7 +552,7 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 		}
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			elevateDisabled := admin || a.Launch.Elevating || a.Launch.ConfirmElevate || a.busyNow() || a.isLoading() || a.launchElevationDisabled()
-			button(c, "请求管理员模式（重启）", 196, a.requestElevation).Disabled(elevateDisabled)
+			button(c, tr("launch.admin"), localeWidth(196, 226), a.requestElevation).Disabled(elevateDisabled)
 			if a.launchElevationDisabled() {
 				hint(c, "已设置 NETSHIFT_NO_ELEVATE：不会发起 UAC 请求")
 			}
@@ -560,7 +560,7 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 		hint(c, "普通用户默认可直接打开查看。仅在你主动点击并确认后，才会弹出标准 Windows UAC 请求管理员权限并重启；重启会关闭当前窗口，未保存草稿、未提交修改不会带入新实例，也不会自动重放任何写入。当前 UAC 取消或提权失败时，本窗口保留并继续可用。")
 		ui.Divider(c)
 		closeToTray := a.Launch.CloseToTray
-		if ui.Checkbox(c, &closeToTray, "关闭主窗口时最小化到托盘（默认关闭：关闭主窗口即退出程序）").FontSize(bodySize).Changed() {
+		if ui.Checkbox(c, &closeToTray, tr("launch.tray")).FontSize(bodySize).Changed() {
 			a.setCloseToTray(closeToTray)
 		}
 		if a.Launch.TrayUsable {
@@ -569,7 +569,7 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 			hint(c, "当前托盘不可用：关闭主窗口仍将退出程序，无法启用关闭到托盘。")
 		}
 		login := a.Launch.OpenAtLogin
-		if ui.Checkbox(c, &login, "当前 Windows 账户登录时自动启动 NetShift（默认关闭）").FontSize(bodySize).Changed() {
+		if ui.Checkbox(c, &login, tr("launch.login")).FontSize(bodySize).Changed() {
 			a.setOpenAtLogin(login)
 		}
 		hint(c, "登录启动仅对当前用户账户生效，以普通权限运行（不以管理员权限自启动），不创建服务或计划任务，不修改安全策略；可在此取消，或在任务管理器启动项关闭。范围：仅当前账户的登录启动项，撤销后移除。")

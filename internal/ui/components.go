@@ -30,7 +30,7 @@ func listRow(c *ui.Context, key string, index, total int, cells func(), onUp, on
 		}
 		iconBtn("↑", index == 0, onUp)
 		iconBtn("↓", index >= total-1, onDown)
-		ui.Button(c, "删除").Size(56, rowH-4).FontSize(hintSize).TextColor(colDanger).OnClick(onDelete)
+		ui.Button(c, tr("common.delete")).Size(56, rowH-4).FontSize(hintSize).TextColor(colDanger).OnClick(onDelete)
 	})
 }
 

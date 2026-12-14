@@ -24,7 +24,7 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 	if strings.EqualFold(loc.UserDir, a.store.Dir) {
 		mode += " · 当前账户"
 	}
-	panel(c, "数据目录", 0, func() {
+	panel(c, tr("data.title"), 0, func() {
 		hint(c, mode+"："+loc.Dir)
 		if loc.Problem != "" {
 			note(c, loc.Problem)
@@ -36,7 +36,7 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 			hint(c, "下次启动时迁移至："+loc.UserDir)
 		}
 		ui.Row(c).Wrap().Gap(rowGap).Children(func() {
-			button(c, "打开数据目录", 136, func() {
+			button(c, tr("data.open"), localeWidth(136, 170), func() {
 				st, err := os.Stat(a.store.Dir)
 				if os.IsNotExist(err) {
 					a.setStatus("数据目录将在首次保存时创建")
@@ -56,9 +56,9 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 			})
 			if loc.UserDir != "" && strings.EqualFold(loc.Dir, a.store.Dir) && !strings.EqualFold(loc.UserDir, loc.Dir) {
 				if loc.Pending {
-					button(c, "取消迁移计划", 150, func() { a.changeMigration(false) }).Disabled(a.busyNow())
+					button(c, tr("data.cancel"), localeWidth(150, 170), func() { a.changeMigration(false) }).Disabled(a.busyNow())
 				} else {
-					button(c, "迁移至当前账户…", 166, func() { a.confirmDataMove = true }).Disabled(a.busyNow())
+					button(c, tr("data.move"), localeWidth(166, 204), func() { a.confirmDataMove = true }).Disabled(a.busyNow())
 				}
 			}
 		})

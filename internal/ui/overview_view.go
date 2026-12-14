@@ -17,6 +17,7 @@ import (
 // panel compares two adapters field by field.
 func (a *App) OverviewView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	a.overviewEnsureSettings()
 	egress := a.overviewEgress()
 	total := len(a.adapters)
@@ -34,7 +35,7 @@ func (a *App) OverviewView(c *ui.Context) {
 					a.overviewComparePanel(c, egress)
 				}
 				if total == 0 {
-					panel(c, "网卡列表", 0, func() {
+					panel(c, tr("overview.list.title"), 0, func() {
 						hint(c, "没有可显示的网卡。请刷新数据，或在主界面开启显示虚拟/VPN 网卡。")
 					})
 					return
@@ -45,8 +46,8 @@ func (a *App) OverviewView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			button(c, "刷新路由表与出口", 148, a.overviewRefreshTableAsync).Disabled(a.busyNow())
-			button(c, "重新读取偏好", 112, func() {
+			button(c, tr("overview.refresh_egress"), 148, a.overviewRefreshTableAsync).Disabled(a.busyNow())
+			button(c, tr("overview.reload_prefs"), 112, func() {
 				a.overviewReloadSettings()
 				if a.Overview.SettingsErr != "" {
 					a.setStatus("✗ 读取偏好失败：" + a.Overview.SettingsErr)
@@ -54,10 +55,10 @@ func (a *App) OverviewView(c *ui.Context) {
 					a.setStatus("✓ 已重新读取收藏与命名组合")
 				}
 			})
-			button(c, "分流向导", 96, a.openRouteWizard)
-			button(c, "专业分流路由", 112, a.openRoute)
+			button(c, tr("overview.wizard"), 96, a.openRouteWizard)
+			button(c, tr("overview.pro_route"), 112, a.openRoute)
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("overview") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("overview") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})

@@ -119,7 +119,7 @@ func main() {
 		}
 		geom := app.MainWindowGeometry(wantW, wantH, 680, 480)
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     appTitle,
+			Title:     app.MainWindowTitle(),
 			X:         geom.X,
 			Y:         geom.Y,
 			Width:     geom.Width,

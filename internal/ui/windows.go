@@ -35,6 +35,9 @@ func fitToWorkArea(wantW, wantH, minW, minH int) (w, h, outMinW, outMinH int) {
 // openWindow shows a window of the app, creating it the first time, sized to
 // fit both its content and the screen's work area.
 func (a *App) openWindow(key, title string, wantW, wantH, minW, minH int, view func(*ui.Context)) *mygo.Window {
+	a.localeEnsureLoaded()
+	a.localeRememberWindowTitle(key, title)
+	title = a.localeWindowTitle(key, title)
 	if w, ok := a.wins[key]; ok && w != nil && !w.IsDestroyed() {
 		w.Show()
 		w.Focus()

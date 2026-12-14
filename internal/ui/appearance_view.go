@@ -15,66 +15,67 @@ func (a *App) AppearanceView(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
-				panel(c, "主题与配色", 0, func() {
+				a.appearanceLanguagePanel(c)
+				panel(c, tr("theme.title"), 0, func() {
 					theme := a.Appearance.Draft.EffectiveTheme()
 					ui.RadioGroup(c, func() {
-						if ui.Radio(c, &theme, model.AppearanceThemeLight, "浅色（默认）").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &theme, model.AppearanceThemeLight, tr("theme.light")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Theme = ""
 						}
-						if ui.Radio(c, &theme, model.AppearanceThemeDark, "深色").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &theme, model.AppearanceThemeDark, tr("theme.dark")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Theme = model.AppearanceThemeDark
 						}
-						if ui.Radio(c, &theme, model.AppearanceThemeSystem, "跟随系统").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &theme, model.AppearanceThemeSystem, tr("theme.system")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Theme = model.AppearanceThemeSystem
 						}
-						if ui.Radio(c, &theme, model.AppearanceThemeHighContrast, "高对比度").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &theme, model.AppearanceThemeHighContrast, tr("theme.contrast")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Theme = model.AppearanceThemeHighContrast
 						}
 					}).Row().Gap(colGap)
-					hint(c, "跟随系统会随系统的浅色/深色与高对比度设置切换；高对比度使用黑白高反差配色。")
+					hint(c, tr("theme.explain"))
 				})
-				panel(c, "布局与字体", 0, func() {
+				panel(c, tr("theme.fonts"), 0, func() {
 					density := a.Appearance.Draft.EffectiveDensity()
 					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "布局密度:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+						ui.Text(c, tr("theme.density")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						ui.RadioGroup(c, func() {
-							if ui.Radio(c, &density, model.AppearanceDensityStandard, "标准").FontSize(bodySize).Changed() {
+							if ui.Radio(c, &density, model.AppearanceDensityStandard, tr("theme.normal")).FontSize(bodySize).Changed() {
 								a.Appearance.Draft.Density = ""
 							}
-							if ui.Radio(c, &density, model.AppearanceDensityCompact, "紧凑").FontSize(bodySize).Changed() {
+							if ui.Radio(c, &density, model.AppearanceDensityCompact, tr("theme.compact")).FontSize(bodySize).Changed() {
 								a.Appearance.Draft.Density = model.AppearanceDensityCompact
 							}
 						}).Row().Gap(colGap)
 					})
 					scale := a.Appearance.Draft.EffectiveFontScale()
 					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "字体大小:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+						ui.Text(c, tr("theme.size")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						ui.RadioGroup(c, func() {
-							if ui.Radio(c, &scale, model.AppearanceFontScaleStandard, "标准").FontSize(bodySize).Changed() {
+							if ui.Radio(c, &scale, model.AppearanceFontScaleStandard, tr("theme.normal")).FontSize(bodySize).Changed() {
 								a.Appearance.Draft.FontScale = ""
 							}
-							if ui.Radio(c, &scale, model.AppearanceFontScaleLarge, "大字体").FontSize(bodySize).Changed() {
+							if ui.Radio(c, &scale, model.AppearanceFontScaleLarge, tr("theme.large")).FontSize(bodySize).Changed() {
 								a.Appearance.Draft.FontScale = model.AppearanceFontScaleLarge
 							}
 						}).Row().Gap(colGap)
 					})
 					font := a.Appearance.Draft.EffectiveFont()
 					ui.RadioGroup(c, func() {
-						ui.Text(c, "界面字体:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
-						if ui.Radio(c, &font, model.AppearanceFontSerif, "思源宋体（现有）").FontSize(bodySize).Changed() {
+						ui.Text(c, tr("theme.font")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+						if ui.Radio(c, &font, model.AppearanceFontSerif, tr("theme.serif")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Font = ""
 						}
-						if ui.Radio(c, &font, model.AppearanceFontYaHei, "微软雅黑 UI").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &font, model.AppearanceFontYaHei, tr("theme.yahei")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Font = model.AppearanceFontYaHei
 						}
-						if ui.Radio(c, &font, model.AppearanceFontSystem, "系统 UI").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &font, model.AppearanceFontSystem, tr("theme.default")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Font = model.AppearanceFontSystem
 						}
-						if ui.Radio(c, &font, model.AppearanceFontMono, "数字等宽").FontSize(bodySize).Changed() {
+						if ui.Radio(c, &font, model.AppearanceFontMono, tr("theme.mono")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Font = model.AppearanceFontMono
 						}
 					}).Row().Gap(colGap)
-					hint(c, "颜色、字重和尺寸集中维护；代码区保持与浅色/深色背景的区分。")
+					hint(c, tr("theme.explain2"))
 				})
 				a.appearancePreviewPanel(c)
 				a.launchSettingsPanel(c)
@@ -85,10 +86,10 @@ func (a *App) AppearanceView(c *ui.Context) {
 			})
 		})
 		footerBar(c, func() {
-			primaryButton(c, "应用并保存", 132, func() { _ = a.appearanceApplyDraft() }).Disabled(a.busyNow())
-			button(c, "恢复默认", 112, func() { _ = a.appearanceRestoreDefaults() }).Disabled(a.busyNow())
+			primaryButton(c, tr("theme.apply"), localeWidth(132, 156), func() { _ = a.appearanceApplyDraft() }).Disabled(a.busyNow())
+			button(c, tr("theme.reset"), 112, func() { _ = a.appearanceRestoreDefaults() }).Disabled(a.busyNow())
 			ui.Spacer(c).Grow(1)
-			button(c, "关闭", 84, func() { a.closeWindow("appearance") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("appearance") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})

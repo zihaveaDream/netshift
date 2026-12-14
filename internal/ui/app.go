@@ -506,7 +506,9 @@ type App struct {
 	Env EnvironmentState
 	// Appearance is the appearance settings window's state and the active
 	// palette/system-probe boundary (appearance_state.go).
-	Appearance      AppearanceState
+	Appearance AppearanceState
+	// Locale is the interface-language state (locale.go).
+	Locale          LocaleState
 	DataLocation    store.DataLocation
 	confirmDataMove bool
 	// Transfer is the local backup and import preview window's state (transfer_state.go).
@@ -888,13 +890,13 @@ func (a *App) adoptAdapter(ad netcfg.Adapter) {
 func (a *App) virtualToggleButtonLabel() string {
 	switch {
 	case a.ShowVirtualVPN:
-		return "屏蔽虚拟/VPN"
+		return tr("main.virtual.hide")
 	case a.VirtualFallback:
-		return fmt.Sprintf("仅虚拟/VPN 网卡 (%d)", a.HiddenVirtualCount)
+		return fmt.Sprintf("%s (%d)", tr("main.virtual.only"), a.HiddenVirtualCount)
 	case a.HiddenVirtualCount > 0:
-		return fmt.Sprintf("显示虚拟/VPN (%d)", a.HiddenVirtualCount)
+		return fmt.Sprintf("%s (%d)", tr("main.virtual.show"), a.HiddenVirtualCount)
 	default:
-		return "已屏蔽虚拟/VPN"
+		return tr("main.virtual.hidden")
 	}
 }
 

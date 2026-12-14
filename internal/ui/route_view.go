@@ -36,6 +36,7 @@ func pingOne(ip string, timeoutMs float64) pingResult {
 // structured filterable route table with one-click delete, footerBar & statusBar.
 func (a *App) RouteView(c *ui.Context) {
 	useTheme(c)
+	a.localeEnsureLoaded()
 	ad := a.currentAdapter()
 	adapterHeaderRight := func() {
 		if ad.Name == "" {
@@ -50,21 +51,21 @@ func (a *App) RouteView(c *ui.Context) {
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
-			ui.Tabs(c, &a.Route.Tab, "分流路由配置", "IPv4 路由表管理").Height(34).FontSize(bodySize)
+			ui.Tabs(c, &a.Route.Tab, tr("route.tab.config"), tr("route.tab.table")).Height(34).FontSize(bodySize)
 			if a.Route.Tab == 0 {
 				ui.Scroll(c).Grow(1).Children(func() {
 					ui.Column(c).Gap(rowGap).Children(func() {
-						panelHeader(c, "当前网卡", 0, adapterHeaderRight, func() {
+						panelHeader(c, tr("route.adapter.title"), 0, adapterHeaderRight, func() {
 							ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, emptyDash(ad.Name)).Grow(1).FontSize(bodySize).TextColor(colText).SingleLine()
-								button(c, "刷新网卡信息", 124, func() {
+								button(c, tr("route.refresh_adapter"), 124, func() {
 									a.refreshData()
 									if cur := a.currentAdapter(); cur.Name != "" {
 										a.Route.Gateway = routing.GatewayFor(cur.Gateways, a.savedGatewayForLocation(), a.routePrimaryNet())
 									}
 									a.computeRoute()
 								}).Disabled(a.busyNow())
-								button(c, "查看路由表", 108, a.loadRouteTable).Disabled(a.busyNow())
+								button(c, tr("route.view_table"), 108, a.loadRouteTable).Disabled(a.busyNow())
 							})
 							ui.Row(c).Height(22).Gap(colGap).AlignItems(ui.Center).Children(func() {
 								hint(c, fmt.Sprintf("IPv4：%s    掩码：%s    默认网关：%s",
@@ -102,24 +103,24 @@ func (a *App) RouteView(c *ui.Context) {
 		})
 		if a.Route.Tab == 0 {
 			footerBar(c, func() {
-				button(c, "分流向导", 96, a.openRouteWizard)
-				button(c, "刷新预览", 108, a.refreshRoutePreview).Disabled(a.busyNow())
+				button(c, tr("route.wizard"), 96, a.openRouteWizard)
+				button(c, tr("route.refresh_preview"), 108, a.refreshRoutePreview).Disabled(a.busyNow())
 				if a.Route.Undo != nil && !a.Route.Undo.Empty() && !a.Route.ConfirmUndo {
-					dangerChip(c, "撤销上次分流", a.busyNow(), a.undoLastRoute)
+					dangerChip(c, tr("route.undo"), a.busyNow(), a.undoLastRoute)
 				}
 				ui.Spacer(c).Grow(1)
 				if a.Route.Pending != nil {
-					primaryButton(c, "确认执行", 104, a.confirmRouteApply).Disabled(a.busyNow())
+					primaryButton(c, tr("route.confirm_run"), 104, a.confirmRouteApply).Disabled(a.busyNow())
 				} else {
-					primaryButton(c, "执行", 104, a.applyRoute).Disabled(a.busyNow())
+					primaryButton(c, tr("route.run"), 104, a.applyRoute).Disabled(a.busyNow())
 				}
-				button(c, "关闭", 84, func() { a.closeWindow("route") })
+				button(c, tr("common.close"), 84, func() { a.closeWindow("route") })
 			})
 		} else {
 			footerBar(c, func() {
-				button(c, "刷新路由表", 112, a.loadRouteTable).Disabled(a.busyNow())
+				button(c, tr("route.refresh_table"), 112, a.loadRouteTable).Disabled(a.busyNow())
 				ui.Spacer(c).Grow(1)
-				button(c, "关闭", 84, func() { a.closeWindow("route") })
+				button(c, tr("common.close"), 84, func() { a.closeWindow("route") })
 			})
 		}
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
