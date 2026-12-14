@@ -68,7 +68,11 @@ func main() {
 		return
 	}
 
-	app := appui.New(dir, version)
+	// The window comes up before anything is read: the app shell is built
+	// without I/O, shown, and then loads the profiles, the history, the
+	// computer name and the adapters in the background (app.Start), with the
+	// status bar saying so until the first load is applied.
+	app := appui.NewShell(dir, version)
 	wantW, wantH := app.IdealMainSize()
 	width, height := windowSize(wantW, wantH)
 	mygo.App.WhenReady(func() {
@@ -83,11 +87,36 @@ func main() {
 		_ = win.SetIcon(assets.IconPNG)
 		app.SetMainWindow(win)
 		app.SetupTray()
+		app.Start(func() { fitWindowToAdapters(win, width, height, app) })
 	})
 	if err := mygo.App.Run(); err != nil {
 		netcfg.MessageBox(appTitle, fmt.Sprintf("启动失败：%v", err))
 		log.Fatal(err)
 	}
+}
+
+// fitWindowToAdapters widens the main window once the adapters are known and
+// the longest visible label needs more room than the width the window opened
+// with (the shell knows no adapter yet). It only grows, within the work area,
+// and leaves a window the user already resized alone.
+func fitWindowToAdapters(win *mygo.Window, openedW, openedH int, app *appui.App) {
+	wantW, wantH := app.IdealMainSize()
+	w, h := windowSize(wantW, wantH)
+	if w <= openedW || win.IsDestroyed() {
+		return
+	}
+	curW, _ := win.Size()
+	if curW > openedW {
+		return
+	}
+	win.SetSize(w, maxInt(h, openedH))
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // windowSize adapts the desired main window size (computed from adapter label

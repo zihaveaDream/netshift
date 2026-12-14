@@ -64,12 +64,12 @@ func (a *App) PresetsView(c *ui.Context) {
 			a.presetsEditorPanel(c)
 		})
 		footerBar(c, func() {
-			button(c, "重新加载方案", 122, a.reloadProfiles)
-			button(c, "载入到主界面", 122, a.loadEditorIntoMain)
-			dangerButton(c, "删除当前方案", 122, a.deleteCurrentProfile)
+			button(c, "重新加载方案", 122, a.reloadProfiles).Disabled(a.busyNow())
+			button(c, "载入到主界面", 122, a.loadEditorIntoMain).Disabled(a.busyNow())
+			dangerButton(c, "删除当前方案", 122, a.deleteCurrentProfile).Disabled(a.busyNow())
 			ui.Spacer(c).Grow(1)
-			button(c, "保存方案修改", 122, func() { a.saveEditor(false) })
-			button(c, "另存为新方案", 122, func() { a.saveEditor(true) })
+			button(c, "保存方案修改", 122, func() { a.saveEditor(false) }).Disabled(a.busyNow())
+			button(c, "另存为新方案", 122, func() { a.saveEditor(true) }).Disabled(a.busyNow())
 			primaryButton(c, "应用以上配置", 126, a.applyEditor).Disabled(a.busyNow())
 			button(c, "关闭", 70, func() { a.closeWindow("presets") })
 		})
@@ -122,6 +122,10 @@ func (a *App) presetConflictDialog(c *ui.Context) {
 // one whose profile the file no longer has keeps its content as a new draft.
 // A file that does not load leaves the list as it was.
 func (a *App) reloadProfiles() {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能重新加载方案")
+		return
+	}
 	loaded, err := a.store.Load()
 	if err != nil {
 		a.setStatus("✗ " + err.Error())
@@ -323,6 +327,10 @@ func (a *App) loadCurrentIntoEditor() {
 // DNS server of the draft. The editor keeps its own copy; the two no longer
 // share anything.
 func (a *App) loadEditorIntoMain() {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能载入到主界面")
+		return
+	}
 	p, err := a.profileFromEditor()
 	if err != nil {
 		a.setStatus("✗ " + err.Error())
@@ -339,6 +347,10 @@ func (a *App) loadEditorIntoMain() {
 // under the next free number, or cancel — so the save waits in a dialog
 // instead of replacing it silently.
 func (a *App) saveEditor(asNew bool) {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能保存方案")
+		return
+	}
 	p, err := a.profileFromEditor()
 	if err != nil {
 		a.setStatus("✗ " + err.Error())

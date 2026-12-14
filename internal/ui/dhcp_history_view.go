@@ -143,17 +143,17 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 					pill(c, a.dhcpHistoryCountLabel(), colInfo, colInfoBg, colInfoBorder)
 				}, func() {
 					formRow(c, "保留上限:", func() {
-						inlineField(c, &a.DHCPHist.LimitText, 84, rowH-2, bodySize).Disabled(a.DHCPHist.Unlimited)
+						inlineField(c, &a.DHCPHist.LimitText, 84, rowH-2, bodySize).Disabled(a.DHCPHist.Unlimited || a.busyNow())
 						if ui.Checkbox(c, &a.DHCPHist.Unlimited, "无限制").FontSize(bodySize).Changed() {
 							a.saveDHCPHistoryLimit()
 						}
 						for _, n := range []int{50, 200, 500} {
 							n := n
-							quickChip(c, fmt.Sprint(n), false, func() { a.applyDHCPHistoryLimit(n, false) })
+							quickChip(c, fmt.Sprint(n), a.busyNow(), func() { a.applyDHCPHistoryLimit(n, false) })
 						}
-						quickChip(c, "无限制", false, func() { a.applyDHCPHistoryLimit(0, true) })
+						quickChip(c, "无限制", a.busyNow(), func() { a.applyDHCPHistoryLimit(0, true) })
 						ui.Spacer(c).Grow(1)
-						primaryButton(c, "保存上限", 92, a.saveDHCPHistoryLimit)
+						primaryButton(c, "保存上限", 92, a.saveDHCPHistoryLimit).Disabled(a.busyNow())
 					})
 					formRow(c, "筛选记录:", func() {
 						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC 或来源筛选").Grow(1)
@@ -168,7 +168,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 		footerBar(c, func() {
 			button(c, "立即采集当前", 124, a.collectDHCPNow).Disabled(a.busyNow())
 			button(c, "复制全部", 96, func() { a.copyAllDHCPHistory(c) }).Disabled(len(a.dhcpHistory.Entries) == 0)
-			dangerButton(c, "清空历史", 96, func() { a.DHCPHist.ConfirmClear = true }).Disabled(len(a.dhcpHistory.Entries) == 0)
+			dangerButton(c, "清空历史", 96, func() { a.DHCPHist.ConfirmClear = true }).Disabled(len(a.dhcpHistory.Entries) == 0 || a.busyNow())
 			ui.Spacer(c).Grow(1)
 			button(c, "关闭", 84, func() { a.closeWindow("dhcp-history") })
 		})
@@ -271,10 +271,10 @@ func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, 
 		ui.Text(c, emptyDash(strings.Join(e.DNS, ", "))).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colText).
 			SingleLine().Ellipsis("…").MinWidth(0).Tooltip("DNS：" + strings.Join(e.DNS, ", "))
 		ui.Row(c).Width(colAction).Gap(4).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-			quickChip(c, "填入静态", false, func() { a.fillStaticFromDHCP(e) }).
+			quickChip(c, "填入静态", a.busyNow(), func() { a.fillStaticFromDHCP(e) }).
 				Tooltip("将该记录的 IP / 掩码 / 网关 / DNS 填入主界面并切为「使用以下地址」")
 			quickChip(c, "复制", false, func() { a.copyDHCPEntry(c, e) })
-			dangerChip(c, "删除", false, func() { a.deleteDHCPEntry(e) })
+			dangerChip(c, "删除", a.busyNow(), func() { a.deleteDHCPEntry(e) })
 		})
 	})
 }
@@ -306,6 +306,11 @@ func (a *App) applyDHCPHistoryLimit(limit int, unlimited bool) {
 // have. When the file cannot be written, the limit and the entries it would
 // have cut are put back as they were.
 func (a *App) saveDHCPHistoryLimit() {
+	if a.isLoading() {
+		a.syncDHCPHistLimit()
+		a.setStatus("⚠ 数据尚未加载完成，暂不能修改保留上限")
+		return
+	}
 	unlimited := a.DHCPHist.Unlimited
 	limit := a.dhcpHistory.Limit
 	if !unlimited {
@@ -340,6 +345,10 @@ func (a *App) saveDHCPHistoryLimit() {
 // fillStaticFromDHCP puts a record's lease into the main window as a static
 // configuration, ready to apply.
 func (a *App) fillStaticFromDHCP(e model.DHCPHistoryEntry) {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能填入主界面")
+		return
+	}
 	a.Form.Mode = 1
 	a.Form.IP = strings.TrimSpace(e.IP)
 	a.Form.Mask = strings.TrimSpace(e.Mask)
@@ -423,6 +432,10 @@ func (a *App) copyFilteredDHCPHistory(c *ui.Context, rows []dhcpHistoryRow) {
 // elsewhere, or cut by a limit) removes nothing; when the file cannot be
 // written, the record is put back.
 func (a *App) deleteDHCPEntry(entry model.DHCPHistoryEntry) {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能删除记录")
+		return
+	}
 	if _, ok := a.dhcpHistory.Find(entry); !ok {
 		a.setStatus("⚠ 该记录已不存在（列表已更新），未删除任何记录")
 		return
@@ -442,6 +455,10 @@ func (a *App) deleteDHCPEntry(entry model.DHCPHistoryEntry) {
 // clearDHCPHistory removes every record; the limit settings stay. When the
 // file cannot be written, the records are put back.
 func (a *App) clearDHCPHistory() {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能清空历史")
+		return
+	}
 	n := len(a.dhcpHistory.Entries)
 	before := a.dhcpHistory.Clone()
 	a.dhcpHistory.Clear()
@@ -461,6 +478,10 @@ func (a *App) clearDHCPHistory() {
 // follows records the lease again passively, and if that save succeeds the
 // status says the record landed with the refresh's source instead.
 func (a *App) collectDHCPNow() {
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能采集")
+		return
+	}
 	name := a.adapter
 	if name == "" {
 		a.setStatus("✗ 没有可用的网卡")

@@ -286,7 +286,7 @@ func (a *App) ipv4Panel(c *ui.Context) {
 		ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Checkbox(c, &a.Conflict.Enabled, "应用前预检 IP 冲突").FontSize(hintSize).Disabled(auto)
 			ui.Spacer(c).Grow(1)
-			quickChip(c, a.dhcpHistoryChipLabel(), false, a.openDHCPHistory).
+			quickChip(c, a.dhcpHistoryChipLabel(), a.busyNow(), a.openDHCPHistory).
 				Tooltip("查看网卡通过 DHCP 自动获取过的 IP / 掩码 / 网关 / DNS 历史，可一键填入静态 IP")
 			quickChip(c, "检测冲突", auto || a.busyNow(), a.checkConflictOnly)
 		})
@@ -300,12 +300,12 @@ func (a *App) ipv4Panel(c *ui.Context) {
 			button(c, "恢复自动获取", 0, a.applyDHCP).Grow(1).Disabled(a.busyNow())
 		})
 		actionRow(c, func() {
-			button(c, "导入配置", 0, a.openPresets).Grow(1)
-			button(c, "保存当前配置", 0, a.saveCurrent).Grow(1)
+			button(c, "导入配置", 0, a.openPresets).Grow(1).Disabled(a.busyNow())
+			button(c, "保存当前配置", 0, a.saveCurrent).Grow(1).Disabled(a.busyNow())
 		})
 		actionRow(c, func() {
-			button(c, "高级选项", 0, a.openAdvanced).Grow(1)
-			button(c, "工具箱", 0, a.openToolbox).Grow(1)
+			button(c, "高级选项", 0, a.openAdvanced).Grow(1).Disabled(a.busyNow())
+			button(c, "工具箱", 0, a.openToolbox).Grow(1).Disabled(a.busyNow())
 		})
 		ui.Spacer(c).Grow(1)
 	}).Grow(1)
