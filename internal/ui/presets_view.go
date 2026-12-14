@@ -10,23 +10,37 @@ import (
 	"netshift/internal/model"
 )
 
-// filteredProfiles returns the profiles the presets list shows, matching name,
-// location, IP, gateway or computer name case-insensitively.
+// filteredProfiles returns the profiles the presets list shows: the search
+// matches the name, location, adapter, computer, every IP, mask, gateway and
+// DNS server and the note/colour tag; the type filter narrows by address mode
+// or duplicate configuration; favourite and pinned switches narrow further.
+// The result is ordered by the stored sort mode.
 func (a *App) filteredProfiles() []model.Profile {
+	a.ensureProfilePrefs()
 	q := strings.ToLower(strings.TrimSpace(a.Pre.Query))
-	if q == "" {
-		return a.profiles
+	filter := strings.TrimSpace(a.Pre.TypeFilter)
+	var dups map[string][]string
+	if filter == "重复配置" {
+		dups = duplicateProfiles(a.profiles)
 	}
-	var out []model.Profile
+	out := make([]model.Profile, 0, len(a.profiles))
 	for _, p := range a.profiles {
-		if strings.Contains(strings.ToLower(p.Name), q) ||
-			strings.Contains(strings.ToLower(p.Location), q) ||
-			strings.Contains(strings.ToLower(p.PrimaryIP()), q) ||
-			strings.Contains(strings.ToLower(p.PrimaryGateway()), q) ||
-			strings.Contains(strings.ToLower(p.Computer), q) {
-			out = append(out, p)
+		if !a.profileMatchesSearch(p, q) {
+			continue
 		}
+		if !a.profileMatchesType(p, filter, dups) {
+			continue
+		}
+		pref := a.Pre.Prefs.Pref(p.Name)
+		if a.Pre.OnlyFavorites && !pref.Favorite {
+			continue
+		}
+		if a.Pre.OnlyPinned && !pref.Pinned {
+			continue
+		}
+		out = append(out, p)
 	}
+	sortProfilesForDisplay(out, a.Pre.Prefs)
 	return out
 }
 
@@ -51,12 +65,21 @@ func (a *App) loadIntoEditor(p model.Profile) {
 	a.Pre.IPs, a.Pre.GWs, a.Pre.DNS = profileRows(p)
 	a.Pre.Edit = Form{}
 	a.Pre.Edit.LoadFrom(p)
+	a.loadEditorPrefs(p.Name)
 }
 
 // PresetsView draws the presets window: saved profiles on the left, editor on
 // the right, dedicated action bar and status bar at the bottom.
 func (a *App) PresetsView(c *ui.Context) {
 	useTheme(c)
+	a.ensureProfilePrefs()
+	a.ensureRecommendations()
+	if a.Pre.TypeFilter == "" {
+		a.Pre.TypeFilter = "全部类型"
+	}
+	if a.Pre.SortLabel == "" {
+		a.Pre.SortLabel = profileSortLabel(a.Pre.Prefs.SortMode)
+	}
 	list := a.filteredProfiles()
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Row(c).Grow(1).Padding(windowPad).Gap(colGap).AlignItems(ui.Stretch).Children(func() {
@@ -151,58 +174,190 @@ func (a *App) reloadProfiles() {
 }
 
 func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
+	a.ensureProfilePrefs()
+	if a.Pre.TypeFilter == "" {
+		a.Pre.TypeFilter = "全部类型"
+	}
+	if a.Pre.SortLabel == "" {
+		a.Pre.SortLabel = profileSortLabel(a.Pre.Prefs.SortMode)
+	}
+	dups := duplicateProfiles(a.profiles)
 	headerRight := func() {
 		pill(c, fmt.Sprintf("%d", len(list)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 	}
 	panelHeader(c, "方案列表", 276, headerRight, func() {
-		searchField(c, &a.Pre.Query, "搜索方案、地点或 IP")
+		searchField(c, &a.Pre.Query, "搜索方案、地点、全部 IP/DNS 或备注")
+		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Select(c, &a.Pre.TypeFilter, profileTypeFilters).Width(104).Height(22).FontSize(hintSize)
+			ui.Checkbox(c, &a.Pre.OnlyFavorites, "只看收藏").FontSize(hintSize)
+			ui.Checkbox(c, &a.Pre.OnlyPinned, "只看置顶").FontSize(hintSize)
+		})
+		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Checkbox(c, &a.Pre.GroupByLocation, "按地点分组").FontSize(hintSize)
+			sel := ui.Select(c, &a.Pre.SortLabel, profileSortLabels).Width(118).Height(22).FontSize(hintSize)
+			if sel.Changed() {
+				a.applySortLabel()
+			}
+		})
+		if a.Pre.PrefsErr != "" {
+			note(c, "预设偏好问题："+a.Pre.PrefsErr)
+		}
+		if a.Pre.BatchMode {
+			ui.Row(c).Height(30).Gap(4).AlignItems(ui.Center).Children(func() {
+				textField(c, &a.Pre.BatchLocation, 0).Grow(1).Placeholder("新地点")
+				quickChip(c, "应用到已选", a.busyNow(), a.applyBatchLocation)
+				quickChip(c, "取消批量", false, a.toggleBatchMode)
+			})
+			hint(c, fmt.Sprintf("批量改地点：已选 %d 个方案，点击方案名称勾选或取消", a.batchCheckedCount()))
+		} else {
+			ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
+				favLabel := "收藏"
+				if a.selectedSavedProfile() != "" && a.profilePref(a.selectedSavedProfile()).Favorite {
+					favLabel = "取消收藏"
+				}
+				pinLabel := "置顶"
+				if a.selectedSavedProfile() != "" && a.profilePref(a.selectedSavedProfile()).Pinned {
+					pinLabel = "取消置顶"
+				}
+				quickChip(c, favLabel, a.busyNow(), a.toggleFavoriteSelected)
+				quickChip(c, pinLabel, a.busyNow(), a.togglePinnedSelected)
+				quickChip(c, "复制方案", a.busyNow(), a.copySelectedProfile)
+			})
+			ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
+				quickChip(c, "批量改地点", a.busyNow(), a.toggleBatchMode)
+				quickChip(c, "上移", a.busyNow(), func() { a.moveSelectedProfile(-1) })
+				quickChip(c, "下移", a.busyNow(), func() { a.moveSelectedProfile(1) })
+			})
+		}
 		ui.Scroll(c).Grow(1).Children(func() {
 			if len(list) == 0 {
 				ui.Column(c).PaddingY(16).Gap(4).Children(func() {
-					if strings.TrimSpace(a.Pre.Query) != "" {
-						hint(c, "没有匹配当前关键词的方案。")
+					if strings.TrimSpace(a.Pre.Query) != "" || (a.Pre.TypeFilter != "" && a.Pre.TypeFilter != "全部类型") || a.Pre.OnlyFavorites || a.Pre.OnlyPinned {
+						hint(c, "没有匹配当前筛选条件的方案。")
 					} else {
 						hint(c, "还没有保存的方案。填好右侧配置后点「另存为新方案」。")
 					}
 				})
 				return
 			}
-			ui.Column(c).Gap(3).Children(func() {
-				for i, p := range list {
-					i, p := i, p
-					selected := a.Pre.EditingOld == p.Name || (a.Pre.EditingOld == "" && a.Pre.Name == p.Name)
-					row := ui.Row(c.Key("preset-" + p.Name)).Height(44).PaddingX(8).Gap(8).
-						AlignItems(ui.Center).Radius(ctrlRadius)
-					if selected {
-						row = row.Background(colSurfacePressed).Border(1, colInfoBorder)
-					} else {
-						row = row.Background(colSurfaceSubtle).Border(1, colBorderSoft)
+			renderRow := func(p model.Profile) {
+				selected := a.Pre.EditingOld == p.Name || (a.Pre.EditingOld == "" && a.Pre.Name == p.Name)
+				pref := a.Pre.Prefs.Pref(p.Name)
+				rowHeight := float32(44)
+				if pref.Note != "" || len(dups[p.Name]) > 0 {
+					rowHeight = 58
+				}
+				row := ui.Row(c.Key("preset-" + p.Name)).Height(rowHeight).PaddingX(8).Gap(8).
+					AlignItems(ui.Center).Radius(ctrlRadius)
+				if selected {
+					row = row.Background(colSurfacePressed).Border(1, colInfoBorder)
+				} else {
+					row = row.Background(colSurfaceSubtle).Border(1, colBorderSoft)
+				}
+				row.OnClick(func() {
+					if a.Pre.BatchMode {
+						a.toggleBatchChecked(p.Name)
+						return
 					}
-					row.OnClick(func() {
-						a.Pre.Selected = i
-						a.loadIntoEditor(p)
-						a.setStatus("已选择方案 " + p.Name)
-					}).Children(func() {
-						if selected {
-							ui.Box(c).Size(3, 24).Background(colAccent).Radius(2)
+					a.Pre.Selected = a.profileIndex(p.Name)
+					a.loadIntoEditor(p)
+					a.setStatus("已选择方案 " + p.Name)
+				}).Children(func() {
+					if a.Pre.BatchMode {
+						marked := a.Pre.Checked[p.Name]
+						if marked {
+							ui.Text(c, "✓").FontSize(hintSize).TextColor(colAccent).SingleLine()
+						} else {
+							ui.Text(c, "□").FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 						}
-						// MinWidth(0) lets the column shrink below its text, and the
-						// two lines end in an ellipsis instead of running past the
-						// row or cutting a character in half on a long Chinese name.
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					} else if selected {
+						ui.Box(c).Size(3, 24).Background(colAccent).Radius(2)
+					}
+					if pref.ColorTag != "" {
+						ui.Box(c).Size(4, rowHeight-12).Background(profileColorUI(pref.ColorTag)).Radius(2)
+					}
+					// MinWidth(0) lets the column shrink below its text, and the
+					// two lines end in an ellipsis instead of running past the
+					// row or cutting a character in half on a long Chinese name.
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, p.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
-								SingleLine().Ellipsis("…").MinWidth(0)
-							ui.Text(c, profileSubtitle(p)).FontSize(hintSize).TextColor(colTextMuted).
-								SingleLine().Ellipsis("…").MinWidth(0)
+								SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+							if pref.Favorite {
+								ui.Text(c, "★ 收藏").FontSize(hintSize).TextColor(colWarn).SingleLine()
+							}
+							if pref.Pinned {
+								ui.Text(c, "↑ 置顶").FontSize(hintSize).TextColor(colAccent).SingleLine()
+							}
 						})
-						if p.Usage > 0 {
-							ui.Text(c, fmt.Sprintf("%d次", p.Usage)).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+						ui.Text(c, profileSubtitle(p)).FontSize(hintSize).TextColor(colTextMuted).
+							SingleLine().Ellipsis("…").MinWidth(0)
+						if pref.Note != "" {
+							ui.Text(c, "备注："+pref.Note).FontSize(hintSize).TextColor(colTextMuted).
+								SingleLine().Ellipsis("…").MinWidth(0)
+						}
+						if peers := dups[p.Name]; len(peers) > 0 {
+							ui.Text(c, "重复配置：与 "+strings.Join(peers, "、")+" 相同").FontSize(hintSize).TextColor(colWarn).
+								SingleLine().Ellipsis("…").MinWidth(0)
 						}
 					})
+					if p.Usage > 0 {
+						ui.Text(c, fmt.Sprintf("%d次", p.Usage)).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+					}
+				})
+			}
+			ui.Column(c).Gap(3).Children(func() {
+				if a.Pre.GroupByLocation {
+					for _, g := range groupProfilesByLocation(list) {
+						g := g
+						collapsed := a.Pre.Prefs.IsCollapsed(g.Key)
+						ui.Row(c.Key("preset-group-" + g.Key)).Height(24).PaddingX(6).AlignItems(ui.Center).
+							Background(colPanelHeader).Radius(ctrlRadius).
+							OnClick(func() { a.toggleLocationCollapsed(g.Key) }).Children(func() {
+							ui.Text(c, groupHeading(g, collapsed)).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
+						})
+						if collapsed {
+							continue
+						}
+						for _, p := range g.Profiles {
+							renderRow(p)
+						}
+					}
+					return
+				}
+				for _, p := range list {
+					renderRow(p)
 				}
 			})
 		})
 	})
+}
+
+// profileIndex returns the position of name in a.profiles, or -1.
+func (a *App) profileIndex(name string) int {
+	for i := range a.profiles {
+		if a.profiles[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// profileColorUI maps a colour tag to the palette colour of its list bar.
+func profileColorUI(tag string) ui.Color {
+	switch model.NormalizeProfileColorTag(tag) {
+	case model.ProfileColorRed:
+		return colDanger
+	case model.ProfileColorOrange, model.ProfileColorYellow:
+		return colWarn
+	case model.ProfileColorGreen:
+		return colSuccess
+	case model.ProfileColorBlue:
+		return colInfo
+	case model.ProfileColorPurple:
+		return colAccent
+	}
+	return colBorder
 }
 
 // profileSubtitle is the second line of a profile row: the location, then
@@ -225,10 +380,14 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 	// The lists' entry sits in the card's title bar, so it is in view at the
 	// window's default size without scrolling; the body below scrolls.
 	panelHeader(c, "待应用的配置信息", 0, func() {
+		button(c, a.presetRecommendToggleLabel(), 88, a.togglePresetRecommendations)
 		button(c, a.presetListsToggleLabel(), 112, a.togglePresetLists)
 	}, func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Gap(rowGap).Children(func() {
+				if a.Pre.RecOpen {
+					a.presetRecommendPanel(c)
+				}
 				formRow(c, "方案名:", func() {
 					textField(c, &a.Pre.Name, 0).Grow(1).Placeholder("例如 办公室")
 				})
@@ -288,6 +447,14 @@ func (a *App) presetsEditorPanel(c *ui.Context) {
 				if a.Pre.ListsOpen {
 					a.presetLists(c)
 				}
+				ui.Divider(c)
+				formRow(c, "备注:", func() {
+					textField(c, &a.Pre.Note, 0).Grow(1).Placeholder("可选，仅本机预设备注")
+				})
+				formRow(c, "颜色标签:", func() {
+					ui.Select(c, &a.Pre.ColorLabel, profileColorLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
+					button(c, "保存备注标签", 112, a.saveNoteTagSelected)
+				})
 			})
 		})
 	}).Grow(1)
