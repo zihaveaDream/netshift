@@ -154,7 +154,7 @@ func (a *App) wizardChooseStep(c *ui.Context) {
 		a.wizardNetworkSource(c, "已保存网段（来自已保存方案的静态地址）", savedRouteNetworks(a.profiles))
 		a.wizardNetworkSource(c, "历史网段（来自 DHCP 历史与配置快照）", a.Wizard.HistoryNets)
 		formRow(c, "自定义 CIDR:", func() {
-			monoField(c, &a.Wizard.CustomNet, 220).Placeholder("如 10.20.0.0/16 或 10.20.0.0/255.255.0.0")
+			monoField(c, &a.Wizard.CustomNet, 220).Placeholder("如 10.20.0.0/16").Tooltip("也可输入点分掩码，如 10.20.0.0/255.255.0.0")
 			button(c, "添加自定义网段", 132, a.wizardAddCustomTarget)
 		})
 		if len(a.Wizard.Targets) == 0 {

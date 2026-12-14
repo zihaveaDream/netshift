@@ -186,7 +186,7 @@ func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 			}
 			ui.Spacer(c).Grow(1)
 			ui.Text(c, "角色:").Width(38).FontSize(bodySize).TextColor(colLabel).SingleLine()
-			textField(c, &da.Role, 130).Placeholder("业务网卡 / 互联网出口 / 备用")
+			textField(c, &da.Role, 130).Placeholder("如 业务网卡").Tooltip("可填写业务网卡、互联网出口或备用等角色")
 		})
 		formRow(c, "地址:", func() {
 			ui.Select(c, &da.AddressAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)

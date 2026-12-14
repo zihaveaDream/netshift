@@ -38,36 +38,42 @@ func TestCaptureFrames(t *testing.T) {
 	// 「显示虚拟/VPN (2)」 count is fixed instead of following the host machine.
 	list := []netcfg.Adapter{
 		{
-			Name:          "以太网",
-			GUID:          "00000000-0000-4000-8000-000000000001",
-			DNSMode:       netcfg.DNSConfig{Mode: model.ModeManual, Servers: []string{"223.5.5.5", "114.114.114.114"}},
-			Description:   "PCIe GbE Controller",
-			Index:         12,
-			Up:            true,
-			DHCP:          false,
-			MAC:           "021A2B3C4D5E",
-			IfType:        6,
-			Category:      netcfg.CategoryEthernet,
-			LinkSpeedMbps: 1000,
-			IPv4:          []string{"192.168.1.10"},
-			Masks:         []string{"255.255.255.0"},
-			Gateways:      []string{"192.168.1.1"},
-			DNS:           []string{"223.5.5.5", "114.114.114.114"},
+			Name:            "以太网",
+			GUID:            "00000000-0000-4000-8000-000000000001",
+			InterfaceMetric: netcfg.InterfaceMetric{Read: true, Automatic: netcfg.No, Value: 25},
+			GatewayMetrics:  map[string]int{"192.168.1.1": 20},
+			DNSMode:         netcfg.DNSConfig{Mode: model.ModeManual, Servers: []string{"223.5.5.5", "114.114.114.114"}},
+			Description:     "PCIe GbE Controller",
+			Index:           12,
+			Up:              true,
+			DHCP:            false,
+			MAC:             "021A2B3C4D5E",
+			IfType:          6,
+			Category:        netcfg.CategoryEthernet,
+			LinkSpeedMbps:   1000,
+			IPv4:            []string{"192.168.1.10"},
+			Masks:           []string{"255.255.255.0"},
+			Gateways:        []string{"192.168.1.1"},
+			DNS:             []string{"223.5.5.5", "114.114.114.114"},
 		},
 		{
-			Name:          "WLAN",
-			Description:   "Wi-Fi 6 Wireless Adapter",
-			Index:         18,
-			Up:            true,
-			DHCP:          true,
-			MAC:           "021A2B3C4D5F",
-			IfType:        71,
-			Category:      netcfg.CategoryWiFi,
-			LinkSpeedMbps: 866,
-			IPv4:          []string{"192.168.10.25"},
-			Masks:         []string{"255.255.255.0"},
-			Gateways:      []string{"192.168.10.1"},
-			DNS:           []string{"192.168.10.1"},
+			Name:            "WLAN",
+			GUID:            "00000000-0000-4000-8000-000000000002",
+			DNSMode:         netcfg.DNSConfig{Mode: model.ModeAuto, Servers: []string{"192.168.10.1"}},
+			InterfaceMetric: netcfg.InterfaceMetric{Read: true, Automatic: netcfg.Yes, Value: 10},
+			GatewayMetrics:  map[string]int{"192.168.10.1": 5},
+			Description:     "Wi-Fi 6 Wireless Adapter",
+			Index:           18,
+			Up:              true,
+			DHCP:            true,
+			MAC:             "021A2B3C4D5F",
+			IfType:          71,
+			Category:        netcfg.CategoryWiFi,
+			LinkSpeedMbps:   866,
+			IPv4:            []string{"192.168.10.25"},
+			Masks:           []string{"255.255.255.0"},
+			Gateways:        []string{"192.168.10.1"},
+			DNS:             []string{"192.168.10.1"},
 		},
 		syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual),
 		syntheticAdapter("WireGuard Tunnel", "10.66.0.2", "000C29AABBCD", netcfg.CategoryVPN),
@@ -193,6 +199,23 @@ func TestCaptureFrames(t *testing.T) {
 	for _, tc := range cases {
 		func() {
 			switch tc.name {
+			case "overview":
+				app.Overview.TableRead = true
+				app.Overview.TableAt = leaseAt(28, 9, 42)
+				app.Overview.TableEntries = []routing.RouteEntry{
+					ovDefault("192.168.10.1", "192.168.10.25", "15"),
+					ovDefault("192.168.1.1", "192.168.1.10", "45"),
+				}
+			case "route-wizard":
+				app.prepareRouteWizard()
+				if app.Wizard.InternetGUID == app.Wizard.BusinessGUID {
+					t.Fatal("向导截图未使用两张不同的网卡")
+				}
+			case "environments":
+				app.envStartNew()
+				app.Env.Draft.Name = "办公双网卡"
+			case "appearance":
+				app.setStatus("就绪")
 			case "advanced-ip":
 				app.Adv.Tab = 0
 				app.Adv.LastTab = 0
