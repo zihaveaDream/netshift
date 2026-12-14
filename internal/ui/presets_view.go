@@ -201,19 +201,21 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 		pill(c, fmt.Sprintf("%d", len(list)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 	}
 	panelHeader(c, "方案列表", 276, headerRight, func() {
-		searchField(c, &a.Pre.Query, "搜索方案、地点、全部 IP/DNS 或备注")
-		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Select(c, &a.Pre.TypeFilter, profileTypeFilters).Width(104).Height(22).FontSize(hintSize)
+		searchField(c, &a.Pre.Query, "方案、地点、IP、DNS 或备注")
+		ui.Row(c).Height(24).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Checkbox(c, &a.Pre.OnlyFavorites, "只看收藏").FontSize(hintSize)
 			ui.Checkbox(c, &a.Pre.OnlyPinned, "只看置顶").FontSize(hintSize)
+		})
+		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Select(c, &a.Pre.TypeFilter, profileTypeFilters).Width(104).Height(22).FontSize(hintSize)
+			ui.Checkbox(c, &a.Pre.GroupByLocation, "按地点分组").FontSize(hintSize)
 		})
 		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Select(c, &a.Pre.RecSources.AdapterTypeFilter, profileAdapterTypeFilters).Width(132).Height(22).FontSize(hintSize)
 			hint(c, "按本地网卡关联")
 		})
 		ui.Row(c).Height(24).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Checkbox(c, &a.Pre.GroupByLocation, "按地点分组").FontSize(hintSize)
-			sel := ui.Select(c, &a.Pre.SortLabel, profileSortLabels).Width(118).Height(22).FontSize(hintSize)
+			sel := ui.Select(c, &a.Pre.SortLabel, profileSortLabels).Grow(1).Height(22).FontSize(hintSize)
 			if sel.Changed() {
 				a.applySortLabel()
 			}

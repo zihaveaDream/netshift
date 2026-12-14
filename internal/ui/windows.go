@@ -154,6 +154,7 @@ func (a *App) openToolbox() {
 
 // openDiag shows the network connectivity diagnostic window.
 func (a *App) openDiag() {
+	a.overviewRefreshTableAsync()
 	if ad := a.currentAdapter(); len(ad.Gateways) > 0 && a.Diag.PortHost == "192.168.1.1" {
 		a.Diag.PortHost = ad.Gateways[0]
 	}

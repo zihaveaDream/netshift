@@ -13,9 +13,6 @@ func (a *App) DiagView(c *ui.Context) {
 	useTheme(c)
 	ad := a.currentAdapter()
 	gw := firstOr(ad.Gateways)
-	if gw == "" {
-		gw = a.Form.Gateway
-	}
 	headerRight := func() {
 		if !a.Diag.Report.At.IsZero() {
 			pill(c, "更新于 "+a.Diag.Report.At.Format("15:04:05"), colTextMuted, colSurfaceSubtle, colBorderSoft)
@@ -24,7 +21,9 @@ func (a *App) DiagView(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
+				a.localDiagnosticPanel(c)
 				panelHeader(c, "基础连通性诊断（默认网关 / DNS / 公网）", 0, headerRight, func() {
+					hint(c, a.diagnosticContext())
 					pairRow(c, "DNS 域名:", func() {
 						textField(c, &a.Diag.DNSArg, 0).Grow(1).Placeholder("www.baidu.com")
 					}, "外网 IP:", 64, func() {
@@ -46,11 +45,11 @@ func (a *App) DiagView(c *ui.Context) {
 									if it.OK {
 										pill(c, "正常", colSuccess, colSuccessBg, colSuccessBorder)
 									} else {
-										pill(c, "异常", colDanger, colDangerBg, colDangerBorder)
+										pill(c, "未知", colWarn, colWarnBg, colWarnBorder)
 									}
 									ui.Text(c, it.Name).Width(76).FontSize(bodySize).TextColor(colText).SingleLine()
 									ui.Text(c, it.Target).Width(150).FontSize(hintSize).TextColor(colLabel).SingleLine()
-									ui.Text(c, it.Detail).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+									longNameText(c, it.Detail, "", hintSize, colTextMuted).Grow(1)
 								})
 							}
 						})

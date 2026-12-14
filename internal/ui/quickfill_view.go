@@ -96,7 +96,7 @@ func (a *App) QuickFillView(c *ui.Context) {
 				if q.Err != "" {
 					note(c, "快填偏好读取/保存异常："+q.Err)
 				}
-				hint(c, "自定义与最近使用的快填只修改表单草稿，不会自动写入系统；删除条目会立即保存到 settings.json 的 quick_fill 分区。")
+				hint(c, "快填只修改草稿。添加、修改或删除快填条目后，程序会立即保存列表。")
 				panelHeader(c, "自定义掩码", 0, func() {
 					pill(c, fmt.Sprintf("%d/%d", len(q.Prefs.CustomMasks), store.QuickFillMaxCustom), colTextMuted, colSurfaceSubtle, colBorderSoft)
 				}, func() {

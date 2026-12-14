@@ -597,14 +597,16 @@ type ConflictState struct {
 
 // DiagState holds state for the network connectivity diagnostic window.
 type DiagState struct {
-	DNSArg      string
-	InternetArg string
-	PortHost    string
-	PortNum     string
-	Running     bool
-	Report      netdiag.Report
-	PortRunning bool
-	PortResults []netdiag.CheckItem
+	DNSArg        string
+	InternetArg   string
+	PortHost      string
+	PortNum       string
+	Running       bool
+	Report        netdiag.Report
+	reportAdapter string
+	elapsed       time.Duration
+	PortRunning   bool
+	PortResults   []netdiag.CheckItem
 }
 
 // SysNetState holds state for the System Proxy & Hosts manager window.
@@ -865,15 +867,14 @@ func (a *App) runBasicDiag() {
 	}
 	ad := a.currentAdapter()
 	gw := firstOr(ad.Gateways)
-	if gw == "" {
-		gw = strings.TrimSpace(a.Form.Gateway)
-	}
 	dnsHost := strings.TrimSpace(a.Diag.DNSArg)
 	inetHost := strings.TrimSpace(a.Diag.InternetArg)
 	a.Diag.Running = true
+	started := time.Now()
 	a.setStatus("正在执行连通性诊断（网关 / DNS / 外网）…")
 	go func() {
 		report := netdiag.RunBasic(context.Background(), gw, dnsHost, inetHost)
+		elapsed := time.Since(started)
 		okCount := 0
 		for _, it := range report.Items {
 			if it.OK {
@@ -883,6 +884,7 @@ func (a *App) runBasicDiag() {
 		a.post(func() {
 			a.Diag.Running = false
 			a.Diag.Report = report
+			a.Diag.reportAdapter, a.Diag.elapsed = ad.Name, elapsed
 			a.setStatus(fmt.Sprintf("✓ 连通性诊断完成：%d/%d 项正常", okCount, len(report.Items)))
 		})
 	}()
