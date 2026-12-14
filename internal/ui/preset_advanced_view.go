@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -10,12 +11,27 @@ import (
 )
 
 // presetCounts is the count line under the basic form: how many addresses,
-// gateways and DNS servers the draft holds, and how many of them are beyond
-// what the form shows — the first address, the first gateway and the first
-// two DNS servers.
+// gateways and DNS servers the draft holds, how many of them are beyond what
+// the form shows — the first address, the first gateway and the first two
+// DNS servers — and what the draft does with the interface metric, which is
+// a different thing from the gateway metrics in the gateway list.
 func (a *App) presetCounts() string {
-	return fmt.Sprintf("高级列表：%s · %s · %s",
-		countRows("IP", a.Pre.IPs, 1), countRows("网关", a.Pre.GWs, 1), countRows("DNS", a.Pre.DNS, 2))
+	return fmt.Sprintf("高级列表：%s · %s · %s · 接口跃点 %s",
+		countRows("IP", a.Pre.IPs, 1), countRows("网关", a.Pre.GWs, 1), countRows("DNS", a.Pre.DNS, 2), a.presetMetricLabel())
+}
+
+// presetMetricLabel names the draft's interface metric choice.
+func (a *App) presetMetricLabel() string {
+	switch a.Pre.Draft.InterfaceMetric.Effective() {
+	case model.ModeAuto:
+		return "自动"
+	case model.ModeManual:
+		if v, err := strconv.Atoi(strings.TrimSpace(a.Pre.MetricValue)); err == nil {
+			return strconv.Itoa(v)
+		}
+		return "手动（未填）"
+	}
+	return "不改"
 }
 
 // countRows is "N 个 noun", with "（附加 M）" when more than shown are set.
@@ -59,14 +75,26 @@ func (a *App) togglePresetLists() {
 
 // presetLists draws the editor's advanced lists: every address, gateway and
 // DNS server of the draft on its own tab, the first of each being the entry
-// the basic form shows. Typing in that row moves the form and typing in the
-// form moves the row, as they are the same entry; the rows after it are the
-// profile's additional entries, kept by every save.
+// the basic form shows, and above them the draft's interface metric choice —
+// apart from the gateway metrics, which sit in the gateway list. Typing in
+// that first row moves the form and typing in the form moves the row, as
+// they are the same entry; the rows after it are the profile's additional
+// entries, kept by every save.
 func (a *App) presetLists(c *ui.Context) {
 	if a.Pre.ListsTab != a.Pre.ListsLastTab {
 		a.Pre.ListsDraft = AddressRow{}
 		a.Pre.ListsLastTab = a.Pre.ListsTab
 	}
+	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "接口跃点:").Width(labelW).FontSize(bodySize).TextColor(colLabel).SingleLine()
+		ui.RadioGroup(c, func() {
+			ui.Radio(c, &a.Pre.Draft.InterfaceMetric.Mode, model.ModeKeep, "不改").FontSize(bodySize)
+			ui.Radio(c, &a.Pre.Draft.InterfaceMetric.Mode, model.ModeAuto, "自动").FontSize(bodySize)
+			ui.Radio(c, &a.Pre.Draft.InterfaceMetric.Mode, model.ModeManual, "手动").FontSize(bodySize)
+		}).Row().Gap(colGap)
+		inlineField(c, &a.Pre.MetricValue, 72, rowH-4, bodySize).
+			Disabled(a.Pre.Draft.InterfaceMetric.Mode != model.ModeManual).Placeholder("1..9999")
+	})
 	ui.Tabs(c, &a.Pre.ListsTab, "IP 地址", "网关地址", "DNS 服务器").Height(34).FontSize(bodySize)
 	ui.Column(c).Gap(rowGap).Children(func() {
 		switch a.Pre.ListsTab {

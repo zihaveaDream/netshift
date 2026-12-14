@@ -119,7 +119,8 @@ func TestAdvancedViewTabs(t *testing.T) {
 	}
 	app.Adv.Tab = 3
 	tt.Frame()
-	for _, want := range []string{"修改适配器跃点数", "自动", "自定义", "释放适配器的 IP 地址", "更新适配器的 IP 地址", "清除 DNS 解析程序缓存"} {
+	// v0.2.0: the metric choice is threefold — 保持 / 自动 / 手动 (was 自动 / 自定义).
+	for _, want := range []string{"修改适配器跃点数", "保持", "自动", "手动", "释放适配器的 IP 地址", "更新适配器的 IP 地址", "清除 DNS 解析程序缓存"} {
 		if !tt.HasText(want) {
 			t.Errorf("other page is missing %q", want)
 		}
@@ -365,7 +366,8 @@ func TestRequestPreservesMultiIPAndMainFormDNS(t *testing.T) {
 func TestDHCPModeIgnoresDisabledStaticDNS(t *testing.T) {
 	app := newTestApp(t)
 	app.adapter = "以太网"
-	app.Form.Mode = 0 // 自动获取地址（输入框全部禁用）
+	app.Form.Mode = 0                 // 自动获取地址（地址输入框全部禁用）
+	app.Form.DNSMode = model.ModeAuto // 自动获取 DNS：DNS 输入框禁用，残留内容不应用（v0.2.0 起 DNS 与地址分开选择）
 	app.Form.IP = "192.168.1.10"
 	app.Form.Mask = "255.255.255.0"
 	app.Form.DNS1 = "invalid-leftover-dns"

@@ -58,7 +58,7 @@ type Profile struct {
 	Name      string    // section name, shown in the preset list
 	Location  string    // project site, from the batch script's vocabulary
 	Adapter   string    // connection name, e.g. 以太网
-	DHCP      bool      // true: obtain an address automatically
+	DHCP      bool      // true: obtain an address automatically. Kept for files from before the modes existed and for readers that know no more; AddressMode decides when set.
 	IPv4      []string  // static addresses, in order
 	Masks     []string  // one per address
 	Gateways  []Gateway // gateways with metrics, in order
@@ -68,6 +68,14 @@ type Profile struct {
 	MAC       string    // MAC to apply, "" for none
 	Usage     int       // how often it was applied, for recent-first order
 	UpdatedAt time.Time // last save
+
+	// The modes are optional: absent from files written before v0.2.0, which
+	// read back as ModeLegacy and apply as they did (see EffectiveAddressMode
+	// and EffectiveDNSMode). DHCP stays in step with AddressMode for readers
+	// that know only the boolean.
+	AddressMode     Mode          // of the address
+	DNSMode         Mode          // of the DNS servers
+	InterfaceMetric MetricSetting // of the interface metric
 }
 
 // Clone returns a deep copy.
@@ -121,7 +129,9 @@ func (p Profile) SecondaryDNS() string {
 }
 
 // Validate reports the first problem with the profile, in the words the UI
-// shows. Details that a disabled branch needs are not checked.
+// shows. Details that a disabled branch needs are not checked: an address
+// list is only checked when the address is set to manual, DNS servers are
+// checked whenever the record holds them, and a kept setting is not checked.
 func (p Profile) Validate() error {
 	if strings.TrimSpace(p.Name) == "" {
 		return fmt.Errorf("方案名不能为空")
@@ -129,7 +139,16 @@ func (p Profile) Validate() error {
 	if strings.ContainsAny(p.Name, "[]=\r\n") {
 		return fmt.Errorf("方案名不能包含 [ ] = 或换行")
 	}
-	if !p.DHCP {
+	if !p.AddressMode.IsKnown() && p.AddressMode != ModeLegacy {
+		return fmt.Errorf("未知的地址模式：%s", p.AddressMode)
+	}
+	if !p.DNSMode.IsKnown() && p.DNSMode != ModeLegacy {
+		return fmt.Errorf("未知的 DNS 模式：%s", p.DNSMode)
+	}
+	if err := p.InterfaceMetric.Validate(); err != nil {
+		return err
+	}
+	if p.EffectiveAddressMode() == ModeManual {
 		if len(p.IPv4) == 0 {
 			return fmt.Errorf("请填写 IP 地址")
 		}
