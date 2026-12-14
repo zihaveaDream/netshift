@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,7 +129,13 @@ type Advanced struct {
 	PageOnly     bool
 }
 
-// Presets is the state of the presets window.
+// Presets is the state of the presets window. The editor works on a complete
+// profile: Draft is the loaded profile as cloned, keeping the adapter, usage
+// and update time the next save carries over; IPs, GWs and DNS hold every
+// address, gateway and DNS server of the profile as rows; and Edit, the basic
+// form, shows and edits the first address, the first gateway and the first two
+// DNS servers. The other rows are the profile's additional entries, which the
+// form has no field for and a save must keep (see commitEditor).
 type Presets struct {
 	Query      string
 	Selected   int
@@ -138,6 +145,27 @@ type Presets struct {
 	Location   string
 	Edit       Form
 	Dirty      bool
+
+	Draft model.Profile
+	IPs   []AddressRow // every static address with its mask; row 0 is the form's
+	GWs   []AddressRow // every gateway with its metric text; row 0 is the form's
+	DNS   []AddressRow // every DNS server; rows 0 and 1 are the form's
+
+	ListsOpen     bool        // the advanced lists are expanded under the basic form
+	ListsTab      int         // 0: addresses, 1: gateways, 2: DNS servers
+	ListsLastTab  int         // the tab of the previous frame, to clear the add row on a change
+	ListsDraft    AddressRow  // the add row of the advanced lists
+	ConfirmDelete bool        // the delete confirmation is open
+	DeleteTarget  string      // the profile it names and removes: the selected profile's original name
+	ConflictOpen  bool        // the name-conflict dialog is open
+	Pending       *presetSave // the save waiting for that dialog's answer
+}
+
+// presetSave is a save the conflict dialog holds until the user chooses.
+type presetSave struct {
+	profile model.Profile
+	oldName string // the entry an in-place save replaces; "" for a new profile
+	asNew   bool
 }
 
 // SubnetState is the subnet calculator's state.
@@ -292,13 +320,8 @@ func (a *App) load() {
 	if err != nil {
 		a.profilesErr = err.Error()
 	}
-	if err == nil && len(a.profiles) == 0 && a.store.LegacyExists() {
-		if imported, err := a.store.ImportLegacy(); err == nil && len(imported) > 0 {
-			a.profiles = append(a.profiles, imported...)
-			_ = a.store.Save(a.profiles)
-			_ = a.store.BackupLegacy(time.Now())
-			a.status = fmt.Sprintf("✓ 已从 ip_history.txt 导入 %d 条历史配置", len(imported))
-		}
+	if err == nil && a.store.ProfileFileMissing() && a.store.LegacyExists() {
+		a.importLegacy()
 	}
 	// The history comes before the adapters: listing them records the leases
 	// the machine already holds.
@@ -332,6 +355,29 @@ func (a *App) load() {
 		}
 	}
 	a.loaded = true
+}
+
+// importLegacy runs the one-time import of the batch script's ip_history.txt
+// into a new ip.dat and reports how it went. A step that fails leaves the
+// files as they were and is an error; a rename of the old file that fails
+// leaves the import in place and is a warning, since the next start finds
+// ip.dat and does not import again. A file with nothing importable is left
+// alone, as before.
+func (a *App) importLegacy() {
+	m, err := a.store.MigrateLegacy(time.Now())
+	switch {
+	case err != nil:
+		a.status = "✗ " + err.Error()
+	case len(m.Imported) == 0:
+		return
+	case m.ArchiveErr != nil:
+		a.profiles = m.Imported
+		a.status = fmt.Sprintf("⚠ 已从 ip_history.txt 导入 %d 条历史配置，但归档原文件失败：%v（原文件保留，不会重复导入）",
+			len(m.Imported), m.ArchiveErr)
+	default:
+		a.profiles = m.Imported
+		a.status = fmt.Sprintf("✓ 已从 ip_history.txt 导入 %d 条历史配置，原文件已归档为 %s", len(m.Imported), filepath.Base(m.Archived))
+	}
 }
 
 // Store returns the app's file store.
@@ -1159,9 +1205,12 @@ func (a *App) saveProfile(name, location string) error {
 	return a.saveProfileModel(p, "", true)
 }
 
-// saveProfileModel validates and persists p into a.profiles and ip.dat.
-// When asNew is false and oldName is non-empty, it updates the entry named oldName
-// (handling in-place renames cleanly).
+// saveProfileModel validates p and persists it into a.profiles and ip.dat.
+// When asNew is false and oldName is non-empty, it replaces the entry named
+// oldName (an in-place edit, or a rename when p.Name differs); otherwise it
+// replaces the entry named p.Name, or adds p when there is none. Another entry
+// already carrying p.Name is refused: the caller settles that with the user
+// first (see saveEditor). A failed write leaves a.profiles as it was.
 func (a *App) saveProfileModel(p model.Profile, oldName string, asNew bool) error {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Location = strings.TrimSpace(p.Location)
@@ -1173,51 +1222,40 @@ func (a *App) saveProfileModel(p model.Profile, oldName string, asNew bool) erro
 	if !asNew && oldName != "" {
 		target = oldName
 	}
+	if target != p.Name && a.profileNamed(p.Name) != nil {
+		return fmt.Errorf("已有名为「%s」的方案", p.Name)
+	}
+	next := make([]model.Profile, 0, len(a.profiles)+1)
 	replaced := false
-	for i := range a.profiles {
-		if a.profiles[i].Name == target {
-			p.Usage = a.profiles[i].Usage
-			a.profiles[i] = p
+	for _, q := range a.profiles {
+		if q.Name == target {
+			p.Usage = q.Usage
+			next = append(next, p)
 			replaced = true
-			break
+			continue
 		}
+		next = append(next, q)
 	}
 	if !replaced {
-		// Also check if another profile already has p.Name to avoid duplicates.
-		for i := range a.profiles {
-			if a.profiles[i].Name == p.Name {
-				p.Usage = a.profiles[i].Usage
-				a.profiles[i] = p
-				replaced = true
-				break
-			}
-		}
+		next = append(next, p)
 	}
-	if !replaced {
-		a.profiles = append(a.profiles, p)
-	}
-	model.SortProfiles(a.profiles)
-	if err := a.store.Save(a.profiles); err != nil {
-		return err
-	}
-	a.RefreshTrayMenu()
-	return nil
+	return a.commitProfiles(next)
 }
 
-// deleteProfile removes a profile by name.
+// deleteProfile removes the profile named name and persists the list; a
+// failed write leaves a.profiles as it was. A name no profile has is an
+// error, and nothing is written.
 func (a *App) deleteProfile(name string) error {
-	var out []model.Profile
+	next := make([]model.Profile, 0, len(a.profiles))
 	for _, p := range a.profiles {
 		if p.Name != name {
-			out = append(out, p)
+			next = append(next, p)
 		}
 	}
-	a.profiles = out
-	if err := a.store.Save(a.profiles); err != nil {
-		return err
+	if len(next) == len(a.profiles) {
+		return fmt.Errorf("没有名为「%s」的方案", name)
 	}
-	a.RefreshTrayMenu()
-	return nil
+	return a.commitProfiles(next)
 }
 
 // applyProfile applies a saved profile and counts the use.
@@ -1260,7 +1298,7 @@ func (a *App) applyProfile(p model.Profile) {
 			model.SortProfiles(a.profiles)
 			_ = a.store.Save(a.profiles)
 			a.Form.LoadFrom(p)
-			a.loadAdvancedFromForm()
+			a.loadAdvancedFromProfile(p)
 			a.RefreshTrayMenu()
 		})
 		if p.DHCP {

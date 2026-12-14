@@ -29,11 +29,16 @@ func (a *App) filteredProfiles() []model.Profile {
 	return out
 }
 
-// loadIntoEditor puts a profile into the presets editor.
+// loadIntoEditor puts a profile into the presets editor: a clone as the
+// draft, every entry as a row, and the basic form showing the first ones.
+// The draft keeps the profile's adapter, so saving an edit targets the
+// adapter it was saved for, not the one the main window has selected.
 func (a *App) loadIntoEditor(p model.Profile) {
 	a.Pre.Name = p.Name
 	a.Pre.EditingOld = p.Name
 	a.Pre.Location = p.Location
+	a.Pre.Draft = p.Clone()
+	a.Pre.IPs, a.Pre.GWs, a.Pre.DNS = profileRows(p)
 	a.Pre.Edit = Form{}
 	a.Pre.Edit.LoadFrom(p)
 }
@@ -49,19 +54,8 @@ func (a *App) PresetsView(c *ui.Context) {
 			a.presetsEditorPanel(c)
 		})
 		footerBar(c, func() {
-			button(c, "重新加载方案", 122, func() {
-				if loaded, err := a.store.Load(); err == nil {
-					a.profiles = loaded
-					a.setStatus(fmt.Sprintf("✓ 已重新加载 %d 个方案", len(loaded)))
-				} else {
-					a.setStatus("✗ " + err.Error())
-				}
-			})
-			button(c, "载入到主界面", 122, func() {
-				a.Form = a.Pre.Edit
-				a.loadAdvancedFromForm()
-				a.setStatus("✓ 已载入到主界面，确认后点「应用配置」")
-			})
+			button(c, "重新加载方案", 122, a.reloadProfiles)
+			button(c, "载入到主界面", 122, a.loadEditorIntoMain)
 			dangerButton(c, "删除当前方案", 122, a.deleteCurrentProfile)
 			ui.Spacer(c).Grow(1)
 			button(c, "保存方案修改", 122, func() { a.saveEditor(false) })
@@ -71,6 +65,75 @@ func (a *App) PresetsView(c *ui.Context) {
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
+	if a.Pre.ConfirmDelete {
+		a.presetDeleteDialog(c)
+	}
+	if a.Pre.ConflictOpen {
+		a.presetConflictDialog(c)
+	}
+}
+
+// presetDeleteDialog asks before removing the profile 删除当前方案 named,
+// which is the selected profile's original name — not the name in the editor,
+// which may be an unsaved rename of another profile.
+func (a *App) presetDeleteDialog(c *ui.Context) {
+	name := a.Pre.DeleteTarget
+	message := fmt.Sprintf("确定删除方案「%s」吗？此操作不可恢复。", name)
+	if typed := strings.TrimSpace(a.Pre.Name); a.Pre.EditingOld == name && typed != name {
+		message += fmt.Sprintf("\n编辑器中的名称「%s」尚未保存，不受影响。", typed)
+	}
+	res := ui.AlertDialog(c, &a.Pre.ConfirmDelete, "确认删除方案", message, "取消", "确认删除")
+	if res == 1 {
+		a.confirmDeleteProfile(name)
+	}
+	if res != -1 {
+		a.Pre.DeleteTarget = ""
+	}
+}
+
+// presetConflictDialog settles a save whose name another saved profile has:
+// overwrite that one, save under the next free number, or change nothing.
+func (a *App) presetConflictDialog(c *ui.Context) {
+	if a.Pre.Pending == nil {
+		a.Pre.ConflictOpen = false
+		return
+	}
+	res := ui.AlertDialog(c, &a.Pre.ConflictOpen, "方案名冲突", a.conflictMessage(a.Pre.Pending), "取消", "自动编号", "覆盖")
+	if res != -1 {
+		a.resolveSaveConflict(res)
+	}
+}
+
+// reloadProfiles replaces the saved profiles with what ip.dat holds now and
+// refreshes the tray. The editor is not thrown away: a draft that is not
+// saved as it stands — a new one, or a selected profile changed since it was
+// loaded — stays untouched and the status says so; an unchanged editor
+// showing a profile the file still holds switches to the file's new copy;
+// one whose profile the file no longer has keeps its content as a new draft.
+// A file that does not load leaves the list as it was.
+func (a *App) reloadProfiles() {
+	loaded, err := a.store.Load()
+	if err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	dirty := a.editorDirty()
+	selected := a.Pre.EditingOld
+	a.profiles = loaded
+	a.RefreshTrayMenu()
+	note := ""
+	switch {
+	case dirty:
+		note = "，编辑器中未保存的草稿已保留"
+	case selected != "":
+		if p := a.profileNamed(selected); p != nil {
+			a.loadIntoEditor(*p)
+		} else {
+			a.Pre.EditingOld = ""
+			note = fmt.Sprintf("，方案「%s」已不在文件中，编辑器保留其内容，可另存为新方案", selected)
+		}
+	}
+	a.setStatus(fmt.Sprintf("✓ 已重新加载 %d 个方案%s", len(loaded), note))
 }
 
 func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
@@ -94,7 +157,7 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile) {
 				for i, p := range list {
 					i, p := i, p
 					selected := a.Pre.EditingOld == p.Name || (a.Pre.EditingOld == "" && a.Pre.Name == p.Name)
-					row := ui.Row(c.Key("preset-"+p.Name)).Height(44).PaddingX(8).Gap(8).
+					row := ui.Row(c.Key("preset-" + p.Name)).Height(44).PaddingX(8).Gap(8).
 						AlignItems(ui.Center).Radius(ctrlRadius)
 					if selected {
 						row = row.Background(colSurfacePressed).Border(1, colInfoBorder)
@@ -146,79 +209,133 @@ func profileSubtitle(p model.Profile) string {
 
 func (a *App) presetsEditorPanel(c *ui.Context) {
 	panel(c, "待应用的配置信息", 0, func() {
-		formRow(c, "方案名:", func() {
-			textField(c, &a.Pre.Name, 0).Grow(1).Placeholder("例如 办公室")
-		})
-		formRow(c, "项目地点:", func() {
-			textField(c, &a.Pre.Location, 0).Grow(1).Placeholder("例如 北京-XX")
-			button(c, "继承同地点配置", 136, a.inheritFromLocation)
-		})
-		ui.Divider(c)
-		ui.RadioGroup(c, func() {
-			ui.Radio(c, &a.Pre.Edit.Mode, 0, "自动获取地址").FontSize(bodySize)
-			ui.Radio(c, &a.Pre.Edit.Mode, 1, "使用以下地址").FontSize(bodySize)
-		}).Row().Gap(colGap)
-		auto := a.Pre.Edit.Mode == 0
-		editMono := func(label string, value *string, disabled bool, ph string) {
-			formRow(c, label, func() {
-				monoField(c, value, 0).Grow(1).Disabled(disabled).Placeholder(ph)
+		// The advanced lists double the editor's height, so the body scrolls.
+		ui.Scroll(c).Grow(1).Children(func() {
+			ui.Column(c).Gap(rowGap).Children(func() {
+				formRow(c, "方案名:", func() {
+					textField(c, &a.Pre.Name, 0).Grow(1).Placeholder("例如 办公室")
+				})
+				formRow(c, "项目地点:", func() {
+					textField(c, &a.Pre.Location, 0).Grow(1).Placeholder("例如 北京-XX")
+					button(c, "继承同地点配置", 136, a.inheritFromLocation)
+				})
+				ui.Divider(c)
+				ui.RadioGroup(c, func() {
+					ui.Radio(c, &a.Pre.Edit.Mode, 0, "自动获取地址").FontSize(bodySize)
+					ui.Radio(c, &a.Pre.Edit.Mode, 1, "使用以下地址").FontSize(bodySize)
+				}).Row().Gap(colGap)
+				auto := a.Pre.Edit.Mode == 0
+				// editMono and editText bind a field of the form; onInput runs
+				// in the frame the user typed in it, so the row the form shows
+				// follows the form as it changes (see pushAddress and the rest).
+				editMono := func(label string, value *string, disabled bool, ph string, onInput func()) {
+					formRow(c, label, func() {
+						in := monoField(c, value, 0).Grow(1).Disabled(disabled).Placeholder(ph)
+						if onInput != nil && in.Changed() {
+							onInput()
+						}
+					})
+				}
+				editText := func(label string, value *string, ph string) {
+					formRow(c, label, func() {
+						textField(c, value, 0).Grow(1).Placeholder(ph)
+					})
+				}
+				editMono("IP 地址:", &a.Pre.Edit.IP, auto, "192.168.1.10", a.pushAddress)
+				editMono("子网掩码:", &a.Pre.Edit.Mask, auto, "255.255.255.0", a.pushAddress)
+				editMono("默认网关:", &a.Pre.Edit.Gateway, auto, "192.168.1.1", a.pushGateway)
+				editMono("首选 DNS:", &a.Pre.Edit.DNS1, false, "192.168.1.1", a.pushDNS)
+				editMono("备用 DNS:", &a.Pre.Edit.DNS2, false, "8.8.8.8", a.pushDNS)
+				ui.Divider(c)
+				editText("计算机名:", &a.Pre.Edit.Computer, "可选，留空不修改")
+				editText("工作组:", &a.Pre.Edit.Workgroup, "可选，留空不修改")
+				editMono("MAC 地址:", &a.Pre.Edit.MAC, false, "可选，AA-BB-CC-DD-EE-FF", nil)
+				ui.Divider(c)
+				// The advanced lists come last, so expanding them moves nothing
+				// above and the scroll takes up the extra height.
+				ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, a.presetCounts()).FontSize(hintSize).TextColor(colTextMuted).
+						SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+					button(c, a.presetListsToggleLabel(), 112, a.togglePresetLists)
+				})
+				if a.Pre.ListsOpen {
+					a.presetLists(c)
+				}
 			})
-		}
-		editText := func(label string, value *string, ph string) {
-			formRow(c, label, func() {
-				textField(c, value, 0).Grow(1).Placeholder(ph)
-			})
-		}
-		editMono("IP 地址:", &a.Pre.Edit.IP, auto, "192.168.1.10")
-		editMono("子网掩码:", &a.Pre.Edit.Mask, auto, "255.255.255.0")
-		editMono("默认网关:", &a.Pre.Edit.Gateway, auto, "192.168.1.1")
-		editMono("首选 DNS:", &a.Pre.Edit.DNS1, false, "192.168.1.1")
-		editMono("备用 DNS:", &a.Pre.Edit.DNS2, false, "8.8.8.8")
-		ui.Divider(c)
-		editText("计算机名:", &a.Pre.Edit.Computer, "可选，留空不修改")
-		editText("工作组:", &a.Pre.Edit.Workgroup, "可选，留空不修改")
-		editMono("MAC 地址:", &a.Pre.Edit.MAC, false, "可选，AA-BB-CC-DD-EE-FF")
+		})
 	}).Grow(1)
 }
 
-// saveCurrent opens the presets window with the main window's configuration
-// loaded as a new profile.
+// saveCurrent opens the presets window with the main window's whole
+// configuration — the form and every extra address, gateway and DNS server of
+// the advanced tables — loaded as a new profile.
 func (a *App) saveCurrent() {
-	a.Pre.Edit = a.Form
-	a.Pre.Name = a.profileName()
-	a.Pre.EditingOld = ""
-	a.Pre.Selected = -1
+	a.loadCurrentIntoEditor()
 	a.openPresets()
 	a.setStatus("确认方案名后点「另存为新方案」")
 }
 
-// profileFromEditor builds a profile from the editor's fields.
-func (a *App) profileFromEditor() model.Profile {
-	return a.Pre.Edit.Profile(strings.TrimSpace(a.Pre.Name), strings.TrimSpace(a.Pre.Location), a.adapter)
+// loadCurrentIntoEditor puts the main window's whole configuration into the
+// presets editor as a new profile, under the name profileName suggests. It
+// is the loading half of saveCurrent, on its own so it runs without a window.
+func (a *App) loadCurrentIntoEditor() {
+	a.Pre.Name = a.profileName()
+	a.Pre.EditingOld = ""
+	a.Pre.Selected = -1
+	a.Pre.Draft = a.buildFullProfile(a.Pre.Name, a.Pre.Location)
+	a.Pre.IPs, a.Pre.GWs, a.Pre.DNS = profileRows(a.Pre.Draft)
+	a.Pre.Edit = a.Form
 }
 
-// saveEditor persists the preset editor's fields cleanly to ip.dat.
+// loadEditorIntoMain copies the editor's whole configuration into the main
+// window: the basic form and the advanced tables, every address, gateway and
+// DNS server of the draft. The editor keeps its own copy; the two no longer
+// share anything.
+func (a *App) loadEditorIntoMain() {
+	p, err := a.profileFromEditor()
+	if err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	a.Form.LoadFrom(p)
+	a.loadAdvancedFromProfile(p)
+	a.setStatus("✓ 已载入到主界面，确认后点「应用配置」")
+}
+
+// saveEditor persists the editor as a profile: in place of the selected one
+// (EditingOld) for 保存方案修改, as a new one for 另存为新方案. A name
+// another saved profile already has is the user's call — overwrite it, save
+// under the next free number, or cancel — so the save waits in a dialog
+// instead of replacing it silently.
 func (a *App) saveEditor(asNew bool) {
-	p := a.profileFromEditor()
+	p, err := a.profileFromEditor()
+	if err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
+	if err := p.Validate(); err != nil {
+		a.setStatus("✗ " + err.Error())
+		return
+	}
 	oldName := ""
 	if !asNew {
 		oldName = a.Pre.EditingOld
 	}
-	if err := a.saveProfileModel(p, oldName, asNew); err != nil {
-		a.setStatus("✗ " + err.Error())
+	if other := a.profileNamed(p.Name); other != nil && other.Name != oldName {
+		a.Pre.Pending = &presetSave{profile: p, oldName: oldName, asNew: asNew}
+		a.Pre.ConflictOpen = true
 		return
 	}
-	a.Pre.Name = p.Name
-	a.Pre.EditingOld = p.Name
+	saved := "✓ 已保存方案修改 " + p.Name
 	if asNew {
-		a.setStatus("✓ 已另存为方案 " + p.Name)
-	} else {
-		a.setStatus("✓ 已保存方案修改 " + p.Name)
+		saved = "✓ 已另存为方案 " + p.Name
 	}
+	a.persistEditor(p, saved, func() error { return a.saveProfileModel(p, oldName, asNew) })
 }
 
 // inheritFromLocation fills the editor's mask/gateway/DNS from the most used
-// profile of the same location, preserving an IP the user already typed.
+// profile of the same location, preserving an IP the user already typed, and
+// writes them into the first rows as a save would.
 func (a *App) inheritFromLocation() {
 	site := strings.TrimSpace(a.Pre.Location)
 	if site == "" {
@@ -247,6 +364,11 @@ func (a *App) inheritFromLocation() {
 	a.Pre.Edit.DNS1 = pick.PrimaryDNS()
 	a.Pre.Edit.DNS2 = pick.SecondaryDNS()
 	a.Pre.Edit.Mode = pickMode(pick)
+	if a.Pre.Edit.Mode != 0 {
+		a.pushAddress()
+		a.pushGateway()
+	}
+	a.pushDNS()
 	a.setStatus("✓ 已从方案「" + pick.Name + "」继承掩码/网关/DNS，可修改 IP")
 }
 
@@ -257,25 +379,32 @@ func pickMode(p *model.Profile) int {
 	return 1
 }
 
-// deleteCurrentProfile removes the profile the editor holds.
+// deleteCurrentProfile asks to delete the profile selected in the list, by
+// its original name (EditingOld). A name typed into the editor is never a
+// target: an unsaved draft, whatever it is called, cannot remove a saved
+// profile, so with nothing selected the button refuses.
 func (a *App) deleteCurrentProfile() {
-	name := strings.TrimSpace(a.Pre.Name)
-	if name == "" {
-		a.setStatus("✗ 请先选择要删除的方案")
+	target := strings.TrimSpace(a.Pre.EditingOld)
+	if target == "" {
+		a.setStatus("✗ 请先选择要删除的方案（只能删除列表中选中的已保存方案，不按编辑框中的名称）")
 		return
 	}
-	if err := a.deleteProfile(name); err != nil {
+	if a.profileNamed(target) == nil {
+		a.setStatus("✗ 方案「" + target + "」已不在保存的方案中，请先重新加载方案")
+		return
+	}
+	a.Pre.DeleteTarget = target
+	a.Pre.ConfirmDelete = true
+}
+
+// applyEditor applies the editor's configuration, every entry of it, to the
+// selected adapter.
+func (a *App) applyEditor() {
+	p, err := a.profileFromEditor()
+	if err != nil {
 		a.setStatus("✗ " + err.Error())
 		return
 	}
-	a.setStatus("✓ 已删除方案 " + name)
-	a.Pre.Name, a.Pre.EditingOld, a.Pre.Location = "", "", ""
-	a.Pre.Edit = Form{}
-}
-
-// applyEditor applies the editor's configuration to the selected adapter.
-func (a *App) applyEditor() {
-	p := a.profileFromEditor()
 	if err := p.Validate(); err != nil {
 		a.setStatus("✗ " + err.Error())
 		return

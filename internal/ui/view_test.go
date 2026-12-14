@@ -182,9 +182,27 @@ func TestPresetsDeleteProfile(t *testing.T) {
 	if err := app.saveProfile("待删除", "某地"); err != nil {
 		t.Fatal(err)
 	}
-	app.Pre.Name = "待删除"
+	// Select the saved profile in the list: 删除当前方案 acts on the selected
+	// saved profile, never on a name typed into the editor.
 	tt := ui.NewTester(app.PresetsView, 720, 520)
+	if err := tt.Click("待删除"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Pre.EditingOld != "待删除" {
+		t.Fatalf("clicking the row did not select the profile: %+v", app.Pre)
+	}
 	if err := tt.Click("删除当前方案"); err != nil {
+		t.Fatal(err)
+	}
+	// 删除 asks first, naming the profile it will remove.
+	tt.Frame()
+	if !tt.HasText("确认删除方案") || !tt.HasText("确定删除方案「待删除」吗") {
+		t.Fatalf("the delete confirmation is not shown: %v", tt.Texts())
+	}
+	if len(app.profiles) != 1 {
+		t.Fatalf("the profile was deleted before the confirmation: %+v", app.profiles)
+	}
+	if err := tt.Click("确认删除"); err != nil {
 		t.Fatal(err)
 	}
 	if len(app.profiles) != 0 {

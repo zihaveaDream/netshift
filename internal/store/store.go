@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,18 +65,32 @@ func (s *Store) Load() ([]model.Profile, error) {
 // Save writes the profiles to ip.dat as UTF-8 with a byte order mark: the
 // Notepad of Windows 10 1607 to 1809 reads a BOM-less UTF-8 file as ANSI and
 // would turn every Chinese profile name into mojibake the moment the user
-// looks at the file and saves it. It writes a temporary file and renames it
-// over the old one, so an interrupted save leaves the previous file whole.
+// looks at the file and saves it.
+//
+// It writes a temporary file in the same directory, closes it, reads it back
+// and checks that the parser recovers every profile whole — every address
+// with its mask, every gateway with its metric, the DNS order, the identity
+// fields, the usage count and the update time — and only then renames it
+// over the old one. A write that fails, or a file that would not read back as
+// what was given, is an error that leaves ip.dat exactly as it was: a
+// profile the INI cannot carry (a gateway the parser would skip, an address
+// a "|" would split, a value a newline would break) is refused here instead
+// of silently losing that part on the next load. A profile with no update
+// time is stamped now, as before.
 func (s *Store) Save(profiles []model.Profile) error {
-	var b strings.Builder
-	b.WriteString("\ufeff")
-	b.WriteString("; NetShift 配置文件\n")
-	b.WriteString("; 每个 [方案名] 是一份可应用的配置，日期格式为 RFC3339\n")
-	for i, p := range profiles {
+	stamped := make([]model.Profile, 0, len(profiles))
+	for _, p := range profiles {
 		p = p.Clone()
 		if p.UpdatedAt.IsZero() {
 			p.UpdatedAt = time.Now()
 		}
+		stamped = append(stamped, p)
+	}
+	var b strings.Builder
+	b.WriteString("\ufeff")
+	b.WriteString("; NetShift 配置文件\n")
+	b.WriteString("; 每个 [方案名] 是一份可应用的配置，日期格式为 RFC3339\n")
+	for i, p := range stamped {
 		if i > 0 {
 			b.WriteString("\n")
 		}
@@ -89,11 +104,125 @@ func (s *Store) Save(profiles []model.Profile) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if err := s.verifyWritten(tmp, stamped); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, s.profilePath()); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+// verifyWritten reads the temporary file back the way Load reads ip.dat and
+// checks the parser recovers exactly want, profile by profile and field by
+// field. The values are compared as the INI keeps them: trimmed, blank
+// entries left out, a nil list and an empty one the same, the update time to
+// the second RFC3339 writes. A field that comes back different names the
+// profile and the field in the error.
+func (s *Store) verifyWritten(path string, want []model.Profile) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	got, err := parseINI(netcfg.DecodeText(raw))
+	if err != nil {
+		return fmt.Errorf("%s 写入后无法回读，原文件未改动：%w", ProfileFile, err)
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("%s 写入后回读不一致：写入 %d 个方案，回读 %d 个，原文件未改动", ProfileFile, len(want), len(got))
+	}
+	for i := range want {
+		if field := persistedFieldDiff(want[i], got[i]); field != "" {
+			return fmt.Errorf("方案「%s」的%s写入后回读不一致，原文件未改动", want[i].Name, field)
+		}
+	}
+	return nil
+}
+
+// persistedFieldDiff returns the Chinese name of the first field the parser
+// recovered differently from p, or "" when the two hold the same
+// configuration.
+func persistedFieldDiff(want, got model.Profile) string {
+	switch {
+	case iniText(want.Name) != got.Name:
+		return "名称"
+	case iniText(want.Location) != got.Location:
+		return "地点"
+	case iniText(want.Adapter) != got.Adapter:
+		return "网卡"
+	case want.DHCP != got.DHCP:
+		return "获取方式"
+	case !sameText(iniList(want.IPv4), got.IPv4):
+		return "IP 地址"
+	case !sameText(iniList(want.Masks), got.Masks):
+		return "子网掩码"
+	case !sameGateways(want.Gateways, got.Gateways):
+		return "网关"
+	case !sameText(iniList(want.DNS), got.DNS):
+		return "DNS"
+	case iniText(want.Computer) != got.Computer:
+		return "计算机名"
+	case iniText(want.Workgroup) != got.Workgroup:
+		return "工作组"
+	case iniText(want.MAC) != got.MAC:
+		return "MAC 地址"
+	case want.Usage != got.Usage:
+		return "使用次数"
+	case !want.UpdatedAt.Truncate(time.Second).Equal(got.UpdatedAt):
+		return "更新时间"
+	}
+	return ""
+}
+
+// iniText is a value as parseINI reads it back: invalid UTF-8 replaced the
+// way writeSection replaces it, and trimmed the way every value is.
+func iniText(v string) string {
+	return strings.TrimSpace(strings.ToValidUTF8(v, "\uFFFD"))
+}
+
+// iniList is a list as the file is asked to keep it: each entry trimmed,
+// blank entries left out (they are written as nothing), invalid UTF-8
+// replaced the way writeSection replaces it. An entry that carries a list
+// separator is kept whole here, so a parseINI that splits it shows up as the
+// difference it is.
+func iniList(list []string) []string {
+	var out []string
+	for _, v := range list {
+		if v = iniText(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// sameText compares two string lists; nil and empty are the same.
+func sameText(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// sameGateways compares gateways as the file keeps them: the address trimmed,
+// the metric as it is. A gateway parseINI skips leaves got shorter, which is
+// the difference.
+func sameGateways(want, got []model.Gateway) bool {
+	if len(want) != len(got) {
+		return false
+	}
+	for i := range want {
+		if strings.TrimSpace(want[i].Addr) != got[i].Addr || want[i].Metric != got[i].Metric {
+			return false
+		}
+	}
+	return true
 }
 
 func writeSection(b *strings.Builder, p model.Profile) {
@@ -282,10 +411,19 @@ func (s *Store) LegacyExists() bool {
 	return err == nil
 }
 
+// ProfileFileMissing reports whether ip.dat does not exist at all, as
+// opposed to existing and holding no profiles: only a machine without the
+// file is one the batch script's history is to be imported into.
+func (s *Store) ProfileFileMissing() bool {
+	_, err := os.Stat(s.profilePath())
+	return os.IsNotExist(err)
+}
+
 // ImportLegacy turns ip_history.txt into profiles. The file's lines hold
 // 地点,系统名,网卡,IP,掩码,网关,首选DNS,备用DNS with 未填写 for empty values;
 // older 7-field lines have no 系统名. The batch script wrote it in the ANSI
-// code page (GBK on a Chinese Windows), which DecodeText reads.
+// code page (GBK on a Chinese Windows), which DecodeText reads. A missing
+// file is not an error and yields no profiles.
 func (s *Store) ImportLegacy() ([]model.Profile, error) {
 	raw, err := os.ReadFile(s.legacyPath())
 	if err != nil {
@@ -294,7 +432,136 @@ func (s *Store) ImportLegacy() ([]model.Profile, error) {
 		}
 		return nil, err
 	}
-	text := netcfg.DecodeText(raw)
+	return parseLegacy(netcfg.DecodeText(raw)), nil
+}
+
+// LegacyMigration is what MigrateLegacy did.
+type LegacyMigration struct {
+	Imported   []model.Profile // the profiles now in ip.dat
+	Backup     string          // the verified copy of ip_history.txt taken before anything was written
+	Archived   string          // where ip_history.txt was moved once ip.dat held the import; "" if that failed
+	ArchiveErr error           // why the move failed, when it did
+}
+
+// MigrateLegacy imports the batch script's ip_history.txt into a new ip.dat
+// in steps that each leave the user's files whole when they fail:
+//
+//  1. the old file is copied to ip_history.bak-<time>.txt and the copy read
+//     back; when that fails nothing else happens;
+//  2. ip.dat is written from the import, which Save verifies by reading it
+//     back; when that fails the copy is removed and ip.dat is left as it
+//     was, absent;
+//  3. only then is the old file renamed to ip_history.<time>.txt, under a
+//     name no existing file has. A rename that fails does not undo the
+//     import — ip.dat is in place, so the next start does not import again —
+//     and ArchiveErr says what to tell the user.
+//
+// It refuses when ip.dat already exists or ip_history.txt is missing, and
+// does nothing when the old file holds no importable line.
+func (s *Store) MigrateLegacy(now time.Time) (LegacyMigration, error) {
+	var m LegacyMigration
+	if !s.ProfileFileMissing() {
+		return m, fmt.Errorf("%s 已存在，不导入 %s", ProfileFile, LegacyFile)
+	}
+	raw, err := os.ReadFile(s.legacyPath())
+	if err != nil {
+		return m, err
+	}
+	m.Imported = parseLegacy(netcfg.DecodeText(raw))
+	if len(m.Imported) == 0 {
+		return m, nil
+	}
+	m.Backup, err = s.backupLegacy(raw, now)
+	if err != nil {
+		return LegacyMigration{}, fmt.Errorf("备份 %s 失败，未迁移：%w", LegacyFile, err)
+	}
+	if err := s.Save(m.Imported); err != nil {
+		_ = os.Remove(m.Backup)
+		return LegacyMigration{}, fmt.Errorf("写入 %s 失败，未迁移：%w", ProfileFile, err)
+	}
+	m.Archived, m.ArchiveErr = s.archiveLegacy(now)
+	return m, nil
+}
+
+// backupLegacy copies the old file's bytes to ip_history.bak-<time>.txt under
+// the first free name of that shape, never over a file that exists, and
+// checks the copy by reading it back. A copy that cannot be written or does
+// not read back is removed and reported.
+func (s *Store) backupLegacy(raw []byte, now time.Time) (string, error) {
+	path, err := s.freePath("ip_history.bak-%s", "txt", now)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return "", err
+	}
+	_, werr := f.Write(raw)
+	cerr := f.Close()
+	if werr != nil {
+		_ = os.Remove(path)
+		return "", werr
+	}
+	if cerr != nil {
+		_ = os.Remove(path)
+		return "", cerr
+	}
+	back, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(back, raw) {
+		_ = os.Remove(path)
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("副本回读与原文件不一致")
+	}
+	return path, nil
+}
+
+// archiveLegacy moves the old file to ip_history.<time>.txt under the first
+// free name of that shape, so no earlier archive or backup is overwritten.
+func (s *Store) archiveLegacy(now time.Time) (string, error) {
+	path, err := s.freePath("ip_history.%s", "txt", now)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(s.legacyPath(), path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// freeNameTries is how many suffixed variants of a backup or archive name
+// are tried before giving up: a collision means a file of the same second,
+// so a handful covers any run of retries.
+const freeNameTries = 9
+
+// freePath returns a path in the store's directory shaped fmt with the time
+// stamped into it — "<stem>-2.<ext>" when that exists, then -3, and so on up
+// to freeNameTries — that no file or directory has. The backup then takes
+// its name with O_EXCL, so a file appearing in between makes the open fail
+// instead of being overwritten; the archive renames onto a name checked
+// free in the same call, and nothing else writes names of that shape.
+func (s *Store) freePath(shape, ext string, now time.Time) (string, error) {
+	base := fmt.Sprintf(shape, now.Format("20060102-150405"))
+	for n := 1; n <= freeNameTries; n++ {
+		name := base
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d", base, n)
+		}
+		path := filepath.Join(s.Dir, name+"."+ext)
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("%s*.%s 的文件名均已占用", base, ext)
+}
+
+// parseLegacy turns the text of ip_history.txt into profiles, one per line
+// that holds an address: the fields are trimmed, 未填写 is empty, a name
+// that is taken gets " (2)" and so on, and a gateway that is not an address
+// is left out — the file cannot keep one, and Save would refuse the whole
+// import for it.
+func parseLegacy(text string) []model.Profile {
 	var out []model.Profile
 	used := map[string]bool{}
 	for _, line := range strings.Split(text, "\n") {
@@ -345,7 +612,7 @@ func (s *Store) ImportLegacy() ([]model.Profile, error) {
 			Computer: sys,
 			Usage:    1,
 		}
-		if gw != "" {
+		if gw != "" && model.ValidateIPv4(gw) == nil {
 			p.Gateways = []model.Gateway{{Addr: gw}}
 		}
 		if dns1 != "" {
@@ -356,17 +623,7 @@ func (s *Store) ImportLegacy() ([]model.Profile, error) {
 		}
 		out = append(out, p)
 	}
-	return out, nil
-}
-
-// BackupLegacy renames ip_history.txt so the import happens only once.
-func (s *Store) BackupLegacy(t time.Time) error {
-	src := s.legacyPath()
-	if _, err := os.Stat(src); err != nil {
-		return nil
-	}
-	dst := filepath.Join(s.Dir, fmt.Sprintf("ip_history.%s.txt", t.Format("20060102-150405")))
-	return os.Rename(src, dst)
+	return out
 }
 
 // LogFormat renders one applied configuration the way the batch script writes
