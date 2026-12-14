@@ -148,6 +148,8 @@ func (a *App) trayFingerprint() string {
 	for _, ig := range a.Pre.Rec.Ignored {
 		fmt.Fprintf(&b, "|i=%s|%s", ig.ProfileName, ig.EnvironmentKey)
 	}
+	b.WriteString("|")
+	b.WriteString(a.localSupplementFingerprint())
 	if !a.Loading {
 		envs, envErr := a.trayEnvironments()
 		fmt.Fprintf(&b, "|envErr=%s", envErr)

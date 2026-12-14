@@ -25,11 +25,32 @@ type recommendationEnvironment struct {
 
 // recommendationSources are the injection seams for the local environment
 // data behind recommendations. A nil Environment derives the snapshot from
-// the app's cached adapter list; a non-nil one is used as given, including
-// its error, which is shown in the recommendation panel and tray instead of
-// being hidden.
+// the app's cached adapter list plus any explicitly enabled local read; a
+// non-nil one is used as given, including its error, which is shown in the
+// recommendation panel and tray instead of being hidden.
+//
+// The fields after Environment are UI-local state for E2's optional local
+// matching and adapter-type filter. They live here because Presets is
+// declared in app.go, which this task keeps unchanged; none of them is
+// persisted to settings.json or logs.
 type recommendationSources struct {
 	Environment func() (recommendationEnvironment, error)
+
+	// AdapterTypeFilter is the presets list's adapter-type filter, matched
+	// against the local adapter associated with each saved profile.
+	AdapterTypeFilter string
+	// EnableDNSSuffix and EnableWiFiName are the two optional local-interface
+	// reads. Both default to false and only an explicit user action reads them.
+	EnableDNSSuffix bool
+	EnableWiFiName  bool
+	// LocalReader is the injectable reader of the selected connected local
+	// interface; nil means netcfg.ReadLocalSupplement. LocalPost and LocalNow
+	// are optional delivery/clock seams for tests.
+	LocalReader func(guid string, wantDNSSuffix, wantWiFiName bool) netcfg.LocalInterfaceInfo
+	LocalPost   func(func())
+	LocalNow    func() time.Time
+	// local holds the in-memory read cache and generation state.
+	local *localSupplementState
 }
 
 // recommendationItem is one candidate as the UI and tray hold it.
@@ -43,6 +64,8 @@ type recommendationItem struct {
 var profileColorLabels = []string{"无", "红", "橙", "黄", "绿", "蓝", "紫"}
 
 var profileTypeFilters = []string{"全部类型", "静态地址", "自动获取", "保持原样", "重复配置"}
+
+var profileAdapterTypeFilters = []string{"全部网卡类型", "有线以太网", "无线 Wi-Fi", "虚拟/VPN", "其他类型", "未知类型"}
 
 var profileSortLabels = []string{"默认排序", "自定义排序", "名称", "最近使用", "使用次数", "地点"}
 
@@ -288,12 +311,25 @@ func (a *App) recommendationIdentity() (recommend.EnvironmentIdentity, error) {
 		}
 		ad = netcfg.Adapter{Name: strings.TrimSpace(a.adapter)}
 	}
-	return recommend.EnvironmentIdentity{
+	env := recommend.EnvironmentIdentity{
 		GUID:     ad.GUID,
 		IPv4:     append([]string(nil), ad.IPv4...),
 		Masks:    append([]string(nil), ad.Masks...),
 		Gateways: append([]string(nil), ad.Gateways...),
-	}, nil
+	}
+	// Optional local-interface values come only from the explicit in-memory
+	// read cache, never from a system call made here (this runs during UI
+	// and tray rendering). Disabled, stale, expired or failed reads simply
+	// leave the fields empty.
+	if info, ok := a.localSupplementForMatching(); ok {
+		if a.Pre.RecSources.EnableDNSSuffix && info.DNSSuffix.Status == netcfg.LocalReadOK {
+			env.DNSSuffix = info.DNSSuffix.Value
+		}
+		if a.Pre.RecSources.EnableWiFiName && info.WiFiName.Status == netcfg.LocalReadOK {
+			env.SSID = info.WiFiName.Value
+		}
+	}
+	return env, nil
 }
 
 // computeRecommendations runs the pure recommender against the current

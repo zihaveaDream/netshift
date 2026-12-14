@@ -197,6 +197,7 @@ func (a *App) presetRecommendPanel(c *ui.Context) {
 		}
 		hint(c, "当前环境："+recommendationEnvSummary(a.Pre.RecEnv))
 		hint(c, "推荐只给出匹配依据；点「选择方案」只载入编辑器，应用仍走现有预览与确认，不会直接写系统。")
+		a.presetRecommendLocalPanel(c)
 
 		if len(res.Candidates) == 0 {
 			hint(c, "当前环境下没有匹配的推荐方案。")
