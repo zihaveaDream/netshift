@@ -10,11 +10,12 @@ func defaultProxyBackend() ProxyBackend {
 	}
 	writeUnavailable := func(ProxyEndpoint) error { return errors.New("仅 Windows 支持系统代理读写") }
 	return ProxyBackend{
-		Account:      func() ProxyAccount { return ProxyAccount{} },
-		ReadWinINet:  unavailable,
-		WriteWinINet: writeUnavailable,
-		ReadWinHTTP:  unavailable,
-		WriteWinHTTP: writeUnavailable,
+		Account:       func() ProxyAccount { return ProxyAccount{} },
+		ReadWinINet:   unavailable,
+		WriteWinINet:  writeUnavailable,
+		ReadWinHTTP:   unavailable,
+		WriteWinHTTP:  writeUnavailable,
+		NotifyWinINet: func() error { return nil },
 	}
 }
 

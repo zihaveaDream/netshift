@@ -24,11 +24,12 @@ const internetSettingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet 
 // inject a different backend or explicitly exercise a fake.
 func defaultProxyBackend() ProxyBackend {
 	return ProxyBackend{
-		Account:      readProxyAccount,
-		ReadWinINet:  readWinINetEndpoint,
-		WriteWinINet: writeWinINetEndpoint,
-		ReadWinHTTP:  readWinHTTPEndpoint,
-		WriteWinHTTP: writeWinHTTPEndpoint,
+		Account:       readProxyAccount,
+		ReadWinINet:   readWinINetEndpoint,
+		WriteWinINet:  writeWinINetEndpoint,
+		ReadWinHTTP:   readWinHTTPEndpoint,
+		WriteWinHTTP:  writeWinHTTPEndpoint,
+		NotifyWinINet: notifyProxyChanged,
 	}
 }
 
@@ -37,24 +38,65 @@ func DefaultProxyService() *ProxyService {
 	return NewProxyService(defaultProxyBackend())
 }
 
-func readWinINetEndpoint() (ProxyEndpoint, error) {
+// winINetKeyReader is the registry boundary used by readWinINetEndpoint; it
+// is a variable so tests can inject missing/erroring field reads without
+// touching the real registry.
+type winINetKeyReader interface {
+	GetIntegerValue(name string) (uint64, uint32, error)
+	GetStringValue(name string) (string, uint32, error)
+	Close() error
+}
+
+type realWinINetKey struct{ key registry.Key }
+
+func (r realWinINetKey) GetIntegerValue(name string) (uint64, uint32, error) {
+	return r.key.GetIntegerValue(name)
+}
+func (r realWinINetKey) GetStringValue(name string) (string, uint32, error) {
+	return r.key.GetStringValue(name)
+}
+func (r realWinINetKey) Close() error { return r.key.Close() }
+
+var openWinINetKey = func() (winINetKeyReader, error) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
+	if err != nil {
+		return nil, err
+	}
+	return realWinINetKey{key: key}, nil
+}
+
+func readWinINetEndpoint() (ProxyEndpoint, error) {
+	key, err := openWinINetKey()
 	if err != nil {
 		return ProxyEndpoint{}, fmt.Errorf("读取用户 WinINet 代理设置失败：%w", err)
 	}
 	defer key.Close()
 	var ep ProxyEndpoint
+	fieldErr := func(name string, err error) error {
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("读取 WinINet %s 失败：%w", name, err)
+	}
 	if v, _, err := key.GetIntegerValue("ProxyEnable"); err == nil {
 		ep.Enabled = v != 0
+	} else if ferr := fieldErr("ProxyEnable", err); ferr != nil {
+		return ProxyEndpoint{}, ferr
 	}
 	if s, _, err := key.GetStringValue("ProxyServer"); err == nil {
 		ep.Server = s
+	} else if ferr := fieldErr("ProxyServer", err); ferr != nil {
+		return ProxyEndpoint{}, ferr
 	}
 	if o, _, err := key.GetStringValue("ProxyOverride"); err == nil {
 		ep.Override = o
+	} else if ferr := fieldErr("ProxyOverride", err); ferr != nil {
+		return ProxyEndpoint{}, ferr
 	}
 	if p, _, err := key.GetStringValue("AutoConfigURL"); err == nil {
 		ep.PAC = p
+	} else if ferr := fieldErr("AutoConfigURL", err); ferr != nil {
+		return ProxyEndpoint{}, ferr
 	}
 	return NormalizeEndpoint(ep), nil
 }
@@ -82,7 +124,6 @@ func writeWinINetEndpoint(ep ProxyEndpoint) error {
 	if err := setOrDeleteString(key, "AutoConfigURL", ep.PAC); err != nil {
 		return fmt.Errorf("写入 AutoConfigURL（PAC 配置文本）失败：%w", err)
 	}
-	notifyProxyChanged()
 	return nil
 }
 
@@ -97,18 +138,31 @@ func setOrDeleteString(key registry.Key, name, value string) error {
 	return key.SetStringValue(name, value)
 }
 
-func notifyProxyChanged() {
+func notifyProxyChanged() error {
 	wininet := windows.NewLazySystemDLL("wininet.dll")
 	proc := wininet.NewProc("InternetSetOptionW")
-	if proc.Find() != nil {
-		return
+	if err := proc.Find(); err != nil {
+		return fmt.Errorf("wininet.dll InternetSetOptionW 不可用：%w", err)
 	}
 	const (
 		internetOptionRefresh         = 37
 		internetOptionSettingsChanged = 39
 	)
-	_, _, _ = proc.Call(0, internetOptionSettingsChanged, 0, 0)
-	_, _, _ = proc.Call(0, internetOptionRefresh, 0, 0)
+	r1, _, callErr := proc.Call(0, internetOptionSettingsChanged, 0, 0)
+	if r1 == 0 {
+		if callErr != nil && callErr != syscall.Errno(0) {
+			return fmt.Errorf("InternetSetOptionW(SettingsChanged) 失败：%w", callErr)
+		}
+		return errors.New("InternetSetOptionW(SettingsChanged) 返回失败")
+	}
+	r2, _, callErr2 := proc.Call(0, internetOptionRefresh, 0, 0)
+	if r2 == 0 {
+		if callErr2 != nil && callErr2 != syscall.Errno(0) {
+			return fmt.Errorf("InternetSetOptionW(Refresh) 失败：%w", callErr2)
+		}
+		return errors.New("InternetSetOptionW(Refresh) 返回失败")
+	}
+	return nil
 }
 
 // WinHTTP default proxy API structures and calls (winhttp.dll). Only the
@@ -281,5 +335,11 @@ func SetProxy(cfg ProxyConfig) error {
 	if err := ValidateProxyConfig(ProxyConfig{Enabled: ep.Enabled, Server: ep.Server, Override: ep.Override, PAC: ep.PAC, Scope: ProxyScopeUser}); err != nil {
 		return err
 	}
-	return writeWinINetEndpoint(ep)
+	if err := writeWinINetEndpoint(ep); err != nil {
+		return err
+	}
+	if err := notifyProxyChanged(); err != nil {
+		return fmt.Errorf("代理已写入，但系统通知失败：%w", err)
+	}
+	return nil
 }

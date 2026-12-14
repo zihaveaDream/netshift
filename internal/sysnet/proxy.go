@@ -530,6 +530,78 @@ func SaveOriginal(snap ProxySnapshot, scope ProxyScope) SavedOriginal {
 	}
 }
 
+// MergeOriginalBeforeWrite updates a saved original snapshot before a write
+// for the given account and scope. Already-covered scopes keep their first
+// recorded values (never overwritten); an uncovered scope records its
+// current pre-write value. A snapshot belonging to another account is not
+// replaced and yields an error so the caller refuses to write.
+func MergeOriginalBeforeWrite(existing *SavedOriginal, snap ProxySnapshot, scope ProxyScope) (*SavedOriginal, bool, error) {
+	n := NormalizeProxyScope(scope)
+	if !n.Valid() {
+		return existing, false, fmt.Errorf("代理作用范围无效：%q", string(scope))
+	}
+	if !snap.Account.Known {
+		return existing, false, fmt.Errorf("无法确认当前操作账户，未记录原值快照")
+	}
+	if n.IncludesUser() && !snap.WinINet.OK {
+		return existing, false, fmt.Errorf("读取用户 WinINet 原值失败：%s", snap.WinINet.Err)
+	}
+	if n.IncludesWinHTTP() && !snap.WinHTTP.OK {
+		return existing, false, fmt.Errorf("读取 WinHTTP 原值失败：%s", snap.WinHTTP.Err)
+	}
+	if existing == nil {
+		o := SaveOriginal(snap, n)
+		if ContainsProxyCredentials(o.WinINet.Server) || ContainsProxyCredentials(o.WinINet.PAC) ||
+			ContainsProxyCredentials(o.WinHTTP.Server) || ContainsProxyCredentials(o.WinHTTP.PAC) {
+			return existing, false, fmt.Errorf("代理原值包含用户名口令或带凭据 URL，拒绝保存")
+		}
+		return &o, true, nil
+	}
+	o := *existing
+	o.Scope = NormalizeProxyScope(o.Scope)
+	if !o.Scope.Valid() {
+		o.Scope = ProxyScopeUser
+	}
+	if !o.Account.SameAccount(snap.Account) {
+		return existing, false, fmt.Errorf("已存在账户「%s」的原值快照，不覆盖且当前操作账户「%s」不一致", o.Account.Display(), snap.Account.Display())
+	}
+	changed := false
+	if n.IncludesUser() && !o.Scope.IncludesUser() {
+		ep := snap.WinINet.Config.Endpoint()
+		if ContainsProxyCredentials(ep.Server) || ContainsProxyCredentials(ep.PAC) {
+			return existing, false, fmt.Errorf("代理原值包含用户名口令或带凭据 URL，拒绝保存")
+		}
+		o.WinINet = ep
+		changed = true
+	}
+	if n.IncludesWinHTTP() && !o.Scope.IncludesWinHTTP() {
+		ep := snap.WinHTTP.Config.Endpoint()
+		if ContainsProxyCredentials(ep.Server) || ContainsProxyCredentials(ep.PAC) {
+			return existing, false, fmt.Errorf("代理原值包含用户名口令或带凭据 URL，拒绝保存")
+		}
+		o.WinHTTP = ep
+		changed = true
+	}
+	if !changed {
+		return existing, false, nil
+	}
+	o.Scope = addProxyScope(o.Scope, n)
+	return &o, true, nil
+}
+
+func addProxyScope(a, b ProxyScope) ProxyScope {
+	au, am := NormalizeProxyScope(a).IncludesUser(), NormalizeProxyScope(a).IncludesWinHTTP()
+	bu, bm := NormalizeProxyScope(b).IncludesUser(), NormalizeProxyScope(b).IncludesWinHTTP()
+	switch {
+	case (au || bu) && (am || bm):
+		return ProxyScopeBoth
+	case am || bm:
+		return ProxyScopeWinHTTP
+	default:
+		return ProxyScopeUser
+	}
+}
+
 // TargetForRestore builds a full target config that restores the saved
 // endpoints for saved.Scope from the current state.
 func (o SavedOriginal) TargetForRestore(current ProxyConfig) ProxyConfig {
@@ -578,61 +650,92 @@ func (p ProxyPreview) HasChanges() bool {
 }
 
 // ProxyScopeReport is one store's write and read-back outcome.
+const (
+	ProxyWriteErrUnchanged = "unchanged" // write failed, read-back confirms no change
+	ProxyWriteErrSafeMix   = "safe_mix"  // partial/mixed before/target values, safe to compensate
+	ProxyWriteErrExternal  = "external"  // third-party values detected, must not overwrite
+	ProxyWriteErrUnknown   = "unknown"   // read-back failed, state unknown
+)
+
 type ProxyScopeReport struct {
-	Scope          ProxyScope
-	Label          string
-	Before         ProxyEndpoint
-	Target         ProxyEndpoint
-	NoChange       bool
-	WriteAttempted bool
-	Written        bool
-	WriteErr       string
-	ReadbackOK     bool
-	ReadbackErr    string
-	After          ProxyEndpoint
-	Matched        bool
-	RolledBack     bool
-	RollbackErr    string
+	Scope           ProxyScope
+	Label           string
+	Before          ProxyEndpoint
+	Target          ProxyEndpoint
+	NoChange        bool
+	WriteAttempted  bool
+	Written         bool
+	WriteErr        string
+	WriteErrorState string // unchanged | safe_mix | external | unknown
+	ReadbackOK      bool
+	ReadbackErr     string
+	After           ProxyEndpoint
+	Matched         bool
+	RolledBack      bool
+	RollbackErr     string
+	NotifyErr       string
 }
 
 // ProxyApplyReport carries the preview, writes and read-backs separately.
 type ProxyApplyReport struct {
-	Target     ProxyConfig
-	Account    ProxyAccount
-	Snapshot   ProxySnapshot
-	Preview    ProxyPreview
-	Scopes     []ProxyScopeReport
-	OK         bool
-	NoChange   bool
-	RolledBack bool
-	Err        string
-	At         time.Time
+	Target            ProxyConfig
+	Account           ProxyAccount
+	Snapshot          ProxySnapshot
+	Preview           ProxyPreview
+	Scopes            []ProxyScopeReport
+	OK                bool
+	NoChange          bool
+	RolledBack        bool
+	ExternalPreserved bool
+	Err               string
+	At                time.Time
 }
 
 // Summary is the one-line status the UI shows without secrets.
 func (r ProxyApplyReport) Summary() string {
+	notifyParts := func(parts []string) []string {
+		for _, s := range r.Scopes {
+			if s.NotifyErr != "" {
+				parts = append(parts, s.Label+" 系统通知失败："+s.NotifyErr)
+			}
+		}
+		return parts
+	}
 	if r.OK {
 		if r.NoChange {
 			return "✓ 系统代理已符合目标，无需写入"
 		}
 		head := "✓ 系统代理已应用并回读一致"
-		if len(r.Scopes) > 0 {
-			var parts []string
-			for _, s := range r.Scopes {
-				if s.NoChange {
-					parts = append(parts, s.Label+" 无需变更")
-					continue
-				}
-				parts = append(parts, s.Label+" 写入成功、回读一致")
+		for _, s := range r.Scopes {
+			if s.NotifyErr != "" {
+				head = "⚠ 系统代理已应用并回读一致，但系统通知失败"
+				break
 			}
+		}
+		var parts []string
+		for _, s := range r.Scopes {
+			if s.NoChange {
+				parts = append(parts, s.Label+" 无需变更")
+				continue
+			}
+			parts = append(parts, s.Label+" 写入成功、回读一致")
+		}
+		parts = notifyParts(parts)
+		if len(parts) > 0 {
 			head += "：" + strings.Join(parts, "；")
 		}
 		return head + "（操作账户 " + r.Account.Display() + "）"
 	}
 	if r.Err != "" {
 		msg := "✗ " + r.Err
+		if notif := notifyParts(nil); len(notif) > 0 {
+			msg += "；" + strings.Join(notif, "；")
+		}
 		if r.RolledBack {
 			msg += "；已回滚本次写入，原状态已恢复"
+		}
+		if r.ExternalPreserved {
+			msg += "；外部修改已保留，未覆盖"
 		}
 		return msg
 	}
@@ -640,24 +743,47 @@ func (r ProxyApplyReport) Summary() string {
 	for _, s := range r.Scopes {
 		switch {
 		case s.WriteErr != "":
-			parts = append(parts, s.Label+" 写入失败："+s.WriteErr)
+			line := s.Label + " 写入失败：" + s.WriteErr
+			switch s.WriteErrorState {
+			case ProxyWriteErrUnchanged:
+				line += "（回读确认未修改）"
+			case ProxyWriteErrSafeMix:
+				line += "（回读确认部分修改，可安全补偿）"
+			case ProxyWriteErrExternal:
+				line += "（回读发现外部修改，已保留）"
+			case ProxyWriteErrUnknown:
+				line += "（回读失败，未自动补偿）"
+			}
+			parts = append(parts, line)
 		case s.ReadbackErr != "":
 			parts = append(parts, s.Label+" 写入成功，回读失败："+s.ReadbackErr)
 		case !s.NoChange && s.ReadbackOK && !s.Matched:
-			parts = append(parts, s.Label+" 写入成功，回读不一致（当前 "+endpointText(s.After)+"）")
+			line := s.Label + " 写入成功，回读不一致（当前 " + endpointText(s.After) + "）"
+			switch s.WriteErrorState {
+			case ProxyWriteErrExternal:
+				line += "，检测到外部修改，已保留"
+			case ProxyWriteErrSafeMix:
+				line += "，检测到部分写入，将安全补偿"
+			}
+			parts = append(parts, line)
 		case s.NoChange:
 			parts = append(parts, s.Label+" 无需变更")
 		case s.Written && s.Matched:
 			parts = append(parts, s.Label+" 写入成功、回读一致")
 		}
 	}
+	parts = notifyParts(parts)
 	head := "✗ 系统代理写入/回读未全部通过"
 	if len(parts) > 0 {
 		head += "：" + strings.Join(parts, "；")
 	}
 	if r.RolledBack {
-		head += "；已回滚本次写入，原状态已恢复"
-	} else if r.Err == "" {
+		head += "；已回滚本次可安全补偿的写入，原状态已恢复"
+	}
+	if r.ExternalPreserved {
+		head += "；外部修改已保留，未覆盖"
+	}
+	if !r.RolledBack && !r.ExternalPreserved {
 		head += "；回滚未完成，系统可能处于部分写入状态"
 	}
 	return head
@@ -666,11 +792,34 @@ func (r ProxyApplyReport) Summary() string {
 // ProxyBackend is the injectable system boundary. Production fills it with
 // registry/WinHTTP reads and writes; tests replace every function.
 type ProxyBackend struct {
-	Account      func() ProxyAccount
-	ReadWinINet  func() (ProxyEndpoint, error)
-	WriteWinINet func(ProxyEndpoint) error
-	ReadWinHTTP  func() (ProxyEndpoint, error)
-	WriteWinHTTP func(ProxyEndpoint) error
+	Account       func() ProxyAccount
+	ReadWinINet   func() (ProxyEndpoint, error)
+	WriteWinINet  func(ProxyEndpoint) error
+	ReadWinHTTP   func() (ProxyEndpoint, error)
+	WriteWinHTTP  func(ProxyEndpoint) error
+	NotifyWinINet func() error
+}
+
+// ProxyNotifyError reports that the settings were written and verified but
+// the WinINet change notification failed; callers report it independently of
+// the write/read-back result.
+type ProxyNotifyError struct {
+	Scope ProxyScope
+	Err   error
+}
+
+func (e *ProxyNotifyError) Error() string {
+	if e == nil || e.Err == nil {
+		return "系统代理通知失败"
+	}
+	return "系统代理已写入，但系统通知失败：" + e.Err.Error()
+}
+
+func (e *ProxyNotifyError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 // ProxyService reads, validates, applies, reads back and restores proxy
@@ -826,17 +975,108 @@ func (s *ProxyService) Preview(target ProxyConfig, snap ProxySnapshot) ProxyPrev
 // back independently and rolls back written stores on failure.
 func (s *ProxyService) ApplyDraft(draft ProxyConfig) ProxyApplyReport {
 	snap := s.ReadSnapshot()
-	return s.applyWithSnapshot(draft, snap, false)
+	return s.applyWithSnapshot(draft, snap, false, nil)
 }
 
 // ApplyTarget applies a full target state (used by restore, where WinINet
 // and WinHTTP origins may differ) against a fresh snapshot.
 func (s *ProxyService) ApplyTarget(target ProxyConfig) ProxyApplyReport {
 	snap := s.ReadSnapshot()
-	return s.applyWithSnapshot(target, snap, true)
+	return s.applyWithSnapshot(target, snap, true, nil)
 }
 
-func (s *ProxyService) applyWithSnapshot(target ProxyConfig, snap ProxySnapshot, fullTarget bool) ProxyApplyReport {
+// ApplyConfirmed applies a draft only when the fresh system state still
+// matches the preview snapshot the user confirmed: the operation account and
+// every targeted scope must be unchanged. Any drift blocks without writing
+// or re-planning; the user must read and preview again. beforeWrite runs
+// after all checks and before the first write so the caller can persist the
+// original values; its error also blocks before any write.
+func (s *ProxyService) ApplyConfirmed(draft ProxyConfig, expected ProxySnapshot, beforeWrite func(ProxySnapshot, ProxyScope) error) ProxyApplyReport {
+	fresh := s.ReadSnapshot()
+	preview := s.Preview(draft, expected)
+	rep := ProxyApplyReport{Target: preview.Target, Account: fresh.Account, Snapshot: fresh, Preview: preview, At: s.timeNow()}
+	if len(preview.Blockers) > 0 {
+		rep.Err = strings.Join(preview.Blockers, "；")
+		return rep
+	}
+	scope := NormalizeProxyScope(draft.Scope)
+	drift := func(msg string) ProxyApplyReport {
+		rep.Err = msg + "，未写入任何系统设置；请重新读取并预览后再确认"
+		return rep
+	}
+	if !fresh.Account.SameAccount(expected.Account) {
+		return drift("预览后操作账户已变化（原 " + expected.Account.Display() + "，当前 " + fresh.Account.Display() + "）")
+	}
+	if err := fresh.Account.CheckWrite(scope); err != nil {
+		rep.Err = err.Error()
+		return rep
+	}
+	for _, sc := range SortedScopes(scope) {
+		expectedSt, freshSt := expected.WinINet, fresh.WinINet
+		if sc == ProxyScopeWinHTTP {
+			expectedSt, freshSt = expected.WinHTTP, fresh.WinHTTP
+		}
+		if !expectedSt.OK || !freshSt.OK {
+			return drift("预览后" + sc.Label() + " 代理状态无法读取")
+		}
+		if !EndpointSame(expectedSt.Config.Endpoint(), freshSt.Config.Endpoint()) {
+			return drift("预览后" + sc.Label() + " 代理状态已变化（当前 " + endpointText(freshSt.Config.Endpoint()) + "）")
+		}
+	}
+	return s.applyWithSnapshot(draft, fresh, false, beforeWrite)
+}
+
+func normalizeEndpointForScope(scope ProxyScope, ep ProxyEndpoint) ProxyEndpoint {
+	if scope == ProxyScopeWinHTTP {
+		return normalizeWinHTTPEndpoint(ep)
+	}
+	return NormalizeEndpoint(ep)
+}
+
+// endpointCompatibleDelta classifies a read-back state against before and
+// target: unchanged (already before), safeMix (every field is a before or
+// target value, no third-party value) or external (a third value appeared,
+// so compensation must not overwrite it).
+func endpointCompatibleDelta(current, before, target ProxyEndpoint) (unchanged, safeMix, external bool) {
+	current, before, target = NormalizeEndpoint(current), NormalizeEndpoint(before), NormalizeEndpoint(target)
+	if EndpointSame(current, before) {
+		return true, false, false
+	}
+	if EndpointSame(current, target) {
+		return false, true, false
+	}
+	external = current.Enabled != before.Enabled && current.Enabled != target.Enabled
+	if current.Server != before.Server && current.Server != target.Server {
+		external = true
+	}
+	if current.Override != before.Override && current.Override != target.Override {
+		external = true
+	}
+	if current.PAC != before.PAC && current.PAC != target.PAC {
+		external = true
+	}
+	if external {
+		return false, false, true
+	}
+	return false, true, false
+}
+
+func appendRollbackErr(r *ProxyScopeReport, msg string) {
+	if r.RollbackErr == "" {
+		r.RollbackErr = msg
+		return
+	}
+	r.RollbackErr += "；" + msg
+}
+
+func (s *ProxyService) notifyWinINet() error {
+	if s == nil || s.backend.NotifyWinINet == nil {
+		return nil
+	}
+	return s.backend.NotifyWinINet()
+}
+
+func (s *ProxyService) applyWithSnapshot(target ProxyConfig, snap ProxySnapshot, fullTarget bool, beforeWrite func(ProxySnapshot, ProxyScope) error) ProxyApplyReport {
 	preview := s.Preview(target, snap)
 	if fullTarget && NormalizeProxyScope(target.Scope).IncludesWinHTTP() && target.WinHTTP != nil {
 		w := normalizeWinHTTPEndpoint(*target.WinHTTP)
@@ -851,44 +1091,93 @@ func (s *ProxyService) applyWithSnapshot(target ProxyConfig, snap ProxySnapshot,
 	type pendingWrite struct {
 		scope  ProxyScope
 		before ProxyEndpoint
+		target ProxyEndpoint
 		index  int
 	}
 	var written []pendingWrite
 	fail := func(msg string) ProxyApplyReport {
 		rep.Err = msg
-		// Roll back every store this apply changed, in reverse order.
-		rep.RolledBack = len(written) > 0
+		// Roll back every store this apply changed, in reverse order. Before
+		// each write, re-read and only compensate a state still made of our
+		// before/target values; an external value is preserved.
 		for i := len(written) - 1; i >= 0; i-- {
 			w := written[i]
 			r := &rep.Scopes[w.index]
-			ok := true
+			cur, rerr := s.readEndpoint(w.scope)
+			if rerr != nil {
+				r.RolledBack = false
+				appendRollbackErr(r, "回滚前回读失败："+rerr.Error())
+				continue
+			}
+			cur = normalizeEndpointForScope(w.scope, cur)
+			unchanged, safe, external := endpointCompatibleDelta(cur, w.before, w.target)
+			if unchanged {
+				r.RolledBack = true
+				continue
+			}
+			if external || !safe {
+				r.RolledBack = false
+				appendRollbackErr(r, "回滚前检测到外部修改，未覆盖")
+				rep.ExternalPreserved = true
+				continue
+			}
 			if err := writeProxyEndpoint(s.backend, w.scope, w.before); err != nil {
-				r.RollbackErr = "回滚写入失败：" + err.Error()
-				ok = false
-			} else {
-				read, rerr := s.readEndpoint(w.scope)
-				if rerr != nil {
-					r.RollbackErr = "回滚后回读失败：" + rerr.Error()
-					ok = false
-				} else if !EndpointSame(read, w.before) {
-					r.RollbackErr = "回滚后回读不一致（当前 " + endpointText(read) + "）"
-					ok = false
+				r.RolledBack = false
+				appendRollbackErr(r, "回滚写入失败："+err.Error())
+				continue
+			}
+			if w.scope == ProxyScopeUser {
+				if nerr := s.notifyWinINet(); nerr != nil {
+					appendRollbackErr(r, "回滚后系统通知失败："+nerr.Error())
 				}
 			}
-			r.RolledBack = ok
-			if !ok {
-				rep.RolledBack = false
+			read, rerr := s.readEndpoint(w.scope)
+			if rerr != nil {
+				r.RolledBack = false
+				appendRollbackErr(r, "回滚后回读失败："+rerr.Error())
+				continue
+			}
+			read = normalizeEndpointForScope(w.scope, read)
+			if !EndpointSame(read, w.before) {
+				r.RolledBack = false
+				appendRollbackErr(r, "回滚后回读不一致（当前 "+endpointText(read)+"）")
+				if _, _, ext := endpointCompatibleDelta(read, w.before, w.target); ext {
+					rep.ExternalPreserved = true
+				}
+				continue
+			}
+			r.RolledBack = true
+		}
+		allRolled := true
+		attempted := false
+		for _, sr := range rep.Scopes {
+			if sr.WriteAttempted || sr.Written {
+				attempted = true
+				if !sr.RolledBack {
+					allRolled = false
+				}
 			}
 		}
+		rep.RolledBack = attempted && allRolled
 		return rep
 	}
 
-	scopes := []ProxyScope{}
-	if scope.IncludesUser() {
-		scopes = append(scopes, ProxyScopeUser)
+	scopes := SortedScopes(scope)
+	needsWrite := false
+	for _, sc := range scopes {
+		before, targetEP := snap.WinINet.Config.Endpoint(), preview.Target.Endpoint()
+		if sc == ProxyScopeWinHTTP {
+			before, targetEP = snap.WinHTTP.Config.Endpoint(), preview.Target.WinHTTPEndpoint()
+		}
+		if !EndpointSame(before, targetEP) {
+			needsWrite = true
+		}
 	}
-	if scope.IncludesWinHTTP() {
-		scopes = append(scopes, ProxyScopeWinHTTP)
+	if needsWrite && beforeWrite != nil {
+		if err := beforeWrite(snap, scope); err != nil {
+			rep.Err = "保存原值快照失败，未写入系统：" + err.Error()
+			return rep
+		}
 	}
 	for _, sc := range scopes {
 		before, targetEP := ProxyEndpoint{}, ProxyEndpoint{}
@@ -902,7 +1191,6 @@ func (s *ProxyService) applyWithSnapshot(target ProxyConfig, snap ProxySnapshot,
 		}
 		sr := ProxyScopeReport{Scope: sc, Label: sc.Label(), Before: before, Target: targetEP}
 		if readErr != "" {
-			sr.WriteErr = ""
 			sr.ReadbackErr = "读取原值失败：" + readErr
 			rep.Scopes = append(rep.Scopes, sr)
 			return fail("读取代理原值失败：" + readErr)
@@ -913,35 +1201,90 @@ func (s *ProxyService) applyWithSnapshot(target ProxyConfig, snap ProxySnapshot,
 			continue
 		}
 		sr.WriteAttempted = true
-		if err := writeProxyEndpoint(s.backend, sc, targetEP); err != nil {
-			sr.WriteErr = err.Error()
-			rep.Scopes = append(rep.Scopes, sr)
-			return fail(sc.Label() + " 写入失败：" + err.Error())
+		writeErr := writeProxyEndpoint(s.backend, sc, targetEP)
+		if writeErr != nil {
+			sr.WriteErr = writeErr.Error()
+			// Read back after a failed write: the backend may have changed
+			// some fields before returning the error.
+			read, rerr := s.readEndpoint(sc)
+			if rerr != nil {
+				sr.ReadbackErr = rerr.Error()
+				sr.WriteErrorState = ProxyWriteErrUnknown
+				sr.RollbackErr = "写入失败且回读失败，未自动回滚该作用域"
+				sr.RolledBack = false
+				rep.Scopes = append(rep.Scopes, sr)
+				return fail(sc.Label() + " 写入失败：" + writeErr.Error() + "；回读失败：" + rerr.Error())
+			}
+			read = normalizeEndpointForScope(sc, read)
+			sr.ReadbackOK = true
+			sr.After = read
+			sr.Matched = EndpointSame(read, targetEP)
+			unchanged, _, external := endpointCompatibleDelta(read, before, targetEP)
+			switch {
+			case unchanged:
+				sr.WriteErrorState = ProxyWriteErrUnchanged
+				sr.RolledBack = true
+				rep.Scopes = append(rep.Scopes, sr)
+				return fail(sc.Label() + " 写入失败：" + writeErr.Error() + "（回读确认未修改）")
+			case external:
+				sr.WriteErrorState = ProxyWriteErrExternal
+				sr.RolledBack = false
+				sr.RollbackErr = "检测到外部修改，未覆盖"
+				rep.ExternalPreserved = true
+				rep.Scopes = append(rep.Scopes, sr)
+				return fail(sc.Label() + " 写入失败：" + writeErr.Error() + "（回读发现外部修改，已保留）")
+			default:
+				sr.WriteErrorState = ProxyWriteErrSafeMix
+				sr.Written = true
+				rep.Scopes = append(rep.Scopes, sr)
+				idx := len(rep.Scopes) - 1
+				written = append(written, pendingWrite{scope: sc, before: before, target: targetEP, index: idx})
+				return fail(sc.Label() + " 写入失败：" + writeErr.Error() + "（回读确认部分修改，可安全补偿）")
+			}
 		}
 		sr.Written = true
 		rep.Scopes = append(rep.Scopes, sr)
 		idx := len(rep.Scopes) - 1
-		written = append(written, pendingWrite{scope: sc, before: before, index: idx})
+		if sc == ProxyScopeUser {
+			if nerr := s.notifyWinINet(); nerr != nil {
+				rep.Scopes[idx].NotifyErr = nerr.Error()
+			}
+		}
 
-		// The read-back is independent of the write result.
+		// The read-back is independent of the write result and notification.
 		read, rerr := s.readEndpoint(sc)
 		if rerr != nil {
 			rep.Scopes[idx].ReadbackErr = rerr.Error()
 			rep.Scopes[idx].Matched = false
+			rep.Scopes[idx].WriteErrorState = ProxyWriteErrUnknown
+			rep.Scopes[idx].RollbackErr = "回读失败，未自动回滚以避免覆盖未知状态"
 			return fail(sc.Label() + " 写入成功，回读失败：" + rerr.Error())
 		}
-		if sc == ProxyScopeWinHTTP {
-			read = normalizeWinHTTPEndpoint(read)
-		} else {
-			read = NormalizeEndpoint(read)
-		}
+		read = normalizeEndpointForScope(sc, read)
 		rep.Scopes[idx].ReadbackOK = true
 		rep.Scopes[idx].After = read
-		if !EndpointSame(read, targetEP) {
-			rep.Scopes[idx].Matched = false
-			return fail(sc.Label() + " 写入成功，回读不一致（当前 " + endpointText(read) + "，目标 " + endpointText(targetEP) + "）")
+		if EndpointSame(read, targetEP) {
+			rep.Scopes[idx].Matched = true
+			written = append(written, pendingWrite{scope: sc, before: before, target: targetEP, index: idx})
+			continue
 		}
-		rep.Scopes[idx].Matched = true
+		rep.Scopes[idx].Matched = false
+		unchanged, _, external := endpointCompatibleDelta(read, before, targetEP)
+		switch {
+		case unchanged:
+			rep.Scopes[idx].WriteErrorState = ProxyWriteErrUnchanged
+			rep.Scopes[idx].RolledBack = true
+			return fail(sc.Label() + " 写入成功，回读不一致（当前 " + endpointText(read) + "，目标 " + endpointText(targetEP) + "；回读为原值）")
+		case external:
+			rep.Scopes[idx].WriteErrorState = ProxyWriteErrExternal
+			rep.Scopes[idx].RollbackErr = "检测到外部修改，未覆盖"
+			rep.ExternalPreserved = true
+			return fail(sc.Label() + " 写入成功，回读不一致（当前 " + endpointText(read) + "，目标 " + endpointText(targetEP) + "；检测到外部修改，已保留）")
+		default:
+			rep.Scopes[idx].WriteErrorState = ProxyWriteErrSafeMix
+			written = append(written, pendingWrite{scope: sc, before: before, target: targetEP, index: idx})
+			return fail(sc.Label() + " 写入成功，回读不一致（当前 " + endpointText(read) + "，目标 " + endpointText(targetEP) + "；检测到部分写入，将安全补偿）")
+		}
 	}
 	rep.OK = true
 	rep.NoChange = true
@@ -957,6 +1300,8 @@ func (s *ProxyService) applyWithSnapshot(target ProxyConfig, snap ProxySnapshot,
 // WriteTarget validates and writes a full target state's scopes without
 // read-back; the environment executor uses it through its own read-back and
 // compensation path, sharing validation, account and endpoint rules.
+// A WinINet notification failure is returned as *ProxyNotifyError after all
+// writes completed, so callers report it independently of the write result.
 func (s *ProxyService) WriteTarget(target ProxyConfig) error {
 	n := NormalizeProxyScope(target.Scope)
 	if !n.Valid() {
@@ -969,9 +1314,13 @@ func (s *ProxyService) WriteTarget(target ProxyConfig) error {
 	if err := acc.CheckWrite(n); err != nil {
 		return err
 	}
+	var notifyErr error
 	if n.IncludesUser() {
 		if err := writeProxyEndpoint(s.backend, ProxyScopeUser, target.Endpoint()); err != nil {
 			return fmt.Errorf("当前用户 WinINet 写入失败：%w", err)
+		}
+		if err := s.notifyWinINet(); err != nil {
+			notifyErr = &ProxyNotifyError{Scope: ProxyScopeUser, Err: err}
 		}
 	}
 	if n.IncludesWinHTTP() {
@@ -980,8 +1329,14 @@ func (s *ProxyService) WriteTarget(target ProxyConfig) error {
 			ep = normalizeWinHTTPEndpoint(target.Endpoint())
 		}
 		if err := writeProxyEndpoint(s.backend, ProxyScopeWinHTTP, ep); err != nil {
+			if notifyErr != nil {
+				return fmt.Errorf("本机 WinHTTP 写入失败：%w；%v", err, notifyErr)
+			}
 			return fmt.Errorf("本机 WinHTTP 写入失败：%w", err)
 		}
+	}
+	if notifyErr != nil {
+		return notifyErr
 	}
 	return nil
 }
@@ -1060,7 +1415,7 @@ func (s *ProxyService) Restore(original SavedOriginal) ProxyApplyReport {
 	current := snap.StateConfig()
 	target := original.TargetForRestore(current)
 	target.Scope = scope
-	return s.applyWithSnapshot(target, snap, true)
+	return s.applyWithSnapshot(target, snap, true, nil)
 }
 
 // ValidateProxySpec validates the environment/UI fields without touching a
