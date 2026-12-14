@@ -157,6 +157,7 @@ func sameServers(a, b []string) bool {
 		if !set[s] {
 			return false
 		}
+		delete(set, s)
 	}
-	return true
+	return len(set) == 0
 }

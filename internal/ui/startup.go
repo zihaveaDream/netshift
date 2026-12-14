@@ -537,6 +537,10 @@ func adapterFingerprint(list []netcfg.Adapter) string {
 		fmt.Fprintf(&b, "%s|%s|%d|%v|%v|%v|%v|%v|%v|%v|%s|%d|%s|%t|%d|%d;", ad.Name, ad.GUID, ad.Index, ad.Up, ad.DHCP, ad.IPv4, ad.Masks,
 			ad.Gateways, ad.DNS, ad.Category, ad.MAC, ad.LinkSpeedMbps, ad.DNSMode.Mode,
 			ad.InterfaceMetric.Read, ad.InterfaceMetric.Automatic, ad.InterfaceMetric.Value)
+		for _, gw := range ad.Gateways {
+			metric, known := ad.GatewayMetrics[gw]
+			fmt.Fprintf(&b, "%t:%d;", known, metric)
+		}
 	}
 	return b.String()
 }

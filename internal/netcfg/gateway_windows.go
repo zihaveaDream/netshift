@@ -46,7 +46,18 @@ func readForwardRows() ([]windows.MibIpForwardRow2, error) {
 func readGatewayMetrics(list []Adapter) {
 	byIndex, _ := readForwardRowsMetrics()
 	for i := range list {
-		list[i].GatewayMetrics = byIndex[list[i].Index]
+		ad := &list[i]
+		ad.GatewayMetrics = nil
+		metrics := byIndex[ad.Index]
+		// 两次系统查询之间路由可能变化，仅采用这张网卡列出的网关。
+		for _, gw := range ad.Gateways {
+			if value, ok := metrics[gw]; ok {
+				if ad.GatewayMetrics == nil {
+					ad.GatewayMetrics = make(map[string]int)
+				}
+				ad.GatewayMetrics[gw] = value
+			}
+		}
 	}
 }
 

@@ -187,11 +187,18 @@ func TestReadGatewayMetricsReadsTheTableOnce(t *testing.T) {
 	}
 	// A gateway missing from the map is unknown; one present with 0 is a value.
 	list[0].GatewayMetrics = nil
+	list[0].Gateways = []string{"192.168.1.1", "192.168.1.254"}
 	getIpForwardTable2 = func(_ uint16, table **windows.MibIpForwardTable2) error {
-		*table = forwardTable(forwardRow(12, 0, "0.0.0.0", "192.168.1.254", 0))
+		*table = forwardTable(
+			forwardRow(12, 0, "0.0.0.0", "192.168.1.254", 0),
+			forwardRow(12, 0, "0.0.0.0", "192.168.1.200", 9),
+		)
 		return nil
 	}
 	readGatewayMetrics(list)
+	if _, known := list[0].GatewayMetrics["192.168.1.200"]; known {
+		t.Error("unlisted gateway leaked into the adapter's metrics")
+	}
 	if v, known := list[0].GatewayMetrics["192.168.1.1"]; known {
 		t.Errorf("a gateway without a default route read as %d", v)
 	}
@@ -263,35 +270,50 @@ func TestDecorateFillsEveryReadingInProcess(t *testing.T) {
 	}
 }
 
-// TestLiveListCarriesGatewayMetricsAndDNS builds the real list, read-only,
-// and is skipped unless NETSHIFT_LIVE is set like the other live tests: it
-// shows, per adapter, the gateways with their route metrics, the DNS source
-// and the interface metric as List now reads them, and checks the wiring's
-// own consistency (every metric is for a listed gateway; the DNS source is
-// known or explicitly unknown) — the coordinator's real-interface check.
+// 只读检查仅输出计数，不打印接口名称、GUID、地址或 DNS。
 func TestLiveListCarriesGatewayMetricsAndDNS(t *testing.T) {
-	if os.Getenv("NETSHIFT_LIVE") == "" {
+	if os.Getenv("NETSHIFT_LIVE") != "1" {
 		t.Skip("set NETSHIFT_LIVE to read this machine's route metrics and DNS sources")
 	}
-	list, err := List()
-	if err != nil || len(list) == 0 {
-		t.Skipf("no adapters to read: %v", err)
+	old := readIpInterfaceEntry
+	calls := 0
+	readIpInterfaceEntry = func(index uint32) (windows.MibIpInterfaceRow, error) {
+		calls++
+		return old(index)
 	}
+	defer func() { readIpInterfaceEntry = old }()
+	list, err := List()
+	if err != nil {
+		t.Fatalf("List failed: %T", err)
+	}
+	if len(list) == 0 {
+		t.Skip("no adapters to read")
+	}
+	if calls != len(list) {
+		t.Errorf("interface metric reads=%d, want %d", calls, len(list))
+	}
+	known, metrics, gateways := 0, 0, 0
 	for _, ad := range list {
-		t.Logf("%s (idx %d, guid %s): gateways %v route-metrics %v interface-metric %q dns %q servers %v dhcp %v",
-			ad.Name, ad.Index, ad.GUID, ad.Gateways, ad.GatewayMetrics, ad.InterfaceMetric.String(), ad.DNSMode.String(), ad.DNSMode.Servers, ad.DHCP)
+		if ad.InterfaceMetric.Read {
+			metrics++
+		}
+		if ad.DNSMode.Known() {
+			known++
+		}
+		gateways += len(ad.GatewayMetrics)
 		for gw := range ad.GatewayMetrics {
 			if !slices.Contains(ad.Gateways, gw) {
-				t.Errorf("%s: route metric for %s, which is not a listed gateway", ad.Name, gw)
+				t.Error("metric for an unlisted gateway")
 			}
 		}
 		if ad.DNSMode.Mode != model.ModeAuto && ad.DNSMode.Mode != model.ModeManual && ad.DNSMode.Mode != model.ModeLegacy {
-			t.Errorf("%s: dns mode %q is neither auto, manual nor unknown", ad.Name, ad.DNSMode.Mode)
+			t.Error("invalid DNS mode")
 		}
 		if ad.DNSMode.Mode == model.ModeManual && len(ad.DNSMode.Servers) == 0 {
-			t.Errorf("%s: manual dns with no servers read", ad.Name)
+			t.Error("manual DNS without registry server values")
 		}
 	}
+	t.Logf("adapters=%d interface_metrics=%d gateway_metrics=%d known_dns_modes=%d", len(list), metrics, gateways, known)
 }
 
 // TestFillDNSModesUsesTheGUID: each adapter's source is read for its own GUID

@@ -23,8 +23,14 @@ func readInterfaceDNSRegistry(guid string, effective []string) DNSConfig {
 		return DNSConfig{}
 	}
 	defer key.Close()
-	nameServer, _, _ := key.GetStringValue("NameServer")
-	dhcpNameServer, _, _ := key.GetStringValue("DhcpNameServer")
+	nameServer, _, err := key.GetStringValue("NameServer")
+	if err != nil && err != registry.ErrNotExist {
+		return DNSConfig{}
+	}
+	dhcpNameServer, _, err := key.GetStringValue("DhcpNameServer")
+	if err != nil && err != registry.ErrNotExist && nameServer == "" {
+		return DNSConfig{}
+	}
 	enableDHCP := int64(-1)
 	if v, _, err := key.GetIntegerValue("EnableDHCP"); err == nil {
 		enableDHCP = int64(v)

@@ -50,6 +50,9 @@ func TestDNSConfigFromValues(t *testing.T) {
 
 // TestSameServers: order apart, only addresses count, equal length needed.
 func TestSameServers(t *testing.T) {
+	if sameServers([]string{"192.0.2.1", "192.0.2.2"}, []string{"192.0.2.1", "192.0.2.1"}) {
+		t.Error("duplicate effective server masked a missing server")
+	}
 	if !sameServers([]string{"1.1.1.1", "8.8.8.8"}, []string{"8.8.8.8", "1.1.1.1"}) {
 		t.Error("order must not matter")
 	}
