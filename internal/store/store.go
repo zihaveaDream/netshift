@@ -42,6 +42,11 @@ type Store struct {
 // New returns a store for dir.
 func New(dir string) *Store { return &Store{Dir: dir} }
 
+// PublishNewFile 提交同目录临时文件，目标已被其他程序创建时保留目标并报错。
+func PublishNewFile(tmp, path string) error {
+	return renameNoReplace(tmp, path)
+}
+
 func (s *Store) profilePath() string { return filepath.Join(s.Dir, ProfileFile) }
 func (s *Store) legacyPath() string  { return filepath.Join(s.Dir, LegacyFile) }
 

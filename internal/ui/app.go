@@ -349,12 +349,24 @@ type DHCPHistoryState struct {
 	Unlimited     bool   // the 无限制 box
 	ConfirmClear  bool   // the 清空历史 confirmation is open
 
+	// Display and edit state of the enhanced history (schema 2).
+	MergeSameConfig bool   // 合并同配置展示: one row per adapter identity + lease configuration
+	FavoritesOnly   bool   // 只看收藏
+	NoteEditKey     string // Key of the record whose note is being edited
+	NoteText        string // the note editor's draft
+	PendingExport   string // the chosen export file waiting for overwrite confirmation
+	ConfirmExport   bool   // the overwrite confirmation of PendingExport is open
+	exporting       bool
+	exportSnapshot  *dhcpExportFile
+
 	// The list shows one page of dhcpHistoryPageSize rows at a time. Page is
 	// reset to 0 when the query or the filter it was set for changes, and
 	// clamped to the last page when the list shrinks.
 	Page       int
 	pageQuery  string
 	pageFilter string
+	pageMerge  bool
+	pageFav    bool
 }
 
 // App is the whole application state.
