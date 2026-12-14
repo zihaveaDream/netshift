@@ -50,9 +50,12 @@ func gatewayMetricText(metric int) string {
 
 // loadAdvancedFromProfile seeds the main window's advanced tables with every
 // address, gateway and DNS server of p, so the main window shows the whole
-// configuration a loaded or applied profile holds, not only its first entries.
+// configuration a loaded or applied profile holds, not only its first entries,
+// and puts the metric page on the profile's interface metric — keep for a
+// profile that carries none.
 func (a *App) loadAdvancedFromProfile(p model.Profile) {
 	a.Adv.IPs, a.Adv.GWs, a.Adv.DNS = profileRows(p)
+	a.setAdvancedMetric(p.InterfaceMetric)
 }
 
 // writeFirstRow returns list with row as its first entry: the first entry
@@ -134,15 +137,17 @@ func (a *App) pullFirstToForm() {
 
 // commitEditor folds the basic form into the rows and rebuilds the draft from
 // them, so the draft is the whole profile the editor shows: the form's
-// address, gateway and DNS servers as the first rows (in DHCP mode the
-// address and gateway are disabled, so the rows stay as they are), the rows
-// after them as the additional entries, blank rows left out. The draft keeps
-// the adapter, usage and update time it was loaded with; a draft that is not
-// a saved profile takes the selected adapter. A gateway whose metric text is
-// not a number in 0..9999 is an error.
+// address, gateway and DNS servers as the first rows (with the address
+// automatic or kept the address and gateway are disabled, so the rows stay as
+// they are), the rows after them as the additional entries, blank rows left
+// out. The address mode and DNS choice are recorded on the draft; a DNS
+// choice the form does not carry resolves as the old records did. The draft
+// keeps the adapter, usage, update time and interface metric it was loaded
+// with; a draft that is not a saved profile takes the selected adapter. A
+// gateway whose metric text is not a number in 0..9999 is an error.
 func (a *App) commitEditor() error {
 	pre := &a.Pre
-	if pre.Edit.Mode != 0 {
+	if pre.Edit.Mode == formAddressManual {
 		a.pushAddress()
 		a.pushGateway()
 	}
@@ -150,7 +155,26 @@ func (a *App) commitEditor() error {
 
 	p := pre.Draft.Clone()
 	p.Name, p.Location = strings.TrimSpace(pre.Name), strings.TrimSpace(pre.Location)
-	p.DHCP = pre.Edit.Mode == 0
+	p.DHCP = pre.Edit.Mode == formAddressAuto
+	p.AddressMode = addressMode(pre.Edit.Mode)
+	p.DNSMode = pre.Edit.DNSMode
+	if !p.DNSMode.IsKnown() {
+		legacy := model.Profile{DHCP: p.DHCP}
+		for _, r := range pre.DNS {
+			if v := strings.TrimSpace(r.Value); v != "" {
+				legacy.DNS = append(legacy.DNS, v)
+			}
+		}
+		p.DNSMode = legacy.EffectiveDNSMode()
+	}
+	// The interface metric comes from the editor's radios and its value; a
+	// value that does not parse is left for Validate to report by name.
+	if p.InterfaceMetric.Mode == model.ModeManual {
+		p.InterfaceMetric.Value = 0
+		if v, err := strconv.Atoi(strings.TrimSpace(pre.MetricValue)); err == nil {
+			p.InterfaceMetric.Value = v
+		}
+	}
 	p.IPv4, p.Masks = nil, nil
 	for _, r := range pre.IPs {
 		if v := strings.TrimSpace(r.Value); v != "" {
@@ -253,13 +277,28 @@ func (a *App) editorDirty() bool {
 
 // sameProfileContent reports whether two profiles hold the same
 // configuration — every field but the usage count and the update time, the
-// lists compared as trimmed non-empty entries in order.
+// modes as they apply (a legacy record and its resolved equivalent are the
+// same configuration), the lists compared as trimmed non-empty entries in
+// order, the interface metric as it applies.
 func sameProfileContent(a, b model.Profile) bool {
 	sp := func(s string) string { return strings.TrimSpace(s) }
 	return sp(a.Name) == sp(b.Name) && sp(a.Location) == sp(b.Location) && sp(a.Adapter) == sp(b.Adapter) &&
-		a.DHCP == b.DHCP && sameTrimmed(a.IPv4, b.IPv4) && sameTrimmed(a.Masks, b.Masks) &&
+		a.EffectiveAddressMode() == b.EffectiveAddressMode() && a.EffectiveDNSMode() == b.EffectiveDNSMode() &&
+		sameMetric(a.InterfaceMetric, b.InterfaceMetric) &&
+		sameTrimmed(a.IPv4, b.IPv4) && sameTrimmed(a.Masks, b.Masks) &&
 		sameGateways(a.Gateways, b.Gateways) && sameTrimmed(a.DNS, b.DNS) &&
 		sp(a.Computer) == sp(b.Computer) && sp(a.Workgroup) == sp(b.Workgroup) && sp(a.MAC) == sp(b.MAC)
+}
+
+// sameMetric compares two metric settings as they apply: keep and legacy are
+// the same, a manual value matters, an automatic setting's stale value does
+// not.
+func sameMetric(a, b model.MetricSetting) bool {
+	am, bm := a.Effective(), b.Effective()
+	if am != bm {
+		return false
+	}
+	return am != model.ModeManual || a.Value == b.Value
 }
 
 // sameTrimmed compares two lists as the profile keeps them: trimmed, blank

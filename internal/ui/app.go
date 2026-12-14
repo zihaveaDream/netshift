@@ -5,7 +5,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,7 +26,7 @@ import (
 
 // Form is what the main window's controls hold.
 type Form struct {
-	Mode      int // 0: obtain automatically, 1: use the addresses below
+	Mode      int // address: 0 obtain automatically, 1 use the addresses below, 2 leave as it is
 	IP        string
 	Mask      string
 	Gateway   string
@@ -36,13 +35,64 @@ type Form struct {
 	Computer  string
 	Workgroup string
 	MAC       string
+
+	// DNSMode is the DNS choice apart from the address: automatic, manual
+	// (the two servers below and the advanced list) or kept. Legacy, the zero
+	// value, is how a form built without a choice reads — from the code and
+	// from a form filled before the choice existed — and resolves to the old
+	// behaviour: DNS from DHCP with DHCP, the servers with a static address.
+	DNSMode model.Mode
+}
+
+// Form address modes.
+const (
+	formAddressAuto   = 0
+	formAddressManual = 1
+	formAddressKeep   = 2
+)
+
+// addressMode maps the form's address choice to a profile mode.
+func addressMode(mode int) model.Mode {
+	switch mode {
+	case formAddressAuto:
+		return model.ModeAuto
+	case formAddressKeep:
+		return model.ModeKeep
+	}
+	return model.ModeManual
+}
+
+// formAddressMode is the form's address choice for a profile mode.
+func formAddressMode(m model.Mode) int {
+	switch m {
+	case model.ModeAuto:
+		return formAddressAuto
+	case model.ModeKeep:
+		return formAddressKeep
+	}
+	return formAddressManual
+}
+
+// DNSChoice is the DNS mode the form shows: its own, or — for a form
+// carrying no choice — automatic, which is what the old form meant when the
+// address is automatic; a static address with servers is manual.
+func (f Form) DNSChoice() model.Mode {
+	if f.DNSMode.IsKnown() {
+		return f.DNSMode
+	}
+	if f.Mode != formAddressAuto && (strings.TrimSpace(f.DNS1) != "" || strings.TrimSpace(f.DNS2) != "") {
+		return model.ModeManual
+	}
+	return model.ModeAuto
 }
 
 // Profile turns the form into a profile for adapter.
 func (f Form) Profile(name, location, adapter string) model.Profile {
 	p := model.Profile{Name: name, Location: location, Adapter: adapter}
-	p.DHCP = f.Mode == 0
-	if !p.DHCP {
+	p.DHCP = f.Mode == formAddressAuto
+	p.AddressMode = addressMode(f.Mode)
+	p.DNSMode = f.DNSMode
+	if f.Mode == formAddressManual {
 		if v := strings.TrimSpace(f.IP); v != "" {
 			p.IPv4 = []string{v}
 		}
@@ -67,11 +117,8 @@ func (f Form) Profile(name, location, adapter string) model.Profile {
 
 // LoadFrom fills the form from a profile.
 func (f *Form) LoadFrom(p model.Profile) {
-	if p.DHCP {
-		f.Mode = 0
-	} else {
-		f.Mode = 1
-	}
+	f.Mode = formAddressMode(p.EffectiveAddressMode())
+	f.DNSMode = p.EffectiveDNSMode()
 	f.IP = p.PrimaryIP()
 	f.Mask = p.PrimaryMask()
 	f.Gateway = p.PrimaryGateway()
@@ -85,9 +132,9 @@ func (f *Form) LoadFrom(p model.Profile) {
 // LoadFromAdapter fills the form with what the adapter has now.
 func (f *Form) LoadFromAdapter(a netcfg.Adapter, host hostsys.Info) {
 	if a.DHCP {
-		f.Mode = 0
+		f.Mode = formAddressAuto
 	} else {
-		f.Mode = 1
+		f.Mode = formAddressManual
 	}
 	f.IP = a.CurrentIP()
 	f.Mask = ""
@@ -104,6 +151,13 @@ func (f *Form) LoadFromAdapter(a netcfg.Adapter, host hostsys.Info) {
 	}
 	if len(a.DNS) > 1 {
 		f.DNS2 = a.DNS[1]
+	}
+	// The DNS choice apart from the address: what was read from Windows when
+	// it was; otherwise the one the old form meant, so the radios always show
+	// a selection — DNS from DHCP with DHCP, the servers otherwise.
+	f.DNSMode = a.DNSMode.Mode
+	if !f.DNSMode.IsKnown() {
+		f.DNSMode = f.DNSChoice()
 	}
 	f.Computer = host.Name
 	f.Workgroup = host.Workgroup
@@ -128,6 +182,46 @@ type Advanced struct {
 	MetricAuto   bool
 	MetricCustom string
 	PageOnly     bool
+
+	// MetricMode is what the advanced page asks to do with the interface
+	// metric: keep it (the default — an unknown or untouched page changes
+	// nothing), let Windows compute it, or set MetricCustom. MetricAuto stays
+	// in step with it for callers that know only the boolean.
+	MetricMode model.Mode
+	// MetricRead is the adapter's interface metric as last read from Windows
+	// (ReadInterfaceMetric, on demand from the 其他功能 page); unread until
+	// then, so the page can say 未知 rather than show a guess. MetricReadGen
+	// counts the reads so a late answer for an earlier adapter or an earlier
+	// read is dropped.
+	MetricRead    netcfg.InterfaceMetric
+	MetricReadGen uint64
+}
+
+// MetricSetting is the interface metric the advanced page asks for: keep,
+// automatic, or the custom value (an unparseable custom value is manual with
+// 0, which Validate reports by name).
+func (a *App) MetricSetting() model.MetricSetting {
+	switch a.Adv.MetricMode {
+	case model.ModeAuto:
+		return model.MetricSetting{Mode: model.ModeAuto}
+	case model.ModeManual:
+		value, _ := strconv.Atoi(strings.TrimSpace(a.Adv.MetricCustom))
+		return model.MetricSetting{Mode: model.ModeManual, Value: value}
+	}
+	return model.MetricSetting{}
+}
+
+// setAdvancedMetric puts the page's metric choice and its value in step.
+func (a *App) setAdvancedMetric(setting model.MetricSetting) {
+	a.Adv.MetricMode = setting.Effective()
+	if a.Adv.MetricMode == model.ModeLegacy {
+		a.Adv.MetricMode = model.ModeKeep
+	}
+	a.Adv.MetricCustom = ""
+	if a.Adv.MetricMode == model.ModeManual {
+		a.Adv.MetricCustom = strconv.Itoa(setting.Value)
+	}
+	a.Adv.MetricAuto = a.Adv.MetricMode != model.ModeManual
 }
 
 // Presets is the state of the presets window. The editor works on a complete
@@ -156,6 +250,7 @@ type Presets struct {
 	ListsTab      int         // 0: addresses, 1: gateways, 2: DNS servers
 	ListsLastTab  int         // the tab of the previous frame, to clear the add row on a change
 	ListsDraft    AddressRow  // the add row of the advanced lists
+	MetricValue   string      // the interface metric text of the editor, applied when the metric is manual
 	ConfirmDelete bool        // the delete confirmation is open
 	DeleteTarget  string      // the profile it names and removes: the selected profile's original name
 	ConflictOpen  bool        // the name-conflict dialog is open
@@ -336,115 +431,66 @@ type App struct {
 	tray   *mygo.Tray
 	wins   map[string]*mygo.Window
 	loaded bool
+
+	// Loading is the startup state: true from NewShell until Start applied
+	// the last part. Writes are refused and the status bar spins while it
+	// lasts. The synchronous New never shows it.
+	Loading bool
+	// starting, startParts, adaptersIn and hostIn coordinate Start's parts;
+	// onLoaded runs once the last part is applied.
+	starting    bool
+	startParts  int
+	adaptersIn  bool
+	hostIn      bool
+	onLoaded    func()
+	adapterGUID string // the selected adapter's GUID: the selection survives a rename
+
+	// src stands in for the machine reads in tests; nil fields mean the real
+	// reads (see startup.go).
+	src dataSources
+
+	// closed is set by Shutdown: after it nothing applies, writes or posts —
+	// not a refresh, a startup part, a late callback or a tray menu.
+	closed bool
+	// startMu serializes the startup parts' applies, which without a window
+	// run on the readers' goroutines.
+	startMu sync.Mutex
+	// quietInFlight and quietPending bound the quiet refreshes to one read at
+	// a time, with one more for what arrived meanwhile.
+	quietInFlight    bool
+	quietPending     bool
+	changeDuringLoad bool // a change noticed while the first load ran: refreshed once it is done
+	// switchedFrom names the adapter the selection had to leave because it
+	// was gone; the draft typed for it is not carried to the next one.
+	switchedFrom string
+
+	// refreshGen opens a generation per refresh so a slow sample never
+	// overwrites a newer one; lastAdapterFP is what the screen shows.
+	refreshGen      uint64
+	lastAdapterFP   string
+	watching        bool
+	watchStop       func() error
+	lastInvalidated []string // the windows the last post invalidated, for tests
+
+	// trayFP is the tray menu's content fingerprint: the menu is rebuilt only
+	// when it changes; menuBuilds counts the builds; setTrayMenu is where the
+	// menu goes (the tray's SetMenu, or a test's stand-in).
+	trayFP      string
+	menuBuilds  int
+	setTrayMenu func(*mygo.Menu)
 }
 
 // New prepares the app: it reads the adapters, the computer name and the saved
-// profiles, and imports the batch script's history once.
+// profiles, and imports the batch script's history once — synchronously, for
+// tests and callers that want the data at once. The window path builds the
+// app with NewShell and loads in the background with Start.
 func New(dir, version string) *App {
-	a := &App{
-		store:     store.New(dir),
-		version:   version,
-		elevated:  netcfg.IsElevated(),
-		wins:      map[string]*mygo.Window{},
-		snapshots: map[string]AdapterSnapshot{},
-		Snap:      SnapshotState{histories: map[string]*model.AdapterHistory{}},
-		Adv:       Advanced{MetricAuto: true, MetricCustom: "10"},
-		Ping:      PingState{Workers: 32, WorkersText: "32", Timeout: 1000, TimeoutText: "1000"},
-		Sub:       SubnetState{Prefix: 24, PrefixText: "24"},
-		Conflict:  ConflictState{Enabled: true},
-		Diag:      DiagState{DNSArg: "www.baidu.com", InternetArg: "223.5.5.5", PortHost: "192.168.1.1", PortNum: "80"},
-	}
+	a := newApp(dir, version)
 	a.load()
-	// The configuration history comes after the adapters: the start finds
-	// the temporary configurations the last run left unfinished, and the
-	// window compares them with the adapters as they are now.
 	a.loadSnapshots()
 	a.announceUnfinishedSnapshots()
 	return a
 }
-
-func (a *App) load() {
-	profiles, err := a.store.Load()
-	a.profiles = profiles
-	if err != nil {
-		a.profilesErr = err.Error()
-	}
-	if err == nil && a.store.ProfileFileMissing() && a.store.LegacyExists() {
-		a.importLegacy()
-	}
-	// The history comes before the adapters: listing them records the leases
-	// the machine already holds.
-	a.loadDHCPHistory()
-	a.refreshAdapters()
-	a.refreshHost()
-	if ad, ok := a.currentAdapterOK(); ok {
-		a.Form.LoadFromAdapter(ad, a.host)
-		a.loadAdvancedFromAdapter(ad)
-	} else {
-		a.loadAdvancedFromForm()
-	}
-	a.adapterLabel = a.adapterChoice()
-	a.Sub.IP = a.Form.IP
-	if a.Sub.IP == "" {
-		a.Sub.IP = "192.168.1.10"
-	}
-	if p := model.MaskPrefix(a.Form.Mask); p >= 0 {
-		a.Sub.Prefix = float64(p)
-		a.Sub.PrefixText = strconv.Itoa(p)
-	}
-	a.recalcSubnet()
-	if a.status == "" {
-		switch {
-		case a.profilesErr != "":
-			a.status = "✗ " + a.profilesErr
-		case a.dhcpHistoryErr != "":
-			a.status = "⚠ " + a.dhcpHistoryErr
-		default:
-			a.status = "就绪"
-		}
-	}
-	a.loaded = true
-}
-
-// importLegacy runs the one-time import of the batch script's ip_history.txt
-// into a new ip.dat and reports how it went, line by line where it went
-// wrong: a step that fails leaves the files as they were and is an error
-// naming the backup kept; a rename of the old file that fails leaves the
-// import in place and is a warning, since the next start finds ip.dat and
-// does not import again; lines skipped or imported incomplete are counted
-// and named, and such an import is a warning too, not a clean success. An
-// old file with nothing in it is left alone, as before; one with lines but
-// no importable record is left alone and said so.
-func (a *App) importLegacy() {
-	m, err := a.store.MigrateLegacy(time.Now())
-	switch {
-	case err != nil:
-		a.status = "✗ " + err.Error()
-		return
-	case len(m.Imported) == 0 && !m.Report.HasIssues():
-		return
-	case len(m.Imported) == 0:
-		a.status = "⚠ ip_history.txt 没有可导入的记录（" + m.Report.Summary() + "），原文件未改动"
-		return
-	}
-	a.profiles = m.Imported
-	imported := fmt.Sprintf("已从 ip_history.txt 导入 %d 条历史配置", len(m.Imported))
-	mark := "✓ "
-	if m.Report.HasIssues() {
-		mark = "⚠ "
-		imported += "（" + m.Report.Summary() + "）"
-	}
-	switch {
-	case m.ArchiveErr != nil:
-		// The import is in place but needs attention: always a warning.
-		a.status = "⚠ " + imported + "，但归档原文件失败：" + m.ArchiveErr.Error() + "（原文件保留，不会重复导入）"
-	default:
-		a.status = mark + imported + "，原文件已归档为 " + filepath.Base(m.Archived)
-	}
-}
-
-// Store returns the app's file store.
-func (a *App) Store() *store.Store { return a.store }
 
 // announceUnfinishedSnapshots puts the unfinished temporary configurations
 // the start found in the status bar, unless something more urgent is there.
@@ -460,14 +506,37 @@ func (a *App) announceUnfinishedSnapshots() {
 	}
 }
 
-// SetMainWindow tells the app which window to post background results to.
+// load reads everything synchronously: profiles (and the legacy import), the
+// DHCP history, the adapters — the first list records the machine's leases
+// into the history, so the history comes first — the computer name, then
+// the form. The loaders and appliers are the ones Start uses in the
+// background (startup.go), so both paths load the same way.
+func (a *App) load() {
+	a.applyProfiles(a.loadProfiles())
+	h := a.loadHistory()
+	a.applyHistory(h.history, h.err)
+	a.applyAdapterList(a.listAdapters())
+	host := a.loadHost()
+	a.applyHost(host.info, host.err)
+	a.adoptInitialForm()
+	a.finishLoad()
+}
+
+// Store returns the app's file store.
+func (a *App) Store() *store.Store { return a.store }
+
+// SetMainWindow tells the app which window to post background results to,
+// and — when there is one — starts watching the machine's network changes so
+// the window follows them; a closed window stops the watcher and the
+// adapter wait, so their updates never run against a destroyed window.
 func (a *App) SetMainWindow(w *mygo.Window) {
 	a.main = w
-	if w != nil {
-		// A closed window must stop the adapter wait, or its updates would run
-		// against a destroyed window.
-		w.OnClosed(func() { a.cancelAdapterSync() })
+	if w == nil {
+		a.stopNetworkWatch()
+		return
 	}
+	w.OnClosed(func() { a.Shutdown() })
+	a.startNetworkWatch()
 }
 
 // Version returns the version string shown in the status bar.
@@ -516,17 +585,17 @@ func estimateLabelWidthDIP(s string) float64 {
 
 // refreshAdapters re-reads the adapter list and keeps the selection.
 func (a *App) refreshAdapters() {
-	list, err := netcfg.List()
-	if err != nil {
-		a.adaptersErr = err.Error()
-		return
-	}
-	a.applyAdapters(list)
+	a.applyAdapterList(a.listAdapters())
 }
 
 // applyAdapters takes the complete, sorted adapter list and derives the
 // visible one from it and ShowVirtualVPN, keeping the selection when it is
-// still visible and falling back to the first visible adapter otherwise.
+// still visible — by GUID first, so an adapter that was renamed is followed
+// wherever its name went and a name another interface took is not mistaken
+// for it; by name only when the GUIDs do not tell — and falling back to the
+// first visible adapter otherwise. A selection that had to move is recorded
+// in switchedFrom: the draft typed for the vanished adapter is not the next
+// one's.
 func (a *App) applyAdapters(list []netcfg.Adapter) {
 	a.adaptersErr = ""
 	a.allAdapters = list
@@ -538,10 +607,20 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 	// whole list comes back only in that case, so compare lengths, not the
 	// visible and hidden counts, which can happen to be equal.
 	a.VirtualFallback = !a.ShowVirtualVPN && hidden > 0 && len(visible) == len(list)
+	previous := a.adapter
 	kept := false
-	if a.adapter != "" {
+	if a.adapterGUID != "" {
 		for _, ad := range visible {
-			if ad.Name == a.adapter {
+			if ad.GUID != "" && ad.GUID == a.adapterGUID {
+				a.adapter = ad.Name
+				kept = true
+				break
+			}
+		}
+	}
+	if !kept && a.adapter != "" {
+		for _, ad := range visible {
+			if ad.Name == a.adapter && (ad.GUID == "" || a.adapterGUID == "") {
 				kept = true
 				break
 			}
@@ -553,6 +632,14 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 		} else {
 			a.adapter = ""
 		}
+		if previous != "" {
+			a.switchedFrom = previous
+		}
+	}
+	if ad, ok := a.currentAdapterOK(); ok {
+		a.adapterGUID = ad.GUID
+	} else {
+		a.adapterGUID = ""
 	}
 	a.adapterLabel = a.adapterChoice()
 	// Every list that reaches the app is a chance to pick up a lease: an
@@ -561,13 +648,8 @@ func (a *App) applyAdapters(list []netcfg.Adapter) {
 }
 
 func (a *App) refreshHost() {
-	info, err := hostsys.Current()
-	if err != nil {
-		a.hostErr = err.Error()
-		return
-	}
-	a.hostErr = ""
-	a.host = info
+	h := a.loadHost()
+	a.applyHost(h.info, h.err)
 }
 
 // currentAdapter returns the selected adapter from the in-memory cache, or zero value.
@@ -603,13 +685,15 @@ func (a *App) adapterChoice() string {
 	return a.adapter
 }
 
-// selectAdapterByLabel sets the selection from a label the select returned.
+// selectAdapterByLabel sets the selection from a label the select returned,
+// remembering the adapter's GUID so the selection survives a rename.
 func (a *App) selectAdapterByLabel(label string) {
 	for _, ad := range a.adapters {
 		if ad.Label() == label {
 			if ad.Name != a.adapter {
 				a.cancelAdapterSync()
 				a.adapter = ad.Name
+				a.adapterGUID = ad.GUID
 				a.adapterLabel = ad.Label()
 				a.adoptAdapter(ad)
 				a.setStatus("已切换网卡：" + ad.Name)
@@ -622,6 +706,7 @@ func (a *App) selectAdapterByLabel(label string) {
 // adoptAdapter loads ad's live settings into the main form, the advanced
 // tables and the subnet calculator.
 func (a *App) adoptAdapter(ad netcfg.Adapter) {
+	a.switchedFrom = ""
 	a.Form.LoadFromAdapter(ad, a.host)
 	a.loadAdvancedFromAdapter(ad)
 	a.Sub.IP = ad.CurrentIP()
@@ -708,29 +793,33 @@ func (a *App) hideVirtualVPN() {
 
 // reloadAdaptersQuietly re-reads the adapter list off the UI thread and feeds
 // it to applyRefreshedData without touching the status bar, for changes that
-// just made the list itself stale (the virtual/VPN switch was flipped).
+// just made the list itself stale (the virtual/VPN switch was flipped). A
+// sample a newer refresh superseded is dropped.
 func (a *App) reloadAdaptersQuietly() {
 	if a.main == nil {
 		return
 	}
-	go func() {
-		list, err := netcfg.List()
-		if err != nil {
-			return
-		}
-		host, _ := hostsys.Current()
-		a.post(func() {
-			a.applyRefreshedData(list, host, false)
-			a.RefreshTrayMenu()
-		})
-	}()
+	a.refreshAdaptersQuietly()
 }
 
-// loadAdvancedFromAdapter seeds the advanced tables with all live addresses of ad.
+// loadAdvancedFromAdapter seeds the advanced tables with all live addresses of ad
+// and the metric page with the adapter's interface metric when it was read;
+// the reading of another adapter does not carry over.
 func (a *App) loadAdvancedFromAdapter(ad netcfg.Adapter) {
+	a.loadAdvancedAddresses(ad)
+	a.loadAdvancedDNS(ad)
+	// 完整加载网卡时清除上张卡的写入意图，系统读数和待修改的值分别保存。
+	a.Adv.MetricReadGen++
+	a.setAdvancedMetric(model.MetricSetting{Mode: model.ModeKeep})
+	a.Adv.MetricRead = ad.InterfaceMetric
+	if !a.Adv.MetricRead.Read {
+		a.Adv.MetricRead = netcfg.InterfaceMetric{}
+	}
+}
+
+func (a *App) loadAdvancedAddresses(ad netcfg.Adapter) {
 	a.Adv.IPs = nil
 	a.Adv.GWs = nil
-	a.Adv.DNS = nil
 	for i, ip := range ad.IPv4 {
 		mask := ""
 		if i < len(ad.Masks) {
@@ -741,6 +830,10 @@ func (a *App) loadAdvancedFromAdapter(ad netcfg.Adapter) {
 	for _, gw := range ad.Gateways {
 		a.Adv.GWs = append(a.Adv.GWs, AddressRow{Value: gw})
 	}
+}
+
+func (a *App) loadAdvancedDNS(ad netcfg.Adapter) {
+	a.Adv.DNS = nil
 	for _, d := range ad.DNS {
 		a.Adv.DNS = append(a.Adv.DNS, AddressRow{Value: d})
 	}
@@ -765,48 +858,44 @@ func (a *App) loadAdvancedFromForm() {
 	}
 }
 
-// syncFormToAdvanced keeps the primary entries of Adv aligned with Form while
-// preserving any extra IPs, gateways or DNS servers configured in Advanced.
+// syncFormToAdvanced writes the form's address, gateway and two DNS servers
+// into the first row of the advanced tables. It is idempotent: the first row
+// keeps its place even when the form's slot is blank, so syncing again
+// writes the same rows and the rows after the first are never touched; blank
+// rows are left out only when a request or a record is built from the tables,
+// which keeps the request, the record and what the advanced page shows in
+// agreement. The first gateway keeps its metric when its address changes.
 func (a *App) syncFormToAdvanced() {
-	ip := strings.TrimSpace(a.Form.IP)
-	mask := strings.TrimSpace(a.Form.Mask)
-	if ip != "" {
-		if len(a.Adv.IPs) == 0 {
-			a.Adv.IPs = []AddressRow{{Value: ip, Mask: mask}}
-		} else {
-			a.Adv.IPs[0].Value = ip
-			a.Adv.IPs[0].Mask = mask
-		}
-	} else if len(a.Adv.IPs) == 1 {
-		a.Adv.IPs = nil
+	ip, mask := strings.TrimSpace(a.Form.IP), strings.TrimSpace(a.Form.Mask)
+	if len(a.Adv.IPs) == 0 && (ip != "" || mask != "") {
+		a.Adv.IPs = []AddressRow{{}}
+	}
+	if len(a.Adv.IPs) > 0 {
+		a.Adv.IPs[0].Value = ip
+		a.Adv.IPs[0].Mask = mask
 	}
 
 	gw := strings.TrimSpace(a.Form.Gateway)
-	if gw != "" {
-		if len(a.Adv.GWs) == 0 {
-			a.Adv.GWs = []AddressRow{{Value: gw}}
-		} else {
-			a.Adv.GWs[0].Value = gw
-		}
-	} else if len(a.Adv.GWs) == 1 {
-		a.Adv.GWs = nil
+	if len(a.Adv.GWs) == 0 && gw != "" {
+		a.Adv.GWs = []AddressRow{{}}
+	}
+	if len(a.Adv.GWs) > 0 {
+		a.Adv.GWs[0].Value = gw
 	}
 
-	d1 := strings.TrimSpace(a.Form.DNS1)
-	d2 := strings.TrimSpace(a.Form.DNS2)
-	var extraDNS []AddressRow
-	if len(a.Adv.DNS) > 2 {
-		extraDNS = append(extraDNS, a.Adv.DNS[2:]...)
+	d1, d2 := strings.TrimSpace(a.Form.DNS1), strings.TrimSpace(a.Form.DNS2)
+	if len(a.Adv.DNS) == 0 && (d1 != "" || d2 != "") {
+		a.Adv.DNS = []AddressRow{{}, {}}
 	}
-	var nextDNS []AddressRow
-	if d1 != "" {
-		nextDNS = append(nextDNS, AddressRow{Value: d1})
+	if len(a.Adv.DNS) == 1 && d2 != "" {
+		a.Adv.DNS = append(a.Adv.DNS, AddressRow{})
 	}
-	if d2 != "" {
-		nextDNS = append(nextDNS, AddressRow{Value: d2})
+	if len(a.Adv.DNS) >= 1 {
+		a.Adv.DNS[0].Value = d1
 	}
-	nextDNS = append(nextDNS, extraDNS...)
-	a.Adv.DNS = nextDNS
+	if len(a.Adv.DNS) >= 2 {
+		a.Adv.DNS[1].Value = d2
+	}
 }
 
 // formFromAdvanced writes the advanced tables back into the main form.
@@ -831,14 +920,35 @@ func (a *App) formFromAdvanced() {
 	}
 }
 
-// request builds the netcfg request from Form + extra entries in Adv.
+// request builds the netcfg request from Form + extra entries in Adv. The
+// address is set only when the form says so (automatic or manual) and the DNS
+// servers only when the DNS choice is manual; a kept one is left out. The
+// interface metric rides along as the advanced page asks for it — keep by
+// default, so a page nobody touched changes nothing.
 func (a *App) request() (netcfg.Request, error) {
 	if a.adapter == "" {
 		return netcfg.Request{}, fmt.Errorf("没有可用的网卡")
 	}
 	a.syncFormToAdvanced()
-	req := netcfg.Request{Adapter: a.adapter, DHCP: a.Form.Mode == 0}
-	if !req.DHCP {
+	var servers []string
+	for _, d := range a.Adv.DNS {
+		if v := strings.TrimSpace(d.Value); v != "" {
+			servers = append(servers, v)
+		}
+	}
+	req := netcfg.Request{Adapter: a.adapter, DHCP: a.Form.Mode == formAddressAuto, AddressMode: addressMode(a.Form.Mode), DNSMode: a.Form.DNSMode}
+	// The interface metric as the advanced page asks for it: keep (the
+	// default) gives no command, automatic and a value give theirs.
+	req.InterfaceMetric = a.MetricSetting()
+	// A form carrying no DNS choice means what it did: DNS from DHCP with
+	// DHCP, else the servers — all of them, the advanced rows included.
+	if !req.DNSMode.IsKnown() {
+		req.DNSMode = model.Profile{DHCP: req.DHCP, DNS: servers}.EffectiveDNSMode()
+	}
+	if err := req.InterfaceMetric.Validate(); err != nil {
+		return netcfg.Request{}, err
+	}
+	if req.ResolveAddress() == model.ModeManual {
 		for _, row := range a.Adv.IPs {
 			v := strings.TrimSpace(row.Value)
 			if v == "" {
@@ -862,30 +972,42 @@ func (a *App) request() (netcfg.Request, error) {
 			}
 			req.Gateways = append(req.Gateways, model.Gateway{Addr: v, Metric: m})
 		}
-		for _, d := range a.Adv.DNS {
-			if v := strings.TrimSpace(d.Value); v != "" {
-				req.DNS = append(req.DNS, v)
-			}
-		}
+	}
+	if req.ResolveDNS() == model.ModeManual {
+		req.DNS = servers
 	}
 	return req, nil
 }
 
-// buildFullProfile builds a complete Profile (including multi-IP/GW/DNS from Adv).
+// buildFullProfile builds a complete Profile (including multi-IP/GW/DNS from
+// Adv and the interface metric the advanced page asks for). The lists are
+// recorded only when their mode applies them: an automatic or kept DNS leaves
+// no servers in the record, as an automatic address leaves no address list.
 func (a *App) buildFullProfile(name, location string) model.Profile {
 	a.syncFormToAdvanced()
 	p := a.Form.Profile(name, location, a.adapter)
-	if !p.DHCP && len(a.Adv.IPs) > 0 {
-		p.IPv4 = nil
-		p.Masks = nil
+	// The metric page validates its own value when it applies it; a value
+	// that does not parse is not recorded rather than blocking an apply that
+	// does not touch the metric.
+	if metric := a.MetricSetting(); metric.Validate() == nil {
+		p.InterfaceMetric = metric
+	}
+	// The modes are resolved before the lists are rebuilt, and a form that
+	// carries no DNS choice resolves from all its servers, the advanced rows
+	// included, as the old form did.
+	addressMode := p.EffectiveAddressMode()
+	dnsMode := p.DNSMode
+	if !dnsMode.IsKnown() {
+		dnsMode = model.Profile{DHCP: p.DHCP, DNS: dnsRows(a.Adv.DNS)}.EffectiveDNSMode()
+	}
+	if addressMode == model.ModeManual {
+		p.IPv4, p.Masks = nil, nil
 		for _, row := range a.Adv.IPs {
 			if v := strings.TrimSpace(row.Value); v != "" {
 				p.IPv4 = append(p.IPv4, v)
 				p.Masks = append(p.Masks, strings.TrimSpace(row.Mask))
 			}
 		}
-	}
-	if !p.DHCP && len(a.Adv.GWs) > 0 {
 		p.Gateways = nil
 		for _, g := range a.Adv.GWs {
 			if v := strings.TrimSpace(g.Value); v != "" {
@@ -893,30 +1015,93 @@ func (a *App) buildFullProfile(name, location string) model.Profile {
 				p.Gateways = append(p.Gateways, model.Gateway{Addr: v, Metric: m})
 			}
 		}
+	} else {
+		p.IPv4, p.Masks, p.Gateways = nil, nil, nil
 	}
-	if p.DHCP {
-		p.DNS = nil
-	} else if len(a.Adv.DNS) > 0 {
-		p.DNS = nil
-		for _, d := range a.Adv.DNS {
-			if v := strings.TrimSpace(d.Value); v != "" {
-				p.DNS = append(p.DNS, v)
-			}
-		}
+	p.DNS = nil
+	if dnsMode == model.ModeManual {
+		p.DNS = dnsRows(a.Adv.DNS)
 	}
 	return p
 }
 
-// post runs fn on the main UI thread via Window.Update and invalidates all open
-// child windows so every view reflects state changes immediately.
+// dnsRows is the DNS list of the advanced rows, trimmed, blank rows left out.
+func dnsRows(rows []AddressRow) []string {
+	var out []string
+	for _, d := range rows {
+		if v := strings.TrimSpace(d.Value); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// post runs fn on the main UI thread via Window.Update and invalidates the
+// main window and every open child window, so every view reflects state
+// changes immediately. Callers that know which windows their change touches
+// use postAffecting and leave the others alone.
 func (a *App) post(fn func()) {
-	if a.main == nil {
+	a.postAffecting(nil, fn)
+}
+
+// postAffecting is post for a change that touches only the named windows
+// (keys of a.wins, and "main" for the main window); nil means all of them.
+// Without a window nothing runs: headless callers apply their results
+// themselves.
+func (a *App) postAffecting(windows []string, fn func()) {
+	if a.main == nil || a.isClosed() {
 		return
 	}
 	a.main.Update(func() {
+		if a.isClosed() {
+			return
+		}
 		fn()
-		a.invalidateChildren()
+		a.invalidateWindows(windows...)
 	})
+}
+
+// postAffectingIf is postAffecting for a result that decides on the UI
+// thread whether it changed anything: the windows are invalidated only when
+// fn reports that it applied.
+func (a *App) postAffectingIf(windows []string, fn func() bool) {
+	if a.main == nil || a.isClosed() {
+		return
+	}
+	a.main.Update(func() {
+		if a.isClosed() {
+			return
+		}
+		if fn() {
+			a.invalidateWindows(windows...)
+		}
+	})
+}
+
+// invalidateWindows asks the named windows to redraw; nil means the main
+// window and all open children. Destroyed windows are skipped. The keys are
+// recorded in lastInvalidated for the tests.
+func (a *App) invalidateWindows(keys ...string) {
+	a.lastInvalidated = append([]string(nil), keys...)
+	all := keys == nil
+	for _, key := range keys {
+		if key == "main" {
+			if a.main != nil && !a.main.IsDestroyed() {
+				a.main.Invalidate()
+			}
+		}
+	}
+	if all && a.main != nil && !a.main.IsDestroyed() {
+		a.main.Invalidate()
+	}
+	for key, w := range a.wins {
+		if w == nil || w.IsDestroyed() {
+			continue
+		}
+		if all || stringInList(keys, key) {
+			w.Invalidate()
+		}
+	}
 }
 
 func (a *App) invalidateChildren() {
@@ -934,8 +1119,17 @@ func (a *App) invalidateAll() {
 	a.invalidateChildren()
 }
 
-// async runs work off the UI thread and reports back on the main one.
+// async runs work off the UI thread and reports back on the main one. While
+// the first load is still running nothing is started: the data a write
+// depends on is not in yet, and the status bar says so.
 func (a *App) async(label string, work func() (string, error)) {
+	if a.isClosed() {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(label, "正在"))
+		return
+	}
 	a.mu.Lock()
 	a.busy++
 	a.status = label
@@ -967,11 +1161,19 @@ func (a *App) async(label string, work func() (string, error)) {
 	}()
 }
 
-// busyNow reports whether a job is running.
+// busyNow reports whether a job is running or the first load is: the
+// status bar spins and the write buttons stay disabled either way.
 func (a *App) busyNow() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.busy > 0
+	return a.busy > 0 || a.Loading
+}
+
+// isLoading reports whether the first load is still running.
+func (a *App) isLoading() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Loading
 }
 
 func (a *App) setStatus(s string) {
@@ -981,10 +1183,14 @@ func (a *App) setStatus(s string) {
 	a.invalidateAll()
 }
 
-// statusText returns the status bar text.
+// statusText returns the status bar text; while the first load runs and
+// nothing more specific was said, it says what is being read.
 func (a *App) statusText() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.status == "" && a.Loading {
+		return "正在读取网卡、方案与历史记录…"
+	}
 	return a.status
 }
 
@@ -1068,17 +1274,27 @@ func (a *App) applyDHCP() {
 
 // applyRefreshedData updates cached adapters/host on the UI thread.
 // When overwriteForm is true (explicit Refresh button), all form fields are
-// reloaded from live adapter values; otherwise static edits in progress are kept.
+// reloaded from live adapter values; otherwise static edits in progress are
+// kept. The list is applied as it is, empty too: a read that came back with
+// no adapters means there are none, and the selection is cleared (a read
+// that failed never gets here). When the selected adapter is gone and the
+// selection moved to another one, the draft typed for the vanished adapter
+// is not carried over silently: the new adapter's live settings fill the
+// form and the status bar says what became of the draft.
 func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overwriteForm bool) {
-	if len(list) > 0 {
-		a.applyAdapters(list)
-	}
+	a.applyAdapters(list)
 	if host.Name != "" {
 		a.host = host
 		a.hostErr = ""
 	}
 	ad, ok := a.currentAdapterOK()
 	if !ok {
+		return
+	}
+	if from := a.switchedFrom; from != "" {
+		draft := strings.TrimSpace(a.Form.IP)
+		a.adoptAdapter(ad)
+		a.setStatus(fmt.Sprintf("⚠ 网卡 [%s] 已不存在，其未提交的修改（IP %s）未应用到 [%s]；已切换到 [%s]，请核对后重新填写", from, emptyDash(draft), ad.Name, ad.Name))
 		return
 	}
 	if overwriteForm {
@@ -1091,7 +1307,7 @@ func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overw
 		a.recalcSubnet()
 		return
 	}
-	keepDHCP := a.Form.Mode == 0
+	keepDHCP := a.Form.Mode == formAddressAuto
 	keep := a.Form
 	loaded := Form{}
 	loaded.LoadFromAdapter(ad, a.host)
@@ -1106,14 +1322,17 @@ func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overw
 		a.Form.Mask = loaded.Mask
 		a.Form.Gateway = loaded.Gateway
 	}
-	if keep.DNS1 == "" || keepDHCP {
+	if keep.DNSChoice() == model.ModeAuto {
 		a.Form.DNS1 = loaded.DNS1
 		a.Form.DNS2 = loaded.DNS2
+		a.loadAdvancedDNS(ad)
 	}
 	if keepDHCP {
-		// In DHCP mode the form follows the adapter, so the advanced page must
-		// follow it too instead of keeping the addresses it replaced.
-		a.loadAdvancedFromAdapter(ad)
+		// 续租只刷新地址和网关，保留独立的手动 DNS 与接口跃点草稿。
+		a.loadAdvancedAddresses(ad)
+	}
+	if ad.InterfaceMetric.Read {
+		a.Adv.MetricRead = ad.InterfaceMetric
 	}
 }
 
@@ -1142,35 +1361,42 @@ func (a *App) toggleAdapter(on bool) {
 }
 
 // refreshData re-reads everything asynchronously when a live window exists
-// (or synchronously in headless tests) and reports it in the status bar.
+// (or synchronously in headless tests) and reports it in the status bar. The
+// cached driver entries are dropped first, so a manual refresh sees a driver
+// that changed; a sample a newer refresh superseded is dropped, so two quick
+// clicks never apply the older one last.
 func (a *App) refreshData() {
+	if a.isClosed() {
+		return
+	}
+	if a.isLoading() {
+		a.setStatus("⚠ 数据尚未加载完成，加载完成后会自动读取网卡")
+		return
+	}
 	a.cancelAdapterSync()
+	netcfg.InvalidateClassCache()
 	if a.main == nil {
 		a.refreshAdapters()
 		a.refreshHost()
 		if ad, ok := a.currentAdapterOK(); ok {
 			a.adoptAdapter(ad)
 		}
+		a.lastAdapterFP = adapterFingerprint(a.allAdapters)
 		a.setStatus(refreshSummary(len(a.adapters), a.HiddenVirtualCount, a.VirtualFallback))
 		return
 	}
 	// The goroutine must not read the app's lists: the counts come from its
 	// own sample, filtered the way the dropdown is right now.
 	showVirtual := a.ShowVirtualVPN
+	gen := a.beginRefresh()
 	a.async("正在刷新网卡与系统信息…", func() (string, error) {
-		list, err := netcfg.List()
+		list, err := a.listAdapters()
 		if err != nil {
 			return "", err
 		}
-		host, hostErr := hostsys.Current()
+		h := a.loadHost()
 		visible, hidden := netcfg.FilterAdapters(list, showVirtual)
-		a.post(func() {
-			if hostErr != nil {
-				a.hostErr = hostErr.Error()
-			}
-			a.applyRefreshedData(list, host, true)
-			a.RefreshTrayMenu()
-		})
+		a.postRefresh(gen, list, h, true, true)
 		// Every adapter hidden hands the whole list back: same test as
 		// applyAdapters, on this goroutine's own sample.
 		fallback := !showVirtual && hidden > 0 && len(visible) == len(list)

@@ -53,6 +53,82 @@ type Adapter struct {
 	LinkSpeedMbps uint64          // transmit link speed in Mbps (0 when unknown)
 	Category      AdapterCategory // from ClassifyAdapter
 	VirtualOrVPN  bool            // Category is VPN or Virtual; such adapters are hidden by default
+
+	// How the adapter gets its DNS servers and what its interface metric is
+	// are not read by List: they are Unknown until ReadAdapterDNS and
+	// ReadInterfaceMetric fill them, so a caller that never read them knows
+	// it is looking at an unknown, not at a guess.
+	DNSMode         DNSConfig
+	InterfaceMetric InterfaceMetric
+}
+
+// Known is a yes/no reading that may not have been taken.
+type Known int
+
+const (
+	Unknown Known = iota // not read, or could not be read
+	No
+	Yes
+)
+
+// String names the reading for the UI.
+func (k Known) String() string {
+	switch k {
+	case Yes:
+		return "是"
+	case No:
+		return "否"
+	}
+	return "未知"
+}
+
+// InterfaceMetric is an adapter's IPv4 interface metric as Windows holds it
+// right now: the effective value, whether Windows computes it automatically
+// or it was set, and whether either could be read. Value is 0 and Automatic
+// is Unknown when the read failed.
+type InterfaceMetric struct {
+	Value     int
+	Automatic Known
+	Read      bool // the value was read
+}
+
+// String renders the reading for the UI: 自动 (25), 手动 5 or 未知.
+func (m InterfaceMetric) String() string {
+	if !m.Read {
+		return "未知"
+	}
+	switch m.Automatic {
+	case Yes:
+		return fmt.Sprintf("自动 (%d)", m.Value)
+	case No:
+		return fmt.Sprintf("手动 %d", m.Value)
+	}
+	return fmt.Sprintf("当前 %d（自动/手动未知）", m.Value)
+}
+
+// DNSConfig is how an adapter gets its DNS servers as Windows holds it right
+// now: automatic (from DHCP), manual (the static list in Servers, which may
+// be empty: static with no server), or unknown. Servers are those in effect.
+type DNSConfig struct {
+	Mode    model.Mode // ModeAuto or ModeManual; ModeLegacy when not read
+	Servers []string
+}
+
+// Known reports whether the DNS mode was read.
+func (d DNSConfig) Known() bool { return d.Mode == model.ModeAuto || d.Mode == model.ModeManual }
+
+// String renders the reading for the UI.
+func (d DNSConfig) String() string {
+	switch d.Mode {
+	case model.ModeAuto:
+		return "自动 (DHCP)"
+	case model.ModeManual:
+		if len(d.Servers) == 0 {
+			return "手动 (无服务器)"
+		}
+		return "手动"
+	}
+	return "未知"
 }
 
 // IsVirtualOrVPN reports whether the adapter is virtual or a VPN, from its
@@ -152,7 +228,12 @@ func (a Adapter) Label() string {
 	return fmt.Sprintf("%s (%s)", a.Name, ip)
 }
 
-// Request is one configuration to apply to an adapter.
+// Request is one configuration to apply to an adapter. The modes say what to
+// do with the address, the DNS servers and the interface metric; left at
+// their zero value (legacy) the request means what it always did: DHCP
+// obtains the address and the DNS servers automatically, and a static
+// request sets its address list, and its DNS list — or leaves DNS to DHCP
+// when the list is empty.
 type Request struct {
 	Adapter  string
 	DHCP     bool
@@ -160,7 +241,38 @@ type Request struct {
 	Masks    []string
 	Gateways []model.Gateway
 	DNS      []string
+
+	AddressMode     model.Mode
+	DNSMode         model.Mode
+	InterfaceMetric model.MetricSetting
 }
+
+// ResolveAddress is the address mode r applies: the recorded one, or legacy
+// from DHCP.
+func (r Request) ResolveAddress() model.Mode {
+	if r.AddressMode.IsKnown() {
+		return r.AddressMode
+	}
+	if r.DHCP {
+		return model.ModeAuto
+	}
+	return model.ModeManual
+}
+
+// ResolveDNS is the DNS mode r applies: the recorded one, or legacy — DHCP,
+// then the DNS list (set when it has servers, left to DHCP when empty).
+func (r Request) ResolveDNS() model.Mode {
+	if r.DNSMode.IsKnown() {
+		return r.DNSMode
+	}
+	if r.DHCP || len(r.DNS) == 0 {
+		return model.ModeAuto
+	}
+	return model.ModeManual
+}
+
+// ResolveMetric is the interface metric mode r applies; legacy is keep.
+func (r Request) ResolveMetric() model.Mode { return r.InterfaceMetric.Effective() }
 
 // QuoteName quotes an adapter name for a netsh command line and rejects the
 // characters that would let a name change the command.
@@ -176,17 +288,26 @@ func QuoteName(name string) (string, error) {
 }
 
 // AddressCommands returns the netsh lines that set r's addresses and
-// gateways, without touching DNS. All gateways (including extra gateways beyond
-// len(IPv4) or gateways without an explicit metric) are preserved.
+// gateways, without touching DNS or the metric. The address mode decides:
+// automatic gives the DHCP line, kept gives none, manual the static lines.
+// All gateways (including extra gateways beyond len(IPv4) or gateways without
+// an explicit metric) are preserved.
 func AddressCommands(r Request) ([]string, error) {
+	switch r.ResolveAddress() {
+	case model.ModeKeep:
+		return nil, nil
+	case model.ModeAuto:
+		name, err := QuoteName(r.Adapter)
+		if err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf(`netsh interface ip set address name=%s source=dhcp`, name)}, nil
+	}
 	name, err := QuoteName(r.Adapter)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	if r.DHCP {
-		return []string{fmt.Sprintf(`netsh interface ip set address name=%s source=dhcp`, name)}, nil
-	}
 	if len(r.IPv4) == 0 {
 		return nil, fmt.Errorf("没有 IP 地址")
 	}
@@ -248,9 +369,11 @@ func AddressCommands(r Request) ([]string, error) {
 	return out, nil
 }
 
-// Commands returns the netsh command lines that apply r, in order.
+// Commands returns the netsh command lines that apply r, in order: the
+// interface metric first (when r sets it), then the address, then the DNS
+// servers — each only when its mode is not keep, and each as its mode says.
 func Commands(r Request) ([]string, error) {
-	name, err := QuoteName(r.Adapter)
+	metricCmds, err := MetricCommands(r.InterfaceMetric, r.Adapter)
 	if err != nil {
 		return nil, err
 	}
@@ -258,16 +381,46 @@ func Commands(r Request) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.DHCP {
-		out = append(out, fmt.Sprintf(`netsh interface ip set dns name=%s source=dhcp`, name))
-		return out, nil
-	}
-	dnsCmds, err := SetDNSCommands(r.Adapter, r.DNS)
+	dnsCmds, err := DNSCommands(r)
 	if err != nil {
 		return nil, err
 	}
 	out = append(out, dnsCmds...)
-	return out, nil
+	return append(metricCmds, out...), nil
+}
+
+// DNSCommands returns the netsh lines that apply r's DNS mode: automatic
+// gives the DHCP line, kept gives none, manual sets the recorded servers —
+// or, with none recorded, DNS set statically to no server at all, which is
+// a different state from automatic and the one the record asks for. Legacy
+// resolves from DHCP and the list as before.
+func DNSCommands(r Request) ([]string, error) {
+	mode := r.ResolveDNS()
+	if mode == model.ModeKeep {
+		return nil, nil
+	}
+	return dnsCommands(r.Adapter, mode, r.DNS)
+}
+
+// dnsCommands builds the lines of one explicit DNS mode.
+func dnsCommands(adapter string, mode model.Mode, servers []string) ([]string, error) {
+	name, err := QuoteName(adapter)
+	if err != nil {
+		return nil, err
+	}
+	if mode == model.ModeAuto {
+		return []string{fmt.Sprintf(`netsh interface ip set dns name=%s source=dhcp`, name)}, nil
+	}
+	var clean []string
+	for _, s := range servers {
+		if s = strings.TrimSpace(s); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return []string{fmt.Sprintf(`netsh interface ip set dns name=%s source=static addr=none`, name)}, nil
+	}
+	return SetDNSCommands(adapter, clean)
 }
 
 // SetEnabled returns the command that enables or disables an adapter.
@@ -293,6 +446,36 @@ func SetMetric(adapter string, metric int) (string, error) {
 		return "", fmt.Errorf("跃点数应在 1..9999 之间")
 	}
 	return fmt.Sprintf(`netsh interface ip set interface interface=%s metric=%d`, name, metric), nil
+}
+
+// SetMetricAutomatic returns the command that hands an adapter's interface
+// metric back to Windows: the same netsh line with metric=automatic.
+func SetMetricAutomatic(adapter string) (string, error) {
+	name, err := QuoteName(adapter)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`netsh interface ip set interface interface=%s metric=automatic`, name), nil
+}
+
+// MetricCommands returns the netsh line that applies a metric setting — a
+// value for manual, automatic for automatic — or none for keep and legacy.
+func MetricCommands(setting model.MetricSetting, adapter string) ([]string, error) {
+	switch setting.Effective() {
+	case model.ModeManual:
+		line, err := SetMetric(adapter, setting.Value)
+		if err != nil {
+			return nil, fmt.Errorf("接口跃点数：%w", err)
+		}
+		return []string{line}, nil
+	case model.ModeAuto:
+		line, err := SetMetricAutomatic(adapter)
+		if err != nil {
+			return nil, err
+		}
+		return []string{line}, nil
+	}
+	return nil, nil
 }
 
 // SetGatewayCommand changes only the default gateway of an adapter, keeping

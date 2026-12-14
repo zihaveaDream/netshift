@@ -24,7 +24,9 @@ const defaultCmdTimeout = 30 * time.Second
 // List returns the machine's IPv4 connections, each classified as physical,
 // virtual or VPN and ordered by SortAdapters: connected Wi-Fi and Ethernet
 // first, virtual and VPN adapters after them. Loopback and adapters without
-// a connection name are skipped.
+// a connection name are skipped. The driver entries the classification
+// needs are cached by GUID (see classcache.go); the addresses themselves
+// are read fresh every time, so the list is always the machine as it is.
 func List() ([]Adapter, error) {
 	addrs, err := adapterAddresses()
 	if err != nil {
@@ -38,15 +40,10 @@ func List() ([]Adapter, error) {
 		if a.Index <= 0 {
 			continue
 		}
+		a.InterfaceMetric = ReadInterfaceMetric(a.Index)
 		out = append(out, a)
 	}
-	// One pass over the driver class key tells every adapter apart; reading it
-	// per adapter would open the same registry key N times.
-	classInfos := adapterClassInfos()
-	for i := range out {
-		out[i].ApplyClassification(classInfos[strings.ToLower(out[i].GUID)])
-	}
-	SortAdapters(out)
+	classify(out)
 	return out, nil
 }
 
