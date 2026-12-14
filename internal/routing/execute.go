@@ -56,13 +56,14 @@ func (x Executor) read(run *Run) (entries []RouteEntry, text string, err error) 
 type Status int
 
 const (
-	StatusNoChange    Status = iota // nothing to do: every route was in place and the default route is as asked
-	StatusVerified                  // every step ran and was read back
-	StatusCompensated               // a step failed and every change of this run was undone and read back
-	StatusPartial                   // a step failed and some change was not undone: the table is not as it was
-	StatusBlocked                   // conflicts, or the target could not be located: nothing ran
-	StatusDrift                     // the table changed since the confirmed plan: nothing ran, confirm the new plan
-	StatusReadFailed                // the table could not be read before the first command: nothing ran
+	StatusNoChange     Status = iota // nothing to do: every route was in place and the default route is as asked
+	StatusVerified                   // every step ran and was read back
+	StatusCompensated                // a step failed and every change this run owned was undone and read back
+	StatusPartial                    // a change this run owned was not undone, or a delete took routes it should not have: the table is not as it was
+	StatusUndetermined               // a command ran but the table could not be read back: the outcome is unknown, read the table and check
+	StatusBlocked                    // conflicts, or the target could not be located: nothing ran
+	StatusDrift                      // the table changed since the confirmed plan: nothing ran, confirm the new plan
+	StatusReadFailed                 // the table could not be read before the first command: nothing ran
 )
 
 // String names the status the way the screen shows it.
@@ -76,6 +77,8 @@ func (s Status) String() string {
 		return "失败已补偿"
 	case StatusPartial:
 		return "部分完成"
+	case StatusUndetermined:
+		return "状态未定"
 	case StatusBlocked:
 		return "已阻止"
 	case StatusDrift:
@@ -94,12 +97,13 @@ func (s Status) Changed() bool { return s == StatusVerified || s == StatusPartia
 type StepState int
 
 const (
-	StepPending    StepState = iota // not reached
-	StepDone                        // the command ran and the readback confirmed it
-	StepSkipped                     // nothing to run, or the target was already as wanted
-	StepFailed                      // the command failed, or the readback did not show it
-	StepUndone                      // a later step failed and this step's change was undone and read back
-	StepUndoFailed                  // the undo failed or could not be read back: the change may remain
+	StepPending      StepState = iota // not reached
+	StepDone                          // this run's command changed the table and the readback confirmed it
+	StepSkipped                       // nothing to run, or the route is as wanted without this run changing it
+	StepFailed                        // the command failed, or the readback did not show the change
+	StepUndetermined                  // the command ran but the table could not be read back: unknown
+	StepUndone                        // a later step failed and this step's change was undone and read back
+	StepUndoFailed                    // the undo was not done or could not be read back: the change remains
 )
 
 // String names the state the way the screen shows it.
@@ -113,6 +117,8 @@ func (s StepState) String() string {
 		return "跳过"
 	case StepFailed:
 		return "失败"
+	case StepUndetermined:
+		return "状态未定"
 	case StepUndone:
 		return "已撤销"
 	case StepUndoFailed:
@@ -121,7 +127,7 @@ func (s StepState) String() string {
 	return "未知"
 }
 
-// UndoAttempt is how one step was compensated.
+// UndoAttempt is how one step was compensated, or why it was not.
 type UndoAttempt struct {
 	Command  string
 	Output   string
@@ -134,15 +140,30 @@ type UndoAttempt struct {
 type StepRun struct {
 	Step   Step
 	State  StepState
+	Owned  bool   // this run's command changed the table and the readback confirmed it: only such a step is ever undone
 	Output string // what the command printed
 	Err    error  // why it failed
 	Undo   *UndoAttempt
-	Note   string // what the readback or the undo found
+	Note   string       // what the readback or the undo found
+	Lost   []RouteEntry // DeleteDefault: routes that vanished with it; left as they are, for the report
 }
 
-// Ran reports whether the step's command was issued.
-func (s StepRun) Ran() bool {
-	return s.State == StepDone || s.State == StepFailed || s.State == StepUndone || s.State == StepUndoFailed
+// UndoRecord is what a run left changed, for 撤销上次分流.
+type UndoRecord struct {
+	Adapter           string
+	Identity          AdapterIdentity // the adapter the changes were made through; it must still be there to undo
+	InterfaceIP       string          // the adapter's address the routing table names the interface by
+	IfIndex           int
+	Persistent        bool         // the added routes were -p
+	Added             []RouteEntry // active routes the run added
+	RemovedDefault    *RouteEntry  // the default route the run removed
+	DefaultPersistent bool         // the removed default route was also in the persistent table
+	At                time.Time
+}
+
+// Empty reports whether there is nothing to undo.
+func (r *UndoRecord) Empty() bool {
+	return r == nil || (len(r.Added) == 0 && r.RemovedDefault == nil)
 }
 
 // Run is what Execute, Undo or DeleteEntry did.
@@ -159,28 +180,15 @@ type Run struct {
 	FinishedAt time.Time
 }
 
-// UndoRecord is what a run left changed, for 撤销上次分流.
-type UndoRecord struct {
-	Adapter           string
-	IfIndex           int
-	Persistent        bool         // the added routes were -p
-	Added             []RouteEntry // active routes the run added
-	RemovedDefault    *RouteEntry  // the default route the run removed
-	DefaultPersistent bool         // the removed default route was also in the persistent table
-	At                time.Time
-}
-
-// Empty reports whether there is nothing to undo.
-func (r *UndoRecord) Empty() bool { return r == nil || (len(r.Added) == 0 && r.RemovedDefault == nil) }
-
-// Record is what an undo would reverse, or nil when nothing is left.
+// Record is what an undo would reverse — the changes this run owned and did
+// not give up — or nil when nothing is left.
 func (r *Run) Record() *UndoRecord {
 	if r == nil || !r.Status.Changed() {
 		return nil
 	}
-	rec := &UndoRecord{Adapter: r.Plan.Adapter, IfIndex: r.Plan.IfIndex, Persistent: r.Plan.Persist, At: r.FinishedAt}
+	rec := &UndoRecord{Adapter: r.Plan.Adapter, Identity: r.Plan.Identity, InterfaceIP: r.Plan.InterfaceIP, IfIndex: r.Plan.IfIndex, Persistent: r.Plan.Persist, At: r.FinishedAt}
 	for _, s := range r.Steps {
-		if s.State != StepDone && s.State != StepUndoFailed {
+		if !s.Owned || (s.State != StepDone && s.State != StepUndoFailed) {
 			continue
 		}
 		switch s.Step.Kind {
@@ -220,6 +228,11 @@ func (r *Run) Commands() []string {
 	return out
 }
 
+// Ran reports whether the step's command was issued.
+func (s StepRun) Ran() bool {
+	return s.State == StepDone || s.State == StepFailed || s.State == StepUndetermined || s.State == StepUndone || s.State == StepUndoFailed
+}
+
 // routeName is "dest/mask 经 gw" of a step's route.
 func routeName(s Step) string {
 	switch s.Kind {
@@ -240,32 +253,53 @@ func routeName(s Step) string {
 	return name
 }
 
-// LeftNotes names the changes an undo could still reverse.
+// LeftNotes names the changes an undo could still reverse, the routes that
+// vanished and were not put back, and the steps whose outcome is unknown.
 func (r *Run) LeftNotes() []string {
 	var out []string
 	for _, s := range r.Steps {
+		name := routeName(s.Step)
 		switch {
+		case s.State == StepUndetermined:
+			out = append(out, s.Step.Kind.String()+" "+name+" 状态未定（回读失败，请刷新路由表核对）")
+		case len(s.Lost) > 0:
+			out = append(out, "非目标路由 "+ifaceListRoute(s.Lost)+" 随删除消失，未自动写回")
 		case s.State == StepUndoFailed:
-			note := s.Step.Kind.String() + " " + routeName(s.Step) + " 未撤销"
-			if s.Undo != nil && (s.Undo.Err != nil || s.Undo.Note != "") {
-				if s.Undo.Err != nil {
-					note += "（" + s.Undo.Err.Error() + "）"
-				} else {
-					note += "（" + s.Undo.Note + "）"
-				}
+			note := s.Step.Kind.String() + " " + name + " 未撤销"
+			out = append(out, note+"（"+undoNote(s)+"）")
+		case s.State == StepFailed && (s.Step.Kind == StepRemoveAdded || s.Step.Kind == StepRestoreDefault):
+			out = append(out, s.Step.Kind.String()+" "+name+" 未完成（"+s.Err.Error()+"）")
+		case s.State == StepDone && s.Owned && (s.Step.Kind == StepAdd || s.Step.Kind == StepDeleteDefault):
+			note := s.Step.Kind.String() + " " + name + " 已生效"
+			if s.Undo != nil && !s.Undo.Verified {
+				note += "（" + undoNote(s) + "）"
 			}
 			out = append(out, note)
-		case s.State == StepDone && (s.Step.Kind == StepAdd || s.Step.Kind == StepDeleteDefault):
-			out = append(out, s.Step.Kind.String()+" "+routeName(s.Step)+" 已生效")
 		}
 	}
 	return out
+}
+
+func undoNote(s StepRun) string {
+	if s.Undo == nil {
+		return ""
+	}
+	switch {
+	case s.Undo.Err != nil && s.Undo.Note != "":
+		return s.Undo.Note + "：" + s.Undo.Err.Error()
+	case s.Undo.Err != nil:
+		return s.Undo.Err.Error()
+	}
+	return s.Undo.Note
 }
 
 // Summary is the one-line outcome the status bar shows, with its ✓/✗/⚠.
 func (r *Run) Summary() string {
 	if r.Plan.Adapter == "" {
 		return r.deleteSummary()
+	}
+	if r.isUndo() {
+		return r.undoSummary()
 	}
 	switch r.Status {
 	case StatusNoChange:
@@ -275,11 +309,41 @@ func (r *Run) Summary() string {
 	case StatusCompensated:
 		return fmt.Sprintf("✗ %v；已按相反顺序撤销本次全部变更并回读确认，路由表恢复原状", r.Err)
 	case StatusPartial:
-		return fmt.Sprintf("✗ %v；部分变更未能撤销：%s；可用「撤销上次分流」重试或到路由表管理核对", r.Err, strings.Join(r.LeftNotes(), "；"))
+		return fmt.Sprintf("✗ %v；%s；可用「撤销上次分流」重试或到路由表管理核对", r.Err, strings.Join(r.LeftNotes(), "；"))
+	case StatusUndetermined:
+		return fmt.Sprintf("⚠ %v；本次确认的变更已全部撤销，但该步状态未定，请刷新路由表人工核对：%s", r.Err, strings.Join(r.LeftNotes(), "；"))
 	case StatusBlocked:
 		return "✗ 已停止，未执行任何命令：" + r.Err.Error()
 	case StatusDrift:
 		return "⚠ 路由表与预览时不一致，已按当前路由表重新生成计划，请核对后点击「确认执行」"
+	case StatusReadFailed:
+		return "✗ " + r.Err.Error()
+	}
+	return ""
+}
+
+// isUndo reports whether the run reversed an earlier run.
+func (r *Run) isUndo() bool {
+	for _, s := range r.Steps {
+		if s.Step.Kind == StepRemoveAdded || s.Step.Kind == StepRestoreDefault {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Run) undoSummary() string {
+	done := r.Commands()
+	switch r.Status {
+	case StatusVerified, StatusNoChange:
+		if len(done) == 0 {
+			return "✓ 上次分流的变更已不存在，无需撤销"
+		}
+		return "✓ 已撤销上次分流并回读确认：" + strings.Join(done, "；")
+	case StatusPartial:
+		return "✗ 撤销中断：" + r.Err.Error() + "；剩余：" + strings.Join(r.LeftNotes(), "；")
+	case StatusUndetermined:
+		return "⚠ 撤销命令已执行但回读失败，状态未定，请刷新路由表人工核对：" + r.Err.Error()
 	case StatusReadFailed:
 		return "✗ " + r.Err.Error()
 	}
@@ -299,12 +363,8 @@ func (r *Run) deleteSummary() string {
 		return "⚠ " + r.Err.Error()
 	case StatusBlocked:
 		return "✗ 未删除 " + name + "：" + r.Err.Error()
-	case StatusPartial:
-		return "✗ " + r.Err.Error()
-	case StatusReadFailed:
-		return "✗ " + r.Err.Error()
 	}
-	return ""
+	return "✗ " + r.Err.Error()
 }
 
 // skipNotes is what the steps that ran nothing say.
@@ -342,9 +402,13 @@ func addedEntry(p Plan, t Target) RouteEntry {
 // with confirmed (the Fingerprint of the assessment the user saw). A
 // different table is ErrDrift with nothing run. Then every route to add is
 // added and read back, then the default route is removed and read back,
-// including a check that no other route went with it. The first failure stops
-// the run and undoes every change of this run in reverse order, reading each
-// undo back; an undo that fails leaves the run StatusPartial with what is
+// including a check for routes that vanished with it (they are reported and
+// left alone, never written back). A step is owned — and so ever undone —
+// only when its command succeeded and the readback showed the change; a
+// route someone else added or removed meanwhile is never claimed, and a
+// readback that fails leaves the step undetermined. The first failure stops
+// the run and undoes every owned change in reverse order, reading each undo
+// back; an undo that is not done leaves the run StatusPartial with what is
 // left in Record.
 func (x Executor) Execute(p Plan, confirmed string) *Run {
 	run := &Run{Plan: p, StartedAt: time.Now()}
@@ -394,7 +458,7 @@ func (x Executor) Execute(p Plan, confirmed string) *Run {
 				failed = i
 			}
 		case StepDeleteDefault:
-			if !x.removeDefault(sr, run, x.addresses()) {
+			if !x.removeDefault(sr, run) {
 				failed = i
 			}
 		}
@@ -404,18 +468,38 @@ func (x Executor) Execute(p Plan, confirmed string) *Run {
 	}
 	if failed < 0 {
 		run.Status = StatusVerified
+		if lost := run.LostRoutes(); len(lost) > 0 {
+			run.Status = StatusPartial
+			run.Err = fmt.Errorf("删除默认路由时非目标路由 %s 随之消失，未自动写回，请到路由表管理核对", ifaceListRoute(lost))
+		}
 		return run
 	}
 	run.Err = run.Steps[failed].Err
-	if x.compensate(run, failed) {
-		run.Status = StatusCompensated
-	} else {
+	undone, undetermined := x.compensate(run, failed)
+	switch {
+	case !undone:
 		run.Status = StatusPartial
+	case undetermined:
+		run.Status = StatusUndetermined
+	default:
+		run.Status = StatusCompensated
 	}
 	return run
 }
 
-// add runs one route add and reads the table back for it.
+// LostRoutes is every route that vanished with a delete of this run and was
+// not put back.
+func (r *Run) LostRoutes() []RouteEntry {
+	var out []RouteEntry
+	for _, s := range r.Steps {
+		out = append(out, s.Lost...)
+	}
+	return out
+}
+
+// add runs one route add and reads the table back for it. The step is owned
+// only when the command succeeded and the readback shows the route; a route
+// the command found already there is someone else's, and is left alone.
 func (x Executor) add(sr *StepRun, run *Run) bool {
 	st := sr.Step
 	p := run.Plan
@@ -425,15 +509,13 @@ func (x Executor) add(sr *StepRun, run *Run) bool {
 	if err != nil && !objectExists(out) {
 		sr.State = StepFailed
 		sr.Err = fmt.Errorf("%s 失败：%w", st.Command, err)
+		x.reportPresence(sr, run, st.Target.Net, st.Target.Mask, p.Gateway, p.InterfaceIP)
 		return false
-	}
-	if err != nil {
-		sr.Note = "命令报告对象已存在；"
 	}
 	after, _, rerr := x.read(run)
 	if rerr != nil {
-		sr.State = StepFailed
-		sr.Err = fmt.Errorf("%s 已执行但回读失败：%v", st.Command, rerr)
+		sr.State = StepUndetermined
+		sr.Err = fmt.Errorf("%s 已执行但回读失败，状态未定：%v", st.Command, rerr)
 		return false
 	}
 	if !presentActive(after, st.Target.Net, st.Target.Mask, p.Gateway, p.InterfaceIP) {
@@ -442,36 +524,64 @@ func (x Executor) add(sr *StepRun, run *Run) bool {
 		return false
 	}
 	if st.Persistent && !presentPersistent(after, st.Target.Net, st.Target.Mask, p.Gateway) {
+		// The active route is this run's; the persistent copy did not land.
 		sr.State = StepFailed
+		sr.Owned = true
 		sr.Err = fmt.Errorf("%s 已执行但永久表未找到新路由", st.Command)
 		return false
 	}
+	if err != nil {
+		sr.State = StepSkipped
+		sr.Note = "命令报告对象已存在：该路由非本次添加，回读确认存在，未计入本次变更"
+		return true
+	}
 	sr.State = StepDone
-	sr.Note += "回读确认"
+	sr.Owned = true
+	sr.Note = "回读确认"
 	return true
 }
 
+// reportPresence reads the table after a failed command, only to tell the
+// user whether the route is there; it never claims the route. A readback
+// that fails leaves the step undetermined.
+func (x Executor) reportPresence(sr *StepRun, run *Run, dest, mask, gw, iface string) {
+	after, _, rerr := x.read(run)
+	if rerr != nil {
+		sr.State = StepUndetermined
+		sr.Err = fmt.Errorf("%v；回读也失败，状态未定，请人工核对", sr.Err)
+		return
+	}
+	switch {
+	case presentActive(after, dest, mask, gw, iface):
+		sr.Note = "回读：该路由当前存在，非本次添加或删除，未处理"
+	case presentActive(after, dest, mask, "", "") || presentPersistent(after, dest, mask, ""):
+		sr.Note = "回读：该网段当前已有其他下一跳或接口的路由，非本次添加，未处理"
+	default:
+		sr.Note = "回读：该路由当前不存在"
+	}
+}
+
 // removeDefault runs the default route delete, reads the table back for it,
-// and checks that no other route went with it; one that did is added back
-// when its interface is known, and read back too.
-func (x Executor) removeDefault(sr *StepRun, run *Run, local []LocalAddress) bool {
+// and lists the routes that vanished with it: they are reported and left as
+// they are, since whether this delete or someone else removed them cannot be
+// told apart. The step is owned only when the command succeeded and the
+// readback shows the route gone.
+func (x Executor) removeDefault(sr *StepRun, run *Run) bool {
 	st := sr.Step
-	before := run.last // the table as of the latest read, after the last add
+	baseline := run.last // the table as of the latest read, after the last add
 	out, err := x.runner()(st.Command)
 	run.logLine(st.Command, out)
 	sr.Output = out
 	if err != nil && !routeNotFound(out) {
 		sr.State = StepFailed
 		sr.Err = fmt.Errorf("%s 失败：%w", st.Command, err)
+		x.reportPresence(sr, run, st.Entry.Dest, st.Entry.Mask, st.Entry.Gateway, st.Entry.Interface)
 		return false
-	}
-	if err != nil {
-		sr.Note = "命令报告路由找不到；"
 	}
 	after, _, rerr := x.read(run)
 	if rerr != nil {
-		sr.State = StepFailed
-		sr.Err = fmt.Errorf("%s 已执行但回读失败：%v", st.Command, rerr)
+		sr.State = StepUndetermined
+		sr.Err = fmt.Errorf("%s 已执行但回读失败，状态未定：%v", st.Command, rerr)
 		return false
 	}
 	if presentActive(after, st.Entry.Dest, st.Entry.Mask, st.Entry.Gateway, st.Entry.Interface) {
@@ -479,106 +589,82 @@ func (x Executor) removeDefault(sr *StepRun, run *Run, local []LocalAddress) boo
 		sr.Err = fmt.Errorf("%s 已执行但回读仍存在该默认路由", st.Command)
 		return false
 	}
-	var lost, unrestorable []RouteEntry
-	for _, e := range before {
+	for _, e := range baseline {
 		if e.Persistent || sameEntry(e, st.Entry) || hasEntry(after, e) {
 			continue
 		}
-		idx := IndexForInterface(local, e.Interface)
-		if idx == 0 {
-			unrestorable = append(unrestorable, e)
-			continue
-		}
-		cmd := restoreRouteCommand(e, idx)
-		rout, rerr := x.runner()(cmd)
-		run.logLine(cmd, rout)
-		if rerr != nil {
-			unrestorable = append(unrestorable, e)
-			continue
-		}
-		lost = append(lost, e)
+		sr.Lost = append(sr.Lost, e)
 	}
-	if len(lost) > 0 || len(unrestorable) > 0 {
-		names := ifaceListRoute(append(append([]RouteEntry(nil), lost...), unrestorable...))
-		if len(unrestorable) > 0 {
-			sr.State = StepFailed
-			sr.Err = fmt.Errorf("%s 删除影响了非目标路由 %s，且无法恢复（接口索引未知或恢复命令失败）；请在路由表管理核对", st.Command, names)
-			return false
-		}
-		after2, _, rerr2 := x.read(run)
-		if rerr2 != nil {
-			sr.State = StepFailed
-			sr.Err = fmt.Errorf("%s 已执行，恢复非目标路由 %s 后回读失败：%v", st.Command, names, rerr2)
-			return false
-		}
-		for _, e := range lost {
-			if !hasEntry(after2, e) {
-				sr.State = StepFailed
-				sr.Err = fmt.Errorf("%s 删除影响了非目标路由 %s/%s 经 %s，恢复后回读仍缺失", st.Command, e.Dest, e.Mask, e.Gateway)
-				return false
-			}
-		}
-		sr.Note += fmt.Sprintf("删除带走了非目标路由 %s，已重新添加并回读确认；", names)
+	if err != nil {
+		sr.State = StepSkipped
+		sr.Note = "命令报告路由找不到：该默认路由非本次删除，回读确认已不存在，未计入本次变更"
+	} else {
+		sr.State = StepDone
+		sr.Owned = true
+		sr.Note = "回读确认"
 	}
-	sr.State = StepDone
-	sr.Note += "回读确认"
+	if len(sr.Lost) > 0 {
+		sr.Note += "；非目标路由 " + ifaceListRoute(sr.Lost) + " 随之消失，未自动写回，请到路由表管理核对"
+	}
 	return true
 }
 
-// compensate undoes every step up to and including failed, in reverse
-// order, reading each undo back. It reports whether the table is back to
-// what it was, as far as this run changed it.
-func (x Executor) compensate(run *Run, failed int) bool {
-	all := true
+// compensate undoes every owned step up to and including failed, in reverse
+// order, reading each undo back; a step whose outcome is unknown is left
+// alone and reported. It reports whether every owned change was undone, and
+// whether any step is undetermined.
+func (x Executor) compensate(run *Run, failed int) (undone, undetermined bool) {
+	undone = true
 	for i := failed; i >= 0; i-- {
 		sr := &run.Steps[i]
-		if !sr.Ran() {
+		if sr.State == StepUndetermined {
+			undetermined = true
+		}
+		if !sr.Owned {
 			continue
 		}
 		if !x.undoStep(sr, run) {
-			all = false
+			undone = false
 		}
 	}
-	return all
+	return undone, undetermined
 }
 
-// undoStep reverses one step that ran: a route that was added is deleted,
-// a default route that was removed is added back. External changes are kept:
-// a route someone else changed is not deleted, a default route someone else
-// added is not duplicated.
+// undoStep reverses one owned step: a route this run added is deleted, a
+// default route this run removed is added back, each read back in both the
+// active and the persistent scope. Nothing is written while the table cannot
+// be read. External changes are kept: a route someone else changed or removed
+// is not touched, a default route someone else added is not duplicated.
 func (x Executor) undoStep(sr *StepRun, run *Run) bool {
 	p := run.Plan
 	st := sr.Step
+	before, _, berr := x.read(run)
+	if berr != nil {
+		sr.Undo = &UndoAttempt{Err: berr, Note: "撤销前回读失败，未执行撤销"}
+		return false
+	}
 	var cmd string
 	switch st.Kind {
 	case StepAdd:
+		ours := presentActive(before, st.Target.Net, st.Target.Mask, p.Gateway, p.InterfaceIP) ||
+			(st.Persistent && presentPersistent(before, st.Target.Net, st.Target.Mask, p.Gateway))
+		if !ours {
+			sr.Owned = false
+			sr.State = StepSkipped
+			sr.Undo = &UndoAttempt{Verified: true, Note: routeStillThere(before, st.Target.Net, st.Target.Mask)}
+			return true
+		}
 		cmd = deleteRouteCommand(st.Target.Net, st.Target.Mask, p.Gateway, p.IfIndex, st.Persistent)
 	case StepDeleteDefault:
+		if presentActive(before, DefaultDest, DefaultMask, st.Entry.Gateway, st.Entry.Interface) {
+			sr.Owned = false
+			sr.State = StepSkipped
+			sr.Undo = &UndoAttempt{Verified: true, Note: "默认路由已存在（外部添加或从未删除），保留"}
+			return true
+		}
 		cmd = restoreDefaultCommand(st.Entry, p.IfIndex, st.Persistent)
 	default:
 		return true
-	}
-	before, _, berr := x.read(run)
-	if berr == nil {
-		switch st.Kind {
-		case StepAdd:
-			if !presentActive(before, st.Target.Net, st.Target.Mask, p.Gateway, p.InterfaceIP) &&
-				!presentPersistent(before, st.Target.Net, st.Target.Mask, p.Gateway) {
-				// Not the route this run added: either it never took, or
-				// someone removed or changed it. Either way, nothing to undo.
-				sr.Undo = &UndoAttempt{Verified: true, Note: routeStillThere(before, st.Target.Net, st.Target.Mask)}
-				if sr.State == StepDone {
-					sr.State = StepUndone
-				}
-				return true
-			}
-		case StepDeleteDefault:
-			if presentActive(before, DefaultDest, DefaultMask, st.Entry.Gateway, st.Entry.Interface) {
-				sr.State = StepUndone
-				sr.Undo = &UndoAttempt{Verified: true, Note: "默认路由已存在（外部添加），保留"}
-				return true
-			}
-		}
 	}
 	out, err := x.runner()(cmd)
 	run.logLine(cmd, out)
@@ -597,9 +683,14 @@ func (x Executor) undoStep(sr *StepRun, run *Run) bool {
 	}
 	switch st.Kind {
 	case StepAdd:
-		if presentActive(after, st.Target.Net, st.Target.Mask, p.Gateway, p.InterfaceIP) || presentPersistent(after, st.Target.Net, st.Target.Mask, p.Gateway) {
+		if presentActive(after, st.Target.Net, st.Target.Mask, p.Gateway, p.InterfaceIP) {
 			sr.State = StepUndoFailed
-			ua.Note = "撤销后路由仍在"
+			ua.Note = "撤销后活动路由仍在"
+			return false
+		}
+		if st.Persistent && presentPersistent(after, st.Target.Net, st.Target.Mask, p.Gateway) {
+			sr.State = StepUndoFailed
+			ua.Note = "活动路由已删除，永久表仍有该路由"
 			return false
 		}
 		ua.Note = "已删除并回读确认"
@@ -609,24 +700,35 @@ func (x Executor) undoStep(sr *StepRun, run *Run) bool {
 			ua.Note = "撤销后默认路由仍不存在"
 			return false
 		}
-		if presentPersistent(after, DefaultDest, DefaultMask, st.Entry.Gateway) != st.Persistent {
-			// The active route is back, which is what matters now; the
-			// persistent table is not as it was.
-			ua.Note = "默认路由已恢复并回读确认；永久表与原来不同"
-		} else {
-			ua.Note = "已恢复并回读确认"
+		if st.Persistent && !presentPersistent(after, DefaultDest, DefaultMask, st.Entry.Gateway) {
+			sr.State = StepUndoFailed
+			ua.Note = "活动默认路由已恢复，永久表未恢复"
+			return false
 		}
+		ua.Note = "已恢复并回读确认"
 	}
 	ua.Verified = true
 	sr.State = StepUndone
+	sr.Owned = false
 	return true
+}
+
+// routeStillThere says, for a destination whose planned route is not in the
+// table, whether some other route to it is (changed externally, kept) or
+// none is (gone already).
+func routeStillThere(entries []RouteEntry, dest, mask string) string {
+	if presentActive(entries, dest, mask, "", "") || presentPersistent(entries, dest, mask, "") {
+		return "该网段的路由已被外部改为其他下一跳或接口，保留"
+	}
+	return "该路由已不存在（外部删除），未撤销"
 }
 
 // Undo reverses rec: the routes an earlier run added are deleted, in reverse
 // order, only while they still match what was added, and the default route it
-// removed is added back unless one is there already. Every step is read back.
+// removed is added back unless one is there already. Nothing is written while
+// the table cannot be read; every step is read back in both scopes.
 func (x Executor) Undo(rec UndoRecord) *Run {
-	run := &Run{Plan: Plan{Adapter: rec.Adapter, IfIndex: rec.IfIndex, Persist: rec.Persistent}, StartedAt: time.Now()}
+	run := &Run{Plan: Plan{Adapter: rec.Adapter, IfIndex: rec.IfIndex, Persist: rec.Persistent, Identity: rec.Identity}, StartedAt: time.Now()}
 	defer func() { run.FinishedAt = time.Now() }()
 	for i := len(rec.Added) - 1; i >= 0; i-- {
 		e := rec.Added[i]
@@ -637,39 +739,48 @@ func (x Executor) Undo(rec UndoRecord) *Run {
 		run.Steps = append(run.Steps, StepRun{Step: Step{Kind: StepRestoreDefault, Entry: *rec.RemovedDefault, Persistent: rec.DefaultPersistent,
 			Command: restoreDefaultCommand(*rec.RemovedDefault, rec.IfIndex, rec.DefaultPersistent)}})
 	}
-	_, _, err := x.read(run)
-	if err != nil {
+	if _, _, err := x.read(run); err != nil {
 		run.Status = StatusReadFailed
 		run.Err = fmt.Errorf("读取路由表失败：%w", err)
 		return run
 	}
-	failed := false
+	stopped := false
 	for i := range run.Steps {
 		sr := &run.Steps[i]
+		var ok bool
 		switch sr.Step.Kind {
 		case StepRemoveAdded:
-			if !x.removeAdded(sr, run) {
-				failed = true
-			}
+			ok = x.removeAdded(sr, run)
 		case StepRestoreDefault:
-			if !x.restoreDefault(sr, run) {
-				failed = true
-			}
+			ok = x.restoreDefault(sr, run)
 		}
-		if failed {
+		if !ok {
+			stopped = true
 			break
 		}
 	}
 	switch {
-	case failed:
+	case stopped && run.hasUndetermined():
+		run.Status = StatusUndetermined
+		run.Err = lastErr(run.Steps)
+	case stopped:
 		run.Status = StatusPartial
-		run.Err = fmt.Errorf("撤销中断：%v", lastErr(run.Steps))
+		run.Err = lastErr(run.Steps)
 	case run.doneCount() == 0:
 		run.Status = StatusNoChange
 	default:
 		run.Status = StatusVerified
 	}
 	return run
+}
+
+func (r *Run) hasUndetermined() bool {
+	for _, s := range r.Steps {
+		if s.State == StepUndetermined {
+			return true
+		}
+	}
+	return false
 }
 
 func lastErr(steps []StepRun) error {
@@ -692,22 +803,17 @@ func (r *Run) doneCount() int {
 	return n
 }
 
-// routeStillThere says, for a destination whose planned route is not in the
-// table, whether some other route to it is (changed externally, kept) or
-// none is (gone already).
-func routeStillThere(entries []RouteEntry, dest, mask string) string {
-	if presentActive(entries, dest, mask, "", "") || presentPersistent(entries, dest, mask, "") {
-		return "该网段的路由已被外部改为其他下一跳或接口，保留"
-	}
-	return "未生效或已不存在，无需撤销"
-}
-
 // removeAdded deletes one route an earlier run added, when it is still that
-// route.
+// route. Nothing is written while the table cannot be read.
 func (x Executor) removeAdded(sr *StepRun, run *Run) bool {
 	e := sr.Step.Entry
 	before, _, err := x.read(run)
-	if err == nil && !presentActive(before, e.Dest, e.Mask, e.Gateway, e.Interface) {
+	if err != nil {
+		sr.State = StepFailed
+		sr.Err = fmt.Errorf("撤销前读取路由表失败，未执行 %s：%v", sr.Step.Command, err)
+		return false
+	}
+	if !presentActive(before, e.Dest, e.Mask, e.Gateway, e.Interface) {
 		sr.State = StepSkipped
 		if presentPersistent(before, e.Dest, e.Mask, e.Gateway) {
 			sr.Note = "永久条目仍在但活动条目已不是本路由，请在路由表管理核对"
@@ -726,29 +832,34 @@ func (x Executor) removeAdded(sr *StepRun, run *Run) bool {
 	}
 	after, _, rerr := x.read(run)
 	if rerr != nil {
-		sr.State = StepFailed
-		sr.Err = fmt.Errorf("%s 已执行但回读失败：%v", sr.Step.Command, rerr)
+		sr.State = StepUndetermined
+		sr.Err = fmt.Errorf("%s 已执行但回读失败，状态未定：%v", sr.Step.Command, rerr)
 		return false
 	}
-	if presentActive(after, e.Dest, e.Mask, e.Gateway, e.Interface) || presentPersistent(after, e.Dest, e.Mask, e.Gateway) {
+	if presentActive(after, e.Dest, e.Mask, e.Gateway, e.Interface) {
 		sr.State = StepFailed
 		sr.Err = fmt.Errorf("%s 已执行但回读仍存在该路由", sr.Step.Command)
 		return false
 	}
-	if err == nil {
-		var lost []RouteEntry
-		for _, o := range before {
-			if o.Persistent || sameEntry(o, e) || hasEntry(after, o) {
-				continue
-			}
-			lost = append(lost, o)
+	if sr.Step.Persistent && presentPersistent(after, e.Dest, e.Mask, e.Gateway) {
+		sr.State = StepFailed
+		sr.Err = fmt.Errorf("%s 已执行，活动路由已删除但永久表仍有该路由", sr.Step.Command)
+		return false
+	}
+	var lost []RouteEntry
+	for _, o := range before {
+		if o.Persistent || sameEntry(o, e) || hasEntry(after, o) {
+			continue
 		}
-		if len(lost) > 0 {
-			sr.Note = "删除带走了非目标路由 " + ifaceListRoute(lost) + "，请在路由表管理核对；"
-		}
+		lost = append(lost, o)
 	}
 	sr.State = StepDone
-	sr.Note += "已删除并回读确认"
+	sr.Owned = true
+	sr.Note = "已删除并回读确认"
+	if len(lost) > 0 {
+		sr.Lost = lost
+		sr.Note += "；非目标路由 " + ifaceListRoute(lost) + " 随之消失，未自动写回，请到路由表管理核对"
+	}
 	return true
 }
 
@@ -761,13 +872,22 @@ func ifaceListRoute(entries []RouteEntry) string {
 }
 
 // restoreDefault adds back a default route an earlier run removed, unless
-// one is there already.
+// one is there already. Nothing is written while the table cannot be read.
 func (x Executor) restoreDefault(sr *StepRun, run *Run) bool {
 	e := sr.Step.Entry
 	before, _, err := x.read(run)
-	if err == nil && presentActive(before, DefaultDest, DefaultMask, e.Gateway, e.Interface) {
+	if err != nil {
+		sr.State = StepFailed
+		sr.Err = fmt.Errorf("恢复前读取路由表失败，未执行 %s：%v", sr.Step.Command, err)
+		return false
+	}
+	if presentActive(before, DefaultDest, DefaultMask, e.Gateway, e.Interface) {
 		sr.State = StepSkipped
-		sr.Note = "默认路由已存在，保留"
+		if sr.Step.Persistent && !presentPersistent(before, DefaultDest, DefaultMask, e.Gateway) {
+			sr.Note = "活动默认路由已存在但永久表没有；Windows 不允许对已存在的路由再添加永久条目，请在路由表管理手动处理"
+		} else {
+			sr.Note = "默认路由已存在，保留"
+		}
 		return true
 	}
 	out, cerr := x.runner()(sr.Step.Command)
@@ -780,8 +900,8 @@ func (x Executor) restoreDefault(sr *StepRun, run *Run) bool {
 	}
 	after, _, rerr := x.read(run)
 	if rerr != nil {
-		sr.State = StepFailed
-		sr.Err = fmt.Errorf("%s 已执行但回读失败：%v", sr.Step.Command, rerr)
+		sr.State = StepUndetermined
+		sr.Err = fmt.Errorf("%s 已执行但回读失败，状态未定：%v", sr.Step.Command, rerr)
 		return false
 	}
 	if !presentActive(after, DefaultDest, DefaultMask, e.Gateway, e.Interface) {
@@ -789,7 +909,13 @@ func (x Executor) restoreDefault(sr *StepRun, run *Run) bool {
 		sr.Err = fmt.Errorf("%s 已执行但回读未找到默认路由", sr.Step.Command)
 		return false
 	}
+	if sr.Step.Persistent && !presentPersistent(after, DefaultDest, DefaultMask, e.Gateway) {
+		sr.State = StepFailed
+		sr.Err = fmt.Errorf("%s 已执行，活动默认路由已恢复但永久表没有", sr.Step.Command)
+		return false
+	}
 	sr.State = StepDone
+	sr.Owned = true
 	sr.Note = "已恢复并回读确认"
 	return true
 }
@@ -799,8 +925,8 @@ func (x Executor) restoreDefault(sr *StepRun, run *Run) bool {
 // cannot be told apart from a twin (same destination, mask and gateway on
 // another interface) while its interface index is unknown blocks the delete.
 // The command names the interface whenever its index is known, and the table
-// is read back to confirm e is gone and nothing else went with it; a route
-// that did go with it is added back when its interface is known.
+// is read back to confirm e is gone; routes that vanished with it are
+// reported and left alone.
 func (x Executor) DeleteEntry(e RouteEntry) *Run {
 	run := &Run{StartedAt: time.Now()}
 	defer func() { run.FinishedAt = time.Now() }()
@@ -840,9 +966,9 @@ func (x Executor) DeleteEntry(e RouteEntry) *Run {
 	}
 	after, _, rerr := x.read(run)
 	if rerr != nil {
-		s.State = StepFailed
-		run.Status = StatusPartial
-		run.Err = fmt.Errorf("%s 已执行但回读失败：%v", cmd, rerr)
+		s.State = StepUndetermined
+		run.Status = StatusUndetermined
+		run.Err = fmt.Errorf("%s 已执行但回读失败，状态未定：%v", cmd, rerr)
 		return run
 	}
 	if hasEntry(after, e) || (e.Persistent && presentPersistent(after, e.Dest, e.Mask, e.Gateway)) {
@@ -856,26 +982,18 @@ func (x Executor) DeleteEntry(e RouteEntry) *Run {
 	twin := func(o RouteEntry) bool {
 		return e.Persistent && matchesRoute(o, e.Dest, e.Mask, e.Gateway, "")
 	}
-	var lost []RouteEntry
 	for _, o := range before {
 		if o.Persistent || sameEntry(o, e) || twin(o) || hasEntry(after, o) {
 			continue
 		}
-		lost = append(lost, o)
-	}
-	for _, o := range lost {
-		idx := IndexForInterface(local, o.Interface)
-		if idx == 0 {
-			continue
-		}
-		rc := restoreRouteCommand(o, idx)
-		rout, _ := x.runner()(rc)
-		run.logLine(rc, rout)
+		s.Lost = append(s.Lost, o)
 	}
 	s.State = StepDone
-	if len(lost) > 0 {
+	s.Owned = true
+	if len(s.Lost) > 0 {
+		s.Note = "已删除；非目标路由 " + ifaceListRoute(s.Lost) + " 随之消失，未自动写回，请刷新路由表核对"
 		run.Status = StatusPartial
-		run.Err = fmt.Errorf("%s 删除影响了非目标路由 %s；已尝试重新添加，请刷新路由表核对", cmd, ifaceListRoute(lost))
+		run.Err = fmt.Errorf("%s 删除影响了非目标路由 %s；未自动写回，请刷新路由表核对", cmd, ifaceListRoute(s.Lost))
 		return run
 	}
 	if e.Persistent {

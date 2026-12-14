@@ -143,8 +143,9 @@ func (a *App) routeUndoConfirmPanel(c *ui.Context) {
 }
 
 // routeResultPanel is the last run's outcome: the adapter, the status, and
-// every step with what the readback or the undo found; the raw commands and
-// output are on the manager tab.
+// every step with what the readback or the undo found, then the last undo's
+// steps and a log write that failed; the raw commands and output are on the
+// manager tab.
 func (a *App) routeResultPanel(c *ui.Context) {
 	run := a.Route.Last
 	if run == nil {
@@ -174,6 +175,9 @@ func (a *App) routeResultPanel(c *ui.Context) {
 		if run.Err != nil {
 			hint(c, run.Err.Error())
 		}
+		if len(run.LostRoutes()) > 0 {
+			hint(c, "随删除消失、未自动写回的路由："+strings.Join(routeEntryNames(run.LostRoutes()), "、")+"，请到「IPv4 路由表管理」核对")
+		}
 		if len(run.Steps) == 0 {
 			return
 		}
@@ -182,6 +186,61 @@ func (a *App) routeResultPanel(c *ui.Context) {
 				if s.Step.Kind == routing.StepKeepDefault || s.Step.Kind == routing.StepGone {
 					continue
 				}
+				a.routeResultRow(c, s)
+			}
+		})
+	})
+}
+
+// routeLogErrPanel is the line that reports a log write that failed, apart
+// from the run's outcome.
+func (a *App) routeLogErrPanel(c *ui.Context) {
+	if a.Route.LogErr == nil {
+		return
+	}
+	ui.Row(c).PaddingX(9).PaddingY(5).Background(colWarnBg).Border(1, colWarnBorder).Radius(ctrlRadius).
+		AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "操作日志写入失败（路由变更结果以上方为准）："+a.Route.LogErr.Error()).FontSize(hintSize).TextColor(colWarn)
+	})
+}
+
+// routeEntryNames is "dest/mask 经 gw" of each route.
+func routeEntryNames(entries []routing.RouteEntry) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, strings.TrimSpace(e.Dest)+"/"+strings.TrimSpace(e.Mask)+" 经 "+strings.TrimSpace(e.Gateway))
+	}
+	return out
+}
+
+// routeUndoResultPanel is the last 撤销's outcome.
+func (a *App) routeUndoResultPanel(c *ui.Context) {
+	run := a.Route.LastUndo
+	if run == nil {
+		return
+	}
+	headerRight := func() {
+		fg, bg, border := colSuccess, colSuccessBg, colSuccessBorder
+		switch run.Status {
+		case routing.StatusPartial, routing.StatusReadFailed:
+			fg, bg, border = colDanger, colDangerBg, colDangerBorder
+		case routing.StatusUndetermined:
+			fg, bg, border = colWarn, colWarnBg, colWarnBorder
+		}
+		pill(c, run.Status.String(), fg, bg, border)
+		if !run.FinishedAt.IsZero() {
+			pill(c, run.FinishedAt.Format("15:04:05"), colTextMuted, colSurfaceSubtle, colBorderSoft)
+		}
+	}
+	panelHeader(c, "上次撤销结果", 0, headerRight, func() {
+		if run.Err != nil {
+			hint(c, run.Err.Error())
+		}
+		if len(run.Steps) == 0 {
+			return
+		}
+		ui.Column(c).Gap(4).Children(func() {
+			for _, s := range run.Steps {
 				a.routeResultRow(c, s)
 			}
 		})

@@ -192,23 +192,30 @@ type RouteState struct {
 	// table was read, when the preview is the plan's plain commands and 执行
 	// asks for confirmation of the checked plan first. Pending is the plan
 	// after the table changed, shown for a second confirmation. Last is the
-	// last run's result and Undo what it left for 撤销上次分流, behind
-	// ConfirmUndo.
+	// last run's result, LastUndo the last undo's, LogErr a log write that
+	// failed, and Undo what the last run left for 撤销上次分流, behind
+	// ConfirmUndo. previewGen counts the previews: a result arriving from the
+	// background may only refresh the preview of the generation it left.
 	Steps       []routing.Step
 	PlanStamp   string
 	TableAt     time.Time
 	Pending     *routing.Assessment
 	Last        *routing.Run
+	LastUndo    *routing.Run
+	LogErr      error
 	Undo        *routing.UndoRecord
 	ConfirmUndo bool
+	previewGen  uint64
 
-	// run, readTable, local and ifIndex are what the commands, the table reads,
-	// the address list and the netsh interface-index fallback go through; nil
-	// means the real ones. Tests stand in here.
-	run       routing.Runner
-	readTable func() (string, error)
-	local     func() []routing.LocalAddress
-	ifIndex   func(netcfg.Adapter) int
+	// run, readTable, local, ifIndex and liveAdapters are what the commands,
+	// the table reads, the address list, the netsh interface-index fallback
+	// and the pre-write adapter read go through; nil means the real ones.
+	// Tests stand in here.
+	run          routing.Runner
+	readTable    func() (string, error)
+	local        func() []routing.LocalAddress
+	ifIndex      func(netcfg.Adapter) int
+	liveAdapters func() ([]netcfg.Adapter, error)
 }
 
 // DHCPHistoryState is the DHCP lease history window's state.
@@ -1489,6 +1496,7 @@ func (a *App) onlineIPs() []string {
 // A change here drops a plan that waited for confirmation.
 func (a *App) computeRoute() {
 	a.Route.Pending = nil
+	a.Route.previewGen++
 	ad := a.currentAdapter()
 	if ad.Name == "" {
 		a.setRouteError("没有可用的网卡")
@@ -1549,6 +1557,7 @@ func (a *App) buildRoutePlan(ad netcfg.Adapter) (routing.Plan, []routing.Target)
 		Adapter:     ad.Name,
 		IfIndex:     a.routeAdapterIndex(ad),
 		InterfaceIP: routing.InterfaceIP(a.Route.Gateway, ad.IPv4, ad.Masks),
+		Identity:    routeIdentityOf(ad),
 		Targets:     targets,
 		Gateway:     a.Route.Gateway,
 		KeepDefault: a.Route.KeepDefault,

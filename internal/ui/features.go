@@ -484,14 +484,14 @@ type ConflictState struct {
 
 // DiagState holds state for the network connectivity diagnostic window.
 type DiagState struct {
-	DNSArg       string
-	InternetArg  string
-	PortHost     string
-	PortNum      string
-	Running      bool
-	Report       netdiag.Report
-	PortRunning  bool
-	PortResults  []netdiag.CheckItem
+	DNSArg      string
+	InternetArg string
+	PortHost    string
+	PortNum     string
+	Running     bool
+	Report      netdiag.Report
+	PortRunning bool
+	PortResults []netdiag.CheckItem
 }
 
 // SysNetState holds state for the System Proxy & Hosts manager window.
@@ -743,13 +743,14 @@ func (a *App) runPortProbe(host string, port int) {
 // when it is known, and reads the table back to confirm the route is gone
 // and nothing else went with it (see routing.Executor.DeleteEntry).
 func (a *App) deleteRouteEntry(e routing.RouteEntry) {
+	exe := a.routeExecutor(a.routeLocalAddresses())
 	if a.main == nil {
-		a.applyDeleteRun(a.routeExecutor().DeleteEntry(e))
+		a.applyDeleteRun(exe.DeleteEntry(e), nil)
 		return
 	}
 	a.async("正在删除路由 "+e.Dest+"/"+e.Mask+"…", func() (string, error) {
-		run := a.routeExecutor().DeleteEntry(e)
-		a.post(func() { a.applyDeleteRun(run) })
+		run := exe.DeleteEntry(e)
+		a.post(func() { a.applyDeleteRun(run, nil) })
 		return "", nil
 	})
 }

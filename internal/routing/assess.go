@@ -489,25 +489,6 @@ func restoreDefaultCommand(e RouteEntry, ifIndex int, persist bool) string {
 	return cmd
 }
 
-// restoreRouteCommand adds back a route e as it was. Routes reached on-link
-// have no gateway to name and are not restored.
-func restoreRouteCommand(e RouteEntry, ifIndex int) string {
-	if ipv4(e.Gateway) == nil {
-		return ""
-	}
-	cmd := fmt.Sprintf("route add %s mask %s %s", strings.TrimSpace(e.Dest), strings.TrimSpace(e.Mask), strings.TrimSpace(e.Gateway))
-	if ifIndex > 0 {
-		cmd += fmt.Sprintf(" if %d", ifIndex)
-	}
-	if strings.TrimSpace(e.Metric) != "" && !strings.ContainsAny(e.Metric, " \t") {
-		cmd += " metric " + strings.TrimSpace(e.Metric)
-	}
-	if e.Persistent {
-		cmd += " -p"
-	}
-	return cmd
-}
-
 // presentActive reports whether the active table holds dest/mask through gw;
 // iface is matched too when it is not empty.
 func presentActive(entries []RouteEntry, dest, mask, gw, iface string) bool {

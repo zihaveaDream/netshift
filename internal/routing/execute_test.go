@@ -21,8 +21,14 @@ type fakeSystem struct {
 	commands  []string         // every command run, in order
 	failOnce  map[string]error // a command that fails once with this error
 	readErrAt map[int]error    // the nth read (1-based) fails with this error
+	beforeCmd func(cmd string) // called before a command is carried out, to change the table behind the run's back
 	afterCmd  func(cmd string) // called after a command ran, to change the table behind the run's back
-	reads     int
+	// skipPersistent makes `route add … -p` leave the persistent table
+	// alone, the way a registry write that fails would; keepPersistentOnDelete
+	// makes `route delete` leave it alone too.
+	skipPersistent         bool
+	keepPersistentOnDelete bool
+	reads                  int
 }
 
 func newFakeSystem() *fakeSystem {
@@ -181,13 +187,16 @@ func (f *fakeSystem) ifaceIP(c routeCmd) string {
 
 func (f *fakeSystem) run(cmd string) (string, error) {
 	f.commands = append(f.commands, cmd)
-	if err, ok := f.failOnce[cmd]; ok {
-		delete(f.failOnce, cmd)
-		return err.Error(), err
-	}
 	c, ok := parseRouteCmd(cmd)
 	if !ok {
 		return "命令语法不正确", errors.New("exit status 1")
+	}
+	if f.beforeCmd != nil {
+		f.beforeCmd(cmd)
+	}
+	if err, ok := f.failOnce[cmd]; ok {
+		delete(f.failOnce, cmd)
+		return err.Error(), err
 	}
 	iface := f.ifaceIP(c)
 	if c.op == "add" {
@@ -197,7 +206,7 @@ func (f *fakeSystem) run(cmd string) (string, error) {
 			}
 		}
 		f.active = append(f.active, RouteEntry{Dest: c.dest, Mask: c.mask, Gateway: c.gw, Interface: iface, Metric: c.metric})
-		if c.persist {
+		if c.persist && !f.skipPersistent {
 			f.persistent = append(f.persistent, RouteEntry{Dest: c.dest, Mask: c.mask, Gateway: c.gw, Metric: c.metric, Persistent: true})
 		}
 		if f.afterCmd != nil {
@@ -215,15 +224,17 @@ func (f *fakeSystem) run(cmd string) (string, error) {
 		keep = append(keep, e)
 	}
 	f.active = keep
-	keepP := f.persistent[:0]
-	for _, e := range f.persistent {
-		if e.Dest == c.dest && e.Mask == c.mask && (c.gw == "" || e.Gateway == c.gw) {
-			n++
-			continue
+	if !f.keepPersistentOnDelete {
+		keepP := f.persistent[:0]
+		for _, e := range f.persistent {
+			if e.Dest == c.dest && e.Mask == c.mask && (c.gw == "" || e.Gateway == c.gw) {
+				n++
+				continue
+			}
+			keepP = append(keepP, e)
 		}
-		keepP = append(keepP, e)
+		f.persistent = keepP
 	}
-	f.persistent = keepP
 	if n == 0 {
 		return "路由找不到。", errors.New("exit status 1")
 	}
@@ -643,26 +654,34 @@ func TestExecuteDeleteFailsCompensatesAdds(t *testing.T) {
 	}
 }
 
-// TestExecuteReadbackFailureIsCompensated: the first add runs but the table
-// cannot be read back; the run stops and the route is removed again, read
-// back, so the outcome is known.
-func TestExecuteReadbackFailureIsCompensated(t *testing.T) {
+// TestExecuteReadbackFailureIsUndetermined: the first add runs but the table
+// cannot be read back. The run stops there, writes nothing more (a blind
+// delete could remove a route that is not this run's), reports the step as
+// undetermined and leaves nothing for an undo; the user reads the table.
+func TestExecuteReadbackFailureIsUndetermined(t *testing.T) {
 	f := twoNicSystem()
-	before := fmt.Sprint(f.active)
 	p := twoNicPlan()
 	f.readErrAt[2] = errOnce("route print 退出码 1")
 	run := f.executor().Execute(p, f.confirmed(t, p))
-	if run.Status != StatusCompensated || fmt.Sprint(f.active) != before {
-		t.Fatalf("status %v, err %v", run.Status, run.Err)
+	if run.Status != StatusUndetermined || run.Record() != nil {
+		t.Fatalf("status %v, record %+v", run.Status, run.Record())
 	}
-	if !strings.Contains(run.Steps[0].Err.Error(), "已执行但回读失败：route print 退出码 1") {
-		t.Errorf("step err = %v", run.Steps[0].Err)
+	if !strings.Contains(run.Steps[0].Err.Error(), "已执行但回读失败，状态未定：route print 退出码 1") || run.Steps[0].State != StepUndetermined || run.Steps[0].Owned {
+		t.Errorf("step 0 = %v owned %v err %v", run.Steps[0].State, run.Steps[0].Owned, run.Steps[0].Err)
 	}
-	if run.Steps[0].State != StepUndone || run.Steps[0].Undo == nil || !run.Steps[0].Undo.Verified {
-		t.Errorf("step 0 = %v %+v", run.Steps[0].State, run.Steps[0].Undo)
+	if strings.Join(f.commands, ";") != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12" {
+		t.Errorf("commands = %v, want the one add and no blind undo", f.commands)
 	}
-	if strings.Join(f.commands, ";") != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12;route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12" {
-		t.Errorf("commands = %v", f.commands)
+	if !strings.Contains(run.Summary(), "状态未定，请刷新路由表人工核对") || !strings.Contains(strings.Join(run.LeftNotes(), ";"), "状态未定") {
+		t.Errorf("summary %q, left %v", run.Summary(), run.LeftNotes())
+	}
+	// A failed command followed by a failed read is undetermined too.
+	g := twoNicSystem()
+	g.failOnce["route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12"] = errOnce("拒绝访问")
+	g.readErrAt[2] = errOnce("x")
+	run = g.executor().Execute(twoNicPlan(), g.confirmed(t, twoNicPlan()))
+	if run.Status != StatusUndetermined || run.Steps[0].State != StepUndetermined || len(g.commands) != 1 {
+		t.Errorf("failed command + failed read: %v %+v, commands %v", run.Status, run.Steps[0], g.commands)
 	}
 }
 
@@ -685,7 +704,7 @@ func TestExecuteRestoreFailureIsPartial(t *testing.T) {
 	if run.Steps[0].State != StepUndoFailed || run.Steps[0].Undo == nil || !strings.Contains(run.Steps[0].Undo.Note, "撤销命令失败") {
 		t.Errorf("step 0 = %v %+v", run.Steps[0].State, run.Steps[0].Undo)
 	}
-	if !strings.Contains(run.Summary(), "部分变更未能撤销") || !strings.Contains(strings.Join(run.LeftNotes(), ";"), "10.0.0.0/8 经 192.168.1.1 未撤销") {
+	if !strings.Contains(run.Summary(), "未撤销") || !strings.Contains(strings.Join(run.LeftNotes(), ";"), "10.0.0.0/8 经 192.168.1.1 未撤销") {
 		t.Errorf("summary %q, left %v", run.Summary(), run.LeftNotes())
 	}
 	// 撤销 with the delete working: the route goes, read back.
@@ -751,8 +770,8 @@ func TestUndoRestoresDefaultRouteFailsIsPartial(t *testing.T) {
 	if undo.Status != StatusPartial || undo.Steps[2].State != StepFailed || hasActive(f.active, "0.0.0.0", "0.0.0.0", "192.168.1.1", "192.168.1.10") {
 		t.Fatalf("undo status %v, steps %+v", undo.Status, undo.Steps)
 	}
-	if !strings.Contains(undo.Err.Error(), "撤销中断") || !strings.Contains(undo.Err.Error(), "route add 0.0.0.0") {
-		t.Errorf("err = %v", undo.Err)
+	if !strings.Contains(undo.Summary(), "撤销中断") || !strings.Contains(undo.Err.Error(), "route add 0.0.0.0") {
+		t.Errorf("err = %v, summary %q", undo.Err, undo.Summary())
 	}
 }
 
@@ -807,10 +826,13 @@ func TestExecutePersistentDefaultRemovalRecordsPersistent(t *testing.T) {
 	}
 }
 
-// TestExecuteDeleteTakingOtherRoutesRestoresThem: without an interface index
+// TestExecuteDeleteTakingOtherRoutesReportsThem: without an interface index
 // the delete is plain, and a default route that comes up on the other adapter
-// while the run is on goes with it; the run adds it back and reads it back.
-func TestExecuteDeleteTakingOtherRoutesRestoresThem(t *testing.T) {
+// while the run is on goes with it. Whether this delete or someone else
+// removed it cannot be told apart, so nothing is written back: the run
+// reports the loss, keeps its own change for an undo, and the table is left
+// as it is.
+func TestExecuteDeleteTakingOtherRoutesReportsThem(t *testing.T) {
 	f := twoNicSystem()
 	f.active = append(f.active[:1], f.active[2:]...) // WLAN has no default route
 	p := twoNicPlan()
@@ -827,34 +849,27 @@ func TestExecuteDeleteTakingOtherRoutesRestoresThem(t *testing.T) {
 		}
 	}
 	run := f.executor().Execute(p, confirmed)
-	if run.Status != StatusVerified || run.Err != nil {
-		t.Fatalf("status %v, err %v, steps %+v", run.Status, run.Err, run.Steps)
+	if run.Status != StatusPartial || run.Err == nil || !strings.Contains(run.Err.Error(), "非目标路由 0.0.0.0/0.0.0.0 经 192.168.1.1 随之消失，未自动写回") {
+		t.Fatalf("status %v, err %v", run.Status, run.Err)
 	}
-	want := []string{"route add 10.0.0.0 mask 255.0.0.0 192.168.1.1", "route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1",
-		"route add 0.0.0.0 mask 0.0.0.0 192.168.1.1 if 15 metric 50"}
+	want := []string{"route add 10.0.0.0 mask 255.0.0.0 192.168.1.1", "route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1"}
 	if strings.Join(f.commands, ";") != strings.Join(want, ";") {
-		t.Errorf("commands = %v", f.commands)
+		t.Errorf("commands = %v, want no write-back", f.commands)
 	}
-	if hasActive(f.active, "0.0.0.0", "0.0.0.0", "192.168.1.1", "192.168.1.10") || !hasEntry(f.snapshot(), twin) {
-		t.Errorf("table = %+v", f.active)
+	if hasActive(f.active, "0.0.0.0", "0.0.0.0", "192.168.1.1", "192.168.1.11") {
+		t.Error("the vanished route was written back")
 	}
 	del := run.Steps[1]
-	if del.State != StepDone || !strings.Contains(del.Note, "非目标路由 0.0.0.0/0.0.0.0 经 192.168.1.1") || !strings.Contains(del.Note, "已重新添加并回读确认") {
-		t.Errorf("delete step = %v %q", del.State, del.Note)
+	if del.State != StepDone || !del.Owned || len(del.Lost) != 1 || del.Lost[0].Interface != "192.168.1.11" || !strings.Contains(del.Note, "未自动写回") {
+		t.Errorf("delete step = %v owned %v lost %+v note %q", del.State, del.Owned, del.Lost, del.Note)
 	}
-	// Without the other adapter's address known, the route cannot be put back
-	// on its interface: the run fails and undoes its own add.
-	g := twoNicSystem()
-	g.active = append(g.active[:1], g.active[2:]...)
-	g.local = g.local[:1]
-	g.afterCmd = func(cmd string) {
-		if strings.HasPrefix(cmd, "route add 10.0.0.0") {
-			g.active = append(g.active, twin)
-		}
+	// The run's own changes are still undoable, and the report names the loss.
+	rec := run.Record()
+	if rec == nil || len(rec.Added) != 1 || rec.RemovedDefault == nil {
+		t.Errorf("record = %+v", rec)
 	}
-	run = g.executor().Execute(p, g.confirmed(t, p))
-	if run.Status != StatusCompensated || !strings.Contains(run.Err.Error(), "无法恢复") || hasActive(g.active, "10.0.0.0", "255.0.0.0", "192.168.1.1", "192.168.1.10") {
-		t.Errorf("unrestorable: %v %v, table %+v", run.Status, run.Err, g.active)
+	if !strings.Contains(strings.Join(run.LeftNotes(), ";"), "未自动写回") || !strings.Contains(run.Summary(), "请到路由表管理核对") {
+		t.Errorf("left %v, summary %q", run.LeftNotes(), run.Summary())
 	}
 }
 
@@ -922,7 +937,7 @@ func TestDeleteEntryPrecise(t *testing.T) {
 	f = twoNicSystem()
 	f.readErrAt[2] = errOnce("x")
 	run = f.executor().DeleteEntry(f.active[1])
-	if run.Status != StatusPartial || !strings.Contains(run.Err.Error(), "回读失败") {
+	if run.Status != StatusUndetermined || !strings.Contains(run.Err.Error(), "回读失败") {
 		t.Errorf("unread delete: %v %v", run.Status, run.Err)
 	}
 }
@@ -946,5 +961,273 @@ func TestAssessFingerprintStableAcrossUnrelatedChanges(t *testing.T) {
 	p.Persist = true
 	if Assess(p, f.snapshot(), f.local).Fingerprint() == a.Fingerprint() {
 		t.Error("persistence is part of the plan")
+	}
+}
+
+// TestExecuteObjectExistsIsNotOurs: a route the add finds already there was
+// put in by someone else between the read and the command. The run goes on
+// (the plan wants it there) but never counts it as its own: when a later
+// step fails, that route is not deleted.
+func TestExecuteObjectExistsIsNotOurs(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	f.beforeCmd = func(cmd string) {
+		if strings.HasPrefix(cmd, "route add 10.0.0.0") {
+			f.active = append(f.active, RouteEntry{Dest: "10.0.0.0", Mask: "255.0.0.0", Gateway: "192.168.1.1", Interface: "192.168.1.10", Metric: "5"})
+		}
+	}
+	f.failOnce["route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12"] = errOnce("请求的操作需要提升")
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	if run.Status != StatusCompensated || run.Record() != nil {
+		t.Fatalf("status %v, record %+v", run.Status, run.Record())
+	}
+	if s := run.Steps[0]; s.State != StepSkipped || s.Owned || !strings.Contains(s.Note, "非本次添加") {
+		t.Errorf("step 0 = %v owned %v %q", s.State, s.Owned, s.Note)
+	}
+	if strings.Join(f.commands, ";") != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12;route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12" {
+		t.Errorf("commands = %v, want no delete of the foreign route", f.commands)
+	}
+	if !hasActive(f.active, "10.0.0.0", "255.0.0.0", "192.168.1.1", "192.168.1.10") {
+		t.Error("the foreign 10.0.0.0/8 was removed")
+	}
+	// All targets present already and the default route gone: no change, and
+	// still nothing claimed.
+	f = twoNicSystem()
+	f.active = f.active[1:] // 以太网's default route is gone already
+	f.active = append(f.active,
+		RouteEntry{Dest: "10.0.0.0", Mask: "255.0.0.0", Gateway: "192.168.1.1", Interface: "192.168.1.10", Metric: "1"},
+		RouteEntry{Dest: "172.16.0.0", Mask: "255.240.0.0", Gateway: "192.168.1.1", Interface: "192.168.1.10", Metric: "1"})
+	run = f.executor().Execute(p, f.confirmed(t, p))
+	if run.Status != StatusNoChange || len(f.commands) != 0 {
+		t.Errorf("no change: %v %v", run.Status, f.commands)
+	}
+}
+
+// TestExecuteFailedAddLeavesForeignRoute: the second add fails, and the
+// readback shows a route to that network anyway — someone else's. It is
+// reported, not deleted, while the first add (this run's) is undone.
+func TestExecuteFailedAddLeavesForeignRoute(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	foreign := RouteEntry{Dest: "172.16.0.0", Mask: "255.240.0.0", Gateway: "192.168.1.254", Interface: "192.168.1.10", Metric: "1"}
+	f.failOnce["route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12"] = errOnce("拒绝访问")
+	f.beforeCmd = func(cmd string) {
+		if strings.HasPrefix(cmd, "route add 172.16.0.0") {
+			f.active = append(f.active, foreign)
+		}
+	}
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	if run.Status != StatusCompensated || run.Steps[1].State != StepFailed || run.Steps[1].Owned || !strings.Contains(run.Steps[1].Note, "其他下一跳或接口的路由，非本次添加，未处理") {
+		t.Fatalf("status %v, step 1 = %v owned %v note %q", run.Status, run.Steps[1].State, run.Steps[1].Owned, run.Steps[1].Note)
+	}
+	if strings.Join(f.commands, ";") != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12;route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12;route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12" {
+		t.Errorf("commands = %v", f.commands)
+	}
+	if !hasEntry(f.snapshot(), foreign) {
+		t.Error("the foreign 172.16.0.0/12 route was deleted")
+	}
+}
+
+// TestExecuteDeleteNotFoundIsNotOurs: the default route is gone by the time
+// the delete runs (someone else removed it). The command's 路由找不到 is not
+// a failure, but the removal is not this run's either: nothing is restored
+// for it later.
+func TestExecuteDeleteNotFoundIsNotOurs(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	p.Targets = []Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}
+	f.beforeCmd = func(cmd string) {
+		if strings.HasPrefix(cmd, "route delete") {
+			f.active = f.active[1:]
+		}
+	}
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	if run.Status != StatusVerified || run.Steps[1].State != StepSkipped || run.Steps[1].Owned || !strings.Contains(run.Steps[1].Note, "非本次删除") {
+		t.Fatalf("status %v, step 1 = %v owned %v %q", run.Status, run.Steps[1].State, run.Steps[1].Owned, run.Steps[1].Note)
+	}
+	rec := run.Record()
+	if rec == nil || rec.RemovedDefault != nil || len(rec.Added) != 1 {
+		t.Errorf("record = %+v, want the add alone", rec)
+	}
+	// The vanished default route is the target itself, not a non-target
+	// loss: the note names it, nothing is restored for it.
+	if len(run.Steps[1].Lost) != 0 {
+		t.Errorf("lost = %+v", run.Steps[1].Lost)
+	}
+}
+
+// TestCompensateAbortsWhenTableUnreadable: the undo of an owned add needs
+// the table first (to know the route is still this run's); when it cannot be
+// read, nothing is written, the change stays recorded, and a later undo with
+// the table readable removes it.
+func TestCompensateAbortsWhenTableUnreadable(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	f.failOnce["route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12"] = errOnce("请求的操作需要提升")
+	f.readErrAt[4] = errOnce("route print 退出码 1") // the read before the undo of step 0 (1 table, 2 add readback, 3 presence read)
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	if run.Status != StatusPartial || run.Steps[0].State != StepDone || !run.Steps[0].Owned || run.Steps[0].Undo == nil || !strings.Contains(run.Steps[0].Undo.Note, "撤销前回读失败，未执行撤销") {
+		t.Fatalf("status %v, step 0 = %v owned %v undo %+v", run.Status, run.Steps[0].State, run.Steps[0].Owned, run.Steps[0].Undo)
+	}
+	if strings.Join(f.commands, ";") != "route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12;route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12" {
+		t.Errorf("commands = %v, want no blind delete", f.commands)
+	}
+	rec := run.Record()
+	if rec == nil || len(rec.Added) != 1 || !hasActive(f.active, "10.0.0.0", "255.0.0.0", "192.168.1.1", "192.168.1.10") {
+		t.Fatalf("record = %+v, table %+v", rec, f.active)
+	}
+	if !strings.Contains(strings.Join(run.LeftNotes(), ";"), "已生效（撤销前回读失败，未执行撤销：route print 退出码 1）") {
+		t.Errorf("left = %v", run.LeftNotes())
+	}
+	f.commands = nil
+	undo := f.executor().Undo(*rec)
+	if undo.Status != StatusVerified || hasActive(f.active, "10.0.0.0", "255.0.0.0", "192.168.1.1", "192.168.1.10") || strings.Join(f.commands, ";") != "route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12" {
+		t.Errorf("undo later: %v, table %+v, commands %v", undo.Status, f.active, f.commands)
+	}
+}
+
+// TestUndoAbortsWhenTableUnreadable: 撤销 reads the table before every step;
+// when that fails, nothing is written and the record is kept.
+func TestUndoAbortsWhenTableUnreadable(t *testing.T) {
+	f := twoNicSystem()
+	p := twoNicPlan()
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	rec := run.Record()
+	f.readErrAt[5] = errOnce("route print 退出码 1") // the read before the first undo step
+	f.commands = nil
+	undo := f.executor().Undo(*rec)
+	if undo.Status != StatusReadFailed || len(f.commands) != 0 || !strings.Contains(undo.Err.Error(), "读取路由表失败") {
+		t.Fatalf("undo: %v %v, commands %v", undo.Status, undo.Err, f.commands)
+	}
+	// The read before the second undo step fails: the first route went, the
+	// rest is kept and nothing else is written.
+	f.reads = 0
+	delete(f.readErrAt, 5)
+	f.readErrAt[4] = errOnce("x") // 1 table, 2 before step 0, 3 after step 0, 4 before step 1
+	f.commands = nil
+	undo = f.executor().Undo(*rec)
+	if undo.Status != StatusPartial || undo.Steps[1].State != StepFailed || !strings.Contains(undo.Steps[1].Err.Error(), "撤销前读取路由表失败，未执行") {
+		t.Fatalf("undo: %v %+v", undo.Status, undo.Steps)
+	}
+	if strings.Join(f.commands, ";") != "route delete 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12" {
+		t.Errorf("commands = %v", f.commands)
+	}
+	// The read after the first undo step that writes fails: that step's
+	// outcome is unknown (172.16.0.0/12 is gone already, so the delete that
+	// runs is 10.0.0.0/8's), nothing more is written.
+	f.reads = 0
+	delete(f.readErrAt, 4)
+	f.readErrAt[4] = errOnce("x") // 1 table, 2 before step 0 (skipped), 3 before step 1, 4 after its delete
+	f.commands = nil
+	undo = f.executor().Undo(*rec)
+	if undo.Status != StatusUndetermined || undo.Steps[1].State != StepUndetermined || len(f.commands) != 1 || !strings.Contains(undo.Summary(), "状态未定") {
+		t.Errorf("unread undo step: %v %+v, commands %v", undo.Status, undo.Steps, f.commands)
+	}
+}
+
+// TestUndoRestoreDistinguishesPersistentScope: the removed default route was
+// persistent; the restore command runs but the persistent table does not get
+// it back. The active route being there is not "restored": the step fails,
+// says which scope is missing, and the record keeps it.
+func TestUndoRestoreDistinguishesPersistentScope(t *testing.T) {
+	f := twoNicSystem()
+	f.active = f.active[:1]
+	f.persistent = []RouteEntry{{Dest: "0.0.0.0", Mask: "0.0.0.0", Gateway: "192.168.1.1", Metric: "25", Persistent: true}}
+	p := twoNicPlan()
+	p.Targets = []Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	rec := run.Record()
+	if run.Status != StatusVerified || len(f.persistent) != 0 || rec == nil || !rec.DefaultPersistent {
+		t.Fatalf("precondition: %v, persistent %+v, record %+v", run.Status, f.persistent, rec)
+	}
+	f.skipPersistent = true
+	undo := f.executor().Undo(*rec)
+	last := undo.Steps[len(undo.Steps)-1]
+	if undo.Status != StatusPartial || last.State != StepFailed || !strings.Contains(last.Err.Error(), "活动默认路由已恢复但永久表没有") {
+		t.Fatalf("undo: %v %+v", undo.Status, undo.Steps)
+	}
+	if !strings.Contains(undo.Summary(), "撤销中断") || !strings.Contains(undo.Summary(), "永久表") {
+		t.Errorf("summary = %q", undo.Summary())
+	}
+	// Retrying with the persistent table writable: the active route is there
+	// already, so Windows would refuse the duplicate; the step says so
+	// instead of claiming a full restore.
+	undo = f.executor().Undo(*rec)
+	last = undo.Steps[len(undo.Steps)-1]
+	if last.State != StepSkipped || !strings.Contains(last.Note, "永久表没有") {
+		t.Errorf("retry: %v %q", last.State, last.Note)
+	}
+}
+
+// TestUndoDeleteVerifiesPersistentScope: undoing a persistent add must clear
+// the persistent table too; a persistent copy that survives is a failed undo.
+func TestUndoDeleteVerifiesPersistentScope(t *testing.T) {
+	f := twoNicSystem()
+	f.active = f.active[1:]
+	p := twoNicPlan()
+	p.Persist = true
+	p.Targets = []Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}
+	p.KeepDefault = true
+	run := f.executor().Execute(p, f.confirmed(t, p))
+	rec := run.Record()
+	if run.Status != StatusVerified || len(f.persistent) != 1 {
+		t.Fatalf("precondition: %v %+v", run.Status, f.persistent)
+	}
+	// The delete leaves the persistent copy (a registry write that fails).
+	f.beforeCmd = func(cmd string) {
+		if strings.HasPrefix(cmd, "route delete") {
+			f.keepPersistentOnDelete = true
+		}
+	}
+	undo := f.executor().Undo(*rec)
+	if undo.Status != StatusPartial || undo.Steps[0].State != StepFailed || !strings.Contains(undo.Steps[0].Err.Error(), "永久表仍有该路由") {
+		t.Fatalf("undo: %v %+v", undo.Status, undo.Steps)
+	}
+}
+
+// TestAdapterIdentityCheck: the identity a plan was made with must still be
+// there — same adapter, same interface index, same address — before anything
+// is written through it.
+func TestAdapterIdentityCheck(t *testing.T) {
+	eth := AdapterIdentity{Name: "以太网", GUID: "ETH-1", IfIndex: 12, IPs: []string{"192.168.1.10", "10.20.30.40"}, Masks: []string{"255.255.255.0", "255.255.0.0"}}
+	wlan := AdapterIdentity{Name: "WLAN", GUID: "WLAN-1", IfIndex: 15, IPs: []string{"192.168.1.11"}, Masks: []string{"255.255.255.0"}}
+	live := []AdapterIdentity{eth, wlan}
+	if why := eth.Check(live, "192.168.1.10"); why != "" {
+		t.Errorf("unchanged: %q", why)
+	}
+	// Re-plugged: the same GUID, a new index.
+	replugged := eth
+	replugged.IfIndex = 20
+	if why := eth.Check([]AdapterIdentity{replugged, wlan}, "192.168.1.10"); !strings.Contains(why, "接口索引已由 12 变为 20") {
+		t.Errorf("re-plugged: %q", why)
+	}
+	// Index reuse: another adapter now holds index 12 and the old one is gone.
+	other := AdapterIdentity{Name: "USB 网卡", GUID: "USB-1", IfIndex: 12, IPs: []string{"192.168.1.12"}, Masks: []string{"255.255.255.0"}}
+	if why := eth.Check([]AdapterIdentity{other, wlan}, ""); !strings.Contains(why, "已不存在") {
+		t.Errorf("index reused: %q", why)
+	}
+	// The address moved (DHCP), or its mask changed.
+	moved := eth
+	moved.IPs = []string{"192.168.1.99", "10.20.30.40"}
+	if why := eth.Check([]AdapterIdentity{moved, wlan}, "192.168.1.10"); !strings.Contains(why, "地址 192.168.1.10 已不在该网卡上") {
+		t.Errorf("address moved: %q", why)
+	}
+	re_masked := eth
+	re_masked.Masks = []string{"255.255.0.0", "255.255.0.0"}
+	if why := eth.Check([]AdapterIdentity{re_masked, wlan}, "192.168.1.10"); !strings.Contains(why, "掩码已由 255.255.255.0 变为 255.255.0.0") {
+		t.Errorf("mask changed: %q", why)
+	}
+	// Without a GUID the name is the identity; the live index is trusted
+	// only when it is known.
+	noGUID := AdapterIdentity{Name: "以太网", IfIndex: 12}
+	if why := noGUID.Check([]AdapterIdentity{{Name: "以太网", IfIndex: 0}}, ""); why != "" {
+		t.Errorf("unknown live index should not block: %q", why)
+	}
+	if why := noGUID.Check([]AdapterIdentity{{Name: "WLAN", IfIndex: 12}}, ""); !strings.Contains(why, "网卡 以太网 已不存在") {
+		t.Errorf("renamed: %q", why)
+	}
+	// An empty identity checks nothing.
+	if why := (AdapterIdentity{}).Check(nil, ""); why != "" {
+		t.Errorf("empty identity: %q", why)
 	}
 }

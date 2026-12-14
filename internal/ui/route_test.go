@@ -3,6 +3,8 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 
 	"netshift/internal/netcfg"
 	"netshift/internal/routing"
+	"netshift/internal/store"
 )
 
 // fakeRoutes stands in for the Windows routing table behind the screen: it
@@ -25,6 +28,8 @@ type fakeRoutes struct {
 	commands  []string
 	failOnce  map[string]error
 	readErrAt map[int]error
+	live      []netcfg.Adapter // what the pre-write adapter read returns
+	liveErr   error
 	reads     int
 }
 
@@ -208,6 +213,14 @@ func routeTestApp(t *testing.T) (*App, *fakeRoutes) {
 	app.Route.readTable = f.read
 	app.Route.local = func() []routing.LocalAddress { return f.local }
 	app.Route.ifIndex = func(ad netcfg.Adapter) int { return ad.Index }
+	// The pre-write adapter read stands still unless a test moves it.
+	f.live = []netcfg.Adapter{eth, wlan}
+	app.Route.liveAdapters = func() ([]netcfg.Adapter, error) {
+		if f.liveErr != nil {
+			return nil, f.liveErr
+		}
+		return append([]netcfg.Adapter(nil), f.live...), nil
+	}
 	app.Route.Targets = []routing.Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}, {Net: "172.16.0.0", Mask: "255.240.0.0"}}
 	app.Route.Gateway = "192.168.1.1"
 	app.Route.KeepDefault = false
@@ -579,8 +592,17 @@ func TestUndoLastRoutePartialKeepsRest(t *testing.T) {
 	if app.Route.Undo == nil || app.Route.Undo.RemovedDefault == nil || len(app.Route.Undo.Added) != 0 {
 		t.Fatalf("rest = %+v", app.Route.Undo)
 	}
-	if !strings.Contains(app.statusText(), "撤销中断") || !strings.Contains(app.statusText(), "剩余可再次撤销：删除默认路由 经 192.168.1.1") {
+	if !strings.Contains(app.statusText(), "撤销中断") || !strings.Contains(app.statusText(), "剩余：恢复默认路由 0.0.0.0/0.0.0.0 经 192.168.1.1 接口 192.168.1.10 未完成") || strings.Contains(app.statusText(), "已生效") {
 		t.Errorf("status = %q", app.statusText())
+	}
+	if app.Route.LastUndo == nil || app.Route.LastUndo.Status != routing.StatusPartial {
+		t.Errorf("last undo = %+v", app.Route.LastUndo)
+	}
+	tt := ui.NewTester(app.RouteView, 900, 1200)
+	for _, want := range []string{"上次撤销结果", "部分完成", "恢复默认路由 · 失败", "拒绝访问"} {
+		if !tt.HasText(want) {
+			t.Errorf("view is missing %q", want)
+		}
 	}
 	// The second try restores it.
 	app.undoRouteConfirmed()
@@ -710,5 +732,153 @@ func TestRouteViewFitsWithResultAndPending(t *testing.T) {
 	closeBtn = bounds(t, tt, "关闭")
 	if closeBtn.X <= confirm.X || !nearly(centerY(confirm), centerY(closeBtn)) {
 		t.Errorf("confirm %v close %v", confirm, closeBtn)
+	}
+}
+
+// TestApplyRouteStopsWhenAdapterChanged: before any write the adapters are
+// read live; a re-plugged adapter (new index), an adapter that is gone (its
+// index reused by another), a moved address, or a failed read each stop the
+// run with nothing written.
+func TestApplyRouteStopsWhenAdapterChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(f *fakeRoutes)
+	}{
+		{"re-plugged, new index", "接口索引已由 12 变为 20", func(f *fakeRoutes) { f.live[0].Index = 20 }},
+		{"gone, index reused", "已不存在", func(f *fakeRoutes) {
+			f.live[0].GUID = "OTHER"
+		}},
+		{"address moved", "地址 192.168.1.10 已不在该网卡上", func(f *fakeRoutes) { f.live[0].IPv4 = []string{"192.168.1.99"} }},
+		{"adapter read failed", "读取网卡信息失败，未执行任何命令：boom", func(f *fakeRoutes) { f.liveErr = errors.New("boom") }},
+	} {
+		app, f := routeTestApp(t)
+		eth := app.currentAdapter()
+		eth.GUID = "ETH-1"
+		routeTestAdapter(app, eth)
+		f.live[0].GUID = "ETH-1"
+		app.refreshRoutePreview()
+		tc.mutate(f)
+		f.commands = nil
+		app.applyRoute()
+		run := app.Route.Last
+		want := routing.StatusBlocked
+		if tc.name == "adapter read failed" {
+			want = routing.StatusReadFailed
+		}
+		if run.Status != want || len(f.commands) != 0 || app.Route.Undo != nil || !strings.Contains(app.statusText(), tc.want) || !strings.Contains(app.statusText(), "未执行任何命令") {
+			t.Errorf("%s: status %v, commands %v, undo %v, status %q", tc.name, run.Status, f.commands, app.Route.Undo, app.statusText())
+		}
+		if app.Route.Preview == nil {
+			t.Errorf("%s: the preview was cleared by the identity stop", tc.name)
+		}
+	}
+	// With everything as it was the run goes through.
+	app, f := routeTestApp(t)
+	eth := app.currentAdapter()
+	eth.GUID = "ETH-1"
+	routeTestAdapter(app, eth)
+	f.live[0].GUID = "ETH-1"
+	app.refreshRoutePreview()
+	app.applyRoute()
+	if app.Route.Last.Status != routing.StatusVerified || len(f.commands) != 3 {
+		t.Errorf("unchanged adapter: %v %v", app.Route.Last.Status, f.commands)
+	}
+}
+
+// TestUndoStopsWhenAdapterChanged: 撤销 reads the adapters live too; a
+// changed adapter or a failed read leaves the record and writes nothing.
+func TestUndoStopsWhenAdapterChanged(t *testing.T) {
+	app, f := routeTestApp(t)
+	app.refreshRoutePreview()
+	app.applyRoute()
+	if app.Route.Undo == nil {
+		t.Fatal("precondition")
+	}
+	f.live[0].Index = 20
+	f.commands = nil
+	app.undoRouteConfirmed()
+	if app.Route.Undo == nil || len(f.commands) != 0 || !strings.Contains(app.statusText(), "身份已变化：接口索引已由 12 变为 20") {
+		t.Errorf("changed: undo %v, commands %v, status %q", app.Route.Undo, f.commands, app.statusText())
+	}
+	f.liveErr = errors.New("boom")
+	app.undoRouteConfirmed()
+	if app.Route.Undo == nil || len(f.commands) != 0 || !strings.Contains(app.statusText(), "读取网卡信息失败") {
+		t.Errorf("unread: undo %v, commands %v, status %q", app.Route.Undo, f.commands, app.statusText())
+	}
+	// A failed table read before the first undo step writes nothing either.
+	f.liveErr = nil
+	f.live[0].Index = 12
+	f.readErrAt[6] = errors.New("route print 退出码 1") // 1 preview read + 4 run reads so far
+	app.undoRouteConfirmed()
+	if app.Route.Undo == nil || len(f.commands) != 0 || !strings.HasPrefix(app.statusText(), "✗ 读取路由表失败") {
+		t.Errorf("unread table: undo %v, commands %v, status %q", app.Route.Undo, f.commands, app.statusText())
+	}
+	// Then it goes through.
+	app.undoRouteConfirmed()
+	if app.Route.Undo != nil || len(f.commands) != 3 || !strings.HasPrefix(app.statusText(), "✓ 已撤销上次分流") {
+		t.Errorf("retry: undo %v, commands %v, status %q", app.Route.Undo, f.commands, app.statusText())
+	}
+}
+
+// TestRouteLogFailureReportedSeparately: a log file that cannot be written
+// does not hide the run's outcome; the failure is reported on its own, in
+// the status bar and on the screen.
+func TestRouteLogFailureReportedSeparately(t *testing.T) {
+	app, f := routeTestApp(t)
+	// A directory where the log file should be makes every append fail.
+	if err := os.MkdirAll(filepath.Join(app.store.Dir, store.LogFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app.refreshRoutePreview()
+	app.applyRoute()
+	if app.Route.Last.Status != routing.StatusVerified || app.Route.Undo == nil || !strings.HasPrefix(app.statusText(), "✓ 网卡 [以太网] 已执行 3 步并回读验证：") || !strings.Contains(app.statusText(), "；操作日志写入失败：") {
+		t.Fatalf("status %q, run %v, undo %v", app.statusText(), app.Route.Last.Status, app.Route.Undo)
+	}
+	if app.Route.LogErr == nil {
+		t.Error("the log failure was swallowed")
+	}
+	tt := ui.NewTester(app.RouteView, 900, 1200)
+	if !tt.HasText("操作日志写入失败（路由变更结果以上方为准）：") || !tt.HasText("已验证") {
+		t.Errorf("view: %v", tt.Texts())
+	}
+	// The undo's log line fails the same way and is reported the same way.
+	app.undoRouteConfirmed()
+	if app.Route.Undo != nil || !strings.HasPrefix(app.statusText(), "✓ 已撤销上次分流并回读确认：") || !strings.Contains(app.statusText(), "操作日志写入失败") {
+		t.Errorf("undo status = %q", app.statusText())
+	}
+	_ = f
+}
+
+// TestApplyRouteResultKeepsNewerPreview: a result that arrives after the
+// user changed the plan updates the table, the result and the undo record,
+// but not the preview the user is looking at.
+func TestApplyRouteResultKeepsNewerPreview(t *testing.T) {
+	app, f := routeTestApp(t)
+	app.refreshRoutePreview()
+	gen := app.Route.previewGen
+	f.commands = nil
+	plan, targets := app.buildRoutePlan(app.currentAdapter())
+	job := routeJob{exe: app.routeExecutor(app.routeLocalAddresses()), live: app.routeLiveAdapters(), plan: plan, targets: targets, stamp: app.Route.PlanStamp}
+	run, logErr := app.runRoutePlan(job)
+	if run.Status != routing.StatusVerified {
+		t.Fatalf("precondition: %v %v", run.Status, run.Err)
+	}
+	// Meanwhile the user drops a target and adds another: a new preview.
+	app.Route.Targets = []routing.Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}, {Net: "192.168.50.0", Mask: "255.255.255.0"}}
+	app.computeRoute()
+	if app.Route.previewGen == gen {
+		t.Fatal("precondition: the preview generation did not move")
+	}
+	app.applyRouteResult(run, logErr, gen)
+	if app.Route.Undo == nil || len(app.Route.Entries) != 6 || !strings.HasPrefix(app.statusText(), "✓ 网卡 [以太网] 已执行 3 步") {
+		t.Errorf("undo %v, entries %d, status %q", app.Route.Undo, len(app.Route.Entries), app.statusText())
+	}
+	if len(app.Route.Steps) != 3 || app.Route.Steps[1].Target.Net != "192.168.50.0" || len(app.Route.Preview) != 3 || !strings.Contains(app.Route.Preview[1], "route add 192.168.50.0") {
+		t.Errorf("the newer preview was overwritten: steps %+v, preview %v", app.Route.Steps, app.Route.Preview)
+	}
+	// A result of the current generation does refresh the preview.
+	app.applyRouteResult(run, logErr, app.Route.previewGen)
+	if len(app.Route.Steps) != 3 || app.Route.Steps[1].Target.Net != "172.16.0.0" {
+		t.Errorf("steps = %+v", app.Route.Steps)
 	}
 }

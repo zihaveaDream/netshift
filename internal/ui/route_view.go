@@ -90,6 +90,10 @@ func (a *App) RouteView(c *ui.Context) {
 						if a.Route.Last != nil {
 							a.routeResultPanel(c)
 						}
+						if a.Route.LastUndo != nil {
+							a.routeUndoResultPanel(c)
+						}
+						a.routeLogErrPanel(c)
 					})
 				})
 			} else {
