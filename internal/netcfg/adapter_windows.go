@@ -40,6 +40,7 @@ func List() ([]Adapter, error) {
 		if a.Index <= 0 {
 			continue
 		}
+		a.InterfaceMetric = ReadInterfaceMetric(a.Index)
 		out = append(out, a)
 	}
 	classify(out)

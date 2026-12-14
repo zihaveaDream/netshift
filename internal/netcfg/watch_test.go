@@ -12,6 +12,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestIndependentIPHelperRegistrations(t *testing.T) {
+	a, b := &ipHelperSource{}, &ipHelperSource{}
+	before := mibLive()
+	keyA := uintptr(mibAdd(a))
+	defer mibRemove(a)
+	keyB := uintptr(mibAdd(b))
+	defer mibRemove(b)
+	if keyA == keyB || mibLive() != before+2 || mibSource(keyA) != a || mibSource(keyB) != b {
+		t.Fatal("两个并存的 IP Helper 订阅共用同一标识")
+	}
+	mibRemove(a)
+	if mibSource(keyA) != nil || mibSource(keyB) != b {
+		t.Fatal("注销一个订阅影响了另一个订阅")
+	}
+}
+
 // fakeSource is a ChangeSource a test drives by hand: it captures the
 // watcher's emit and records whether it was stopped.
 type fakeSource struct {

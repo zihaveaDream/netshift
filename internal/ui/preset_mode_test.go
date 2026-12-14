@@ -386,8 +386,10 @@ func TestPresetEditorModeChangeIsADraft(t *testing.T) {
 // through the injectable reader, shows 未知 until then and the reading after,
 // and reports a reading that could not be taken as such.
 func TestLoadInterfaceMetricHeadless(t *testing.T) {
-	app := newTestApp(t)
+	// 使用无系统读取的夹具，避免真实网卡的初始读数影响未知状态。
+	app := headlessApp(t)
 	useAdapter(app, "以太网", true, nil, netcfg.DNSConfig{}, netcfg.InterfaceMetric{})
+	app.adoptAdapter(app.currentAdapter())
 	app.Adv.Tab = 3
 	tt := ui.NewTester(app.AdvancedView, 760, 600)
 	for _, want := range []string{"当前实际值:", "未知", "读取当前跃点", "接口跃点数是网卡自身的优先级"} {

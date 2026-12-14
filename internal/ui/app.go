@@ -785,9 +785,20 @@ func (a *App) reloadAdaptersQuietly() {
 // and the metric page with the adapter's interface metric when it was read;
 // the reading of another adapter does not carry over.
 func (a *App) loadAdvancedFromAdapter(ad netcfg.Adapter) {
+	a.loadAdvancedAddresses(ad)
+	a.loadAdvancedDNS(ad)
+	// 完整加载网卡时清除上张卡的写入意图，系统读数和待修改的值分别保存。
+	a.Adv.MetricReadGen++
+	a.setAdvancedMetric(model.MetricSetting{Mode: model.ModeKeep})
+	a.Adv.MetricRead = ad.InterfaceMetric
+	if !a.Adv.MetricRead.Read {
+		a.Adv.MetricRead = netcfg.InterfaceMetric{}
+	}
+}
+
+func (a *App) loadAdvancedAddresses(ad netcfg.Adapter) {
 	a.Adv.IPs = nil
 	a.Adv.GWs = nil
-	a.Adv.DNS = nil
 	for i, ip := range ad.IPv4 {
 		mask := ""
 		if i < len(ad.Masks) {
@@ -798,12 +809,12 @@ func (a *App) loadAdvancedFromAdapter(ad netcfg.Adapter) {
 	for _, gw := range ad.Gateways {
 		a.Adv.GWs = append(a.Adv.GWs, AddressRow{Value: gw})
 	}
+}
+
+func (a *App) loadAdvancedDNS(ad netcfg.Adapter) {
+	a.Adv.DNS = nil
 	for _, d := range ad.DNS {
 		a.Adv.DNS = append(a.Adv.DNS, AddressRow{Value: d})
-	}
-	a.Adv.MetricRead = ad.InterfaceMetric
-	if !a.Adv.MetricRead.Read {
-		a.Adv.MetricRead = netcfg.InterfaceMetric{}
 	}
 }
 
@@ -1275,7 +1286,7 @@ func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overw
 		a.recalcSubnet()
 		return
 	}
-	keepDHCP := a.Form.Mode == 0
+	keepDHCP := a.Form.Mode == formAddressAuto
 	keep := a.Form
 	loaded := Form{}
 	loaded.LoadFromAdapter(ad, a.host)
@@ -1290,14 +1301,17 @@ func (a *App) applyRefreshedData(list []netcfg.Adapter, host hostsys.Info, overw
 		a.Form.Mask = loaded.Mask
 		a.Form.Gateway = loaded.Gateway
 	}
-	if keep.DNS1 == "" || keepDHCP {
+	if keep.DNSChoice() == model.ModeAuto {
 		a.Form.DNS1 = loaded.DNS1
 		a.Form.DNS2 = loaded.DNS2
+		a.loadAdvancedDNS(ad)
 	}
 	if keepDHCP {
-		// In DHCP mode the form follows the adapter, so the advanced page must
-		// follow it too instead of keeping the addresses it replaced.
-		a.loadAdvancedFromAdapter(ad)
+		// 续租只刷新地址和网关，保留独立的手动 DNS 与接口跃点草稿。
+		a.loadAdvancedAddresses(ad)
+	}
+	if ad.InterfaceMetric.Read {
+		a.Adv.MetricRead = ad.InterfaceMetric
 	}
 }
 

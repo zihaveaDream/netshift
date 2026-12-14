@@ -534,8 +534,9 @@ func adapterFingerprint(list []netcfg.Adapter) string {
 	// never mistaken for "nothing measured yet".
 	fmt.Fprintf(&b, "%d;", len(list))
 	for _, ad := range list {
-		fmt.Fprintf(&b, "%s|%s|%d|%v|%v|%v|%v|%v|%v|%v|%s|%d;", ad.Name, ad.GUID, ad.Index, ad.Up, ad.DHCP, ad.IPv4, ad.Masks,
-			ad.Gateways, ad.DNS, ad.Category, ad.MAC, ad.LinkSpeedMbps)
+		fmt.Fprintf(&b, "%s|%s|%d|%v|%v|%v|%v|%v|%v|%v|%s|%d|%s|%t|%d|%d;", ad.Name, ad.GUID, ad.Index, ad.Up, ad.DHCP, ad.IPv4, ad.Masks,
+			ad.Gateways, ad.DNS, ad.Category, ad.MAC, ad.LinkSpeedMbps, ad.DNSMode.Mode,
+			ad.InterfaceMetric.Read, ad.InterfaceMetric.Automatic, ad.InterfaceMetric.Value)
 	}
 	return b.String()
 }

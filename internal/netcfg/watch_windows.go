@@ -51,7 +51,8 @@ type ipHelperSource struct {
 // mibToken is what the callbacks get back as their caller context: a small
 // object whose address tells the registration apart. The registry is keyed
 // by that address, so a callback never turns the number back into a pointer.
-type mibToken struct{}
+// Go 允许零尺寸对象共用地址。每个存活的订阅都要有独立的上下文地址。
+type mibToken struct{ _ uint64 }
 
 // mibCallbacks are the three trampolines, made once per process: a
 // trampoline is never freed, so one per registration would keep every
