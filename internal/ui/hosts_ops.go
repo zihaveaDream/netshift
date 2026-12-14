@@ -17,6 +17,12 @@ var (
 	hostsDefaultPath = func() string { return sysnet.DefaultHostsPath() }
 	hostsLoadFile    = func(path string) (*sysnet.HostFile, error) { return sysnet.LoadHosts(path) }
 	hostsFlushDNS    = func() (string, error) { return netcfg.FlushDNS() }
+	// hostsSaveFunc and hostsRestoreFunc are operation boundaries; tests
+	// inject failures without touching a real hosts file.
+	hostsSaveFunc    = func(hf *sysnet.HostFile) error { return hf.Save() }
+	hostsRestoreFunc = func(path string, b sysnet.HostsBackup, targetFP, backupFP sysnet.HostsFingerprint) error {
+		return sysnet.RestoreHostsBackupChecked(path, b, targetFP, backupFP)
+	}
 )
 
 func (a *App) hostsPath() string {
@@ -67,6 +73,9 @@ func (a *App) loadHostsOnly(force bool) (string, bool) {
 // refreshHostsAction is the Hosts footer's 重新读取: it calls only the Hosts
 // loader, so the proxy tab's unsubmitted edits are untouched.
 func (a *App) refreshHostsAction() {
+	if a.busyNow() || a.SysNet.HostsRestoreConfirm {
+		return
+	}
 	msg, ok := a.loadHostsOnly(false)
 	switch {
 	case ok:
@@ -80,6 +89,9 @@ func (a *App) refreshHostsAction() {
 
 // discardHostsDraftAndReload explicitly abandons the draft and reads the file.
 func (a *App) discardHostsDraftAndReload() {
+	if a.busyNow() || a.SysNet.HostsRestoreConfirm {
+		return
+	}
 	msg, ok := a.loadHostsOnly(true)
 	if ok {
 		a.setStatus("✓ 已放弃草稿并重新读取 hosts 文件")
@@ -143,72 +155,156 @@ func (a *App) requestRestoreSelectedHostsBackup() {
 		a.setStatus("✗ 没有可恢复的 hosts 备份")
 		return
 	}
+	path := a.hostsPath()
+	backupFP, err := sysnet.CheckHostsBackup(path, b)
+	if err != nil {
+		a.SysNet.HostsErr = "所选备份无效：" + err.Error()
+		a.setStatus("✗ 所选 hosts 备份不是该路径对应的常规版本文件：" + err.Error())
+		return
+	}
+	targetFP, err := sysnet.FingerprintHostsFile(path)
+	if err != nil {
+		a.SysNet.HostsErr = "读取当前 hosts 指纹失败：" + err.Error()
+		a.setStatus("✗ 无法冻结当前 hosts 内容指纹，未打开恢复确认：" + err.Error())
+		return
+	}
 	a.SysNet.HostsPendingRestore = b
+	a.SysNet.HostsPendingRestoreTarget = targetFP
+	a.SysNet.HostsPendingRestoreBackup = backupFP
 	a.SysNet.HostsRestoreConfirm = true
-	a.setStatus(fmt.Sprintf("已选择 hosts 备份 v%d，确认后才会恢复", b.Version))
+	a.setStatus(fmt.Sprintf("已选择 hosts 备份 v%d 并冻结当前文件与备份指纹，确认后才会恢复", b.Version))
 }
 
 func (a *App) restoreHostsBackup(b sysnet.HostsBackup) {
 	path := a.hostsPath()
-	if err := sysnet.RestoreHostsBackup(path, b); err != nil {
-		a.SysNet.HostsErr = "恢复 hosts 备份失败：" + err.Error()
-		a.setStatus("✗ 恢复 hosts 备份失败，当前文件未改动：" + err.Error())
-		return
-	}
+	targetFP := a.SysNet.HostsPendingRestoreTarget
+	backupFP := a.SysNet.HostsPendingRestoreBackup
 	a.SysNet.HostsRestoreConfirm = false
 	a.SysNet.HostsPendingRestore = sysnet.HostsBackup{}
-	if _, ok := a.loadHostsOnly(true); !ok {
-		a.setStatus("⚠ hosts 备份已恢复，但重新读取失败")
+	a.SysNet.HostsPendingRestoreTarget = sysnet.HostsFingerprint{}
+	a.SysNet.HostsPendingRestoreBackup = sysnet.HostsFingerprint{}
+	if err := hostsRestoreFunc(path, b, targetFP, backupFP); err != nil {
+		a.SysNet.HostsErr = "恢复 hosts 备份失败：" + err.Error()
+		switch {
+		case errors.Is(err, sysnet.ErrHostsPublishedVerify):
+			a.setStatus("✗ hosts 备份已发布，但发布后回读校验失败，磁盘文件已被替换，草稿保留：" + err.Error())
+		case errors.Is(err, sysnet.ErrHostsChanged), errors.Is(err, sysnet.ErrHostsBackupChanged):
+			a.setStatus("✗ 恢复 hosts 备份失败，确认后文件或备份发生变化，当前文件未改动，草稿保留：" + err.Error())
+		default:
+			a.setStatus("✗ 恢复 hosts 备份失败，当前文件未改动：" + err.Error())
+		}
 		return
 	}
-	a.setStatus(fmt.Sprintf("✓ 已恢复 hosts 备份 v%d（恢复前已备份当前文件）", b.Version))
+	// The restore was published; reload the restored file and report the DNS
+	// cache refresh as an independent result.
+	_, flushErr := hostsFlushDNS()
+	_, loadOK := a.loadHostsOnly(true)
+	if flushErr != nil {
+		a.SysNet.HostsFlushErr = flushErr.Error()
+	} else {
+		a.SysNet.HostsFlushErr = ""
+	}
+	if !loadOK {
+		msg := fmt.Sprintf("hosts 备份 v%d 已恢复，但重新读取失败", b.Version)
+		if flushErr != nil {
+			msg += "；且刷新 DNS 缓存失败：" + flushErr.Error()
+		}
+		a.setStatus("⚠ " + msg)
+		return
+	}
+	if flushErr != nil {
+		a.setStatus(fmt.Sprintf("⚠ hosts 备份已恢复（v%d），但刷新 DNS 缓存失败：%s", b.Version, flushErr.Error()))
+		return
+	}
+	a.setStatus(fmt.Sprintf("✓ 已恢复 hosts 备份 v%d（恢复前已备份当前文件；已刷新 DNS 缓存）", b.Version))
 }
 
 type hostsSaveOutcome struct {
 	saveErr   error
 	flushErr  error
 	reloaded  *sysnet.HostFile
+	saved     *sysnet.HostFile
 	reloadErr error
 }
 
 // saveHostsAction validates/saves through HostFile.Save (external change
 // check, verified exclusive versioned backup, atomic write with read-back and
 // permission preservation), then runs the DNS cache flush as an independent
-// step. A save failure keeps both the source file and the draft; a flush
-// failure is reported separately after the file was saved.
+// step. The background save works on a deep clone of the draft; if the user
+// edits the live draft while it runs, the late result keeps the newer draft
+// and only advances its saved baseline. A save failure keeps both the source
+// file and the draft; a post-publish read-back failure is reported as such
+// (the target was already replaced), never as an untouched source.
 func (a *App) saveHostsAction() {
+	if a.busyNow() || a.SysNet.HostsRestoreConfirm {
+		return
+	}
 	if a.SysNet.Hosts == nil {
 		a.setStatus("✗ 未加载 hosts 文件")
 		return
 	}
-	hf := a.SysNet.Hosts
+	uiHF := a.SysNet.Hosts
+	snapshot := uiHF.Clone()
 	apply := func(out hostsSaveOutcome) {
 		a.SysNet.HostsSaveErr = ""
 		a.SysNet.HostsFlushErr = ""
 		a.SysNet.HostsNotice = ""
 		if out.saveErr != nil {
 			a.SysNet.HostsSaveErr = out.saveErr.Error()
-			if errors.Is(out.saveErr, sysnet.ErrHostsChanged) {
+			switch {
+			case errors.Is(out.saveErr, sysnet.ErrHostsPublishedVerify):
+				a.SysNet.HostsErr = out.saveErr.Error()
+				a.setStatus("✗ hosts 文件已发布，但发布后回读校验失败，磁盘文件已更新，草稿已保留：" + out.saveErr.Error())
+			case errors.Is(out.saveErr, sysnet.ErrHostsChanged):
 				a.SysNet.HostsExternal = true
 				a.SysNet.HostsErr = out.saveErr.Error()
-			} else {
+				a.setStatus("✗ 保存 hosts 失败，原文件与草稿已保留：" + out.saveErr.Error())
+			default:
 				a.SysNet.HostsErr = out.saveErr.Error()
+				a.setStatus("✗ 保存 hosts 失败，原文件与草稿已保留：" + out.saveErr.Error())
 			}
-			a.setStatus("✗ 保存 hosts 失败，原文件与草稿已保留：" + out.saveErr.Error())
 			return
 		}
-		if out.reloaded != nil {
-			a.SysNet.Hosts = out.reloaded
-			a.SysNet.HostsErr = ""
+		cur := a.SysNet.Hosts
+		keptNewDraft := false
+		switch {
+		case cur == nil || cur != uiHF:
+			a.SysNet.HostsNotice = "后台保存完成，但界面已切换到新的 Hosts 状态，未覆盖当前草稿"
+		case cur.SameDraft(snapshot):
+			if out.reloaded != nil {
+				a.SysNet.Hosts = out.reloaded
+				a.SysNet.HostsErr = ""
+				a.SysNet.HostsExternal = false
+			} else if out.saved != nil {
+				cur.AdoptBaselineFrom(out.saved)
+				a.SysNet.HostsExternal = false
+			}
+		default:
+			// Newer edits arrived while the background save ran: keep them
+			// and move only the external-change baseline to the saved file.
+			if out.saved != nil {
+				cur.AdoptBaselineFrom(out.saved)
+			}
 			a.SysNet.HostsExternal = false
+			a.SysNet.HostsErr = ""
+			a.SysNet.HostsNotice = "保存期间检测到新的草稿修改，已保留新草稿（磁盘已保存提交时的快照）"
+			keptNewDraft = true
 		}
-		a.refreshHostsBackups(a.hostsPath())
-		if out.reloadErr != nil {
+		if !keptNewDraft && out.reloadErr != nil {
 			a.SysNet.HostsNotice = "hosts 已保存，但重新读取核对失败：" + out.reloadErr.Error()
 		}
+		a.refreshHostsBackups(a.hostsPath())
 		if out.flushErr != nil {
 			a.SysNet.HostsFlushErr = out.flushErr.Error()
-			a.setStatus("⚠ hosts 已保存，但刷新 DNS 缓存失败：" + out.flushErr.Error())
+			msg := "⚠ hosts 已保存，但刷新 DNS 缓存失败：" + out.flushErr.Error()
+			if keptNewDraft {
+				msg += "；保存期间的新草稿已保留"
+			}
+			a.setStatus(msg)
+			return
+		}
+		if keptNewDraft {
+			a.setStatus("✓ hosts 已保存并已刷新 DNS 解析缓存；保存期间的新草稿已保留（磁盘为提交时快照）")
 			return
 		}
 		if out.reloadErr != nil {
@@ -219,14 +315,15 @@ func (a *App) saveHostsAction() {
 	}
 	run := func() hostsSaveOutcome {
 		var out hostsSaveOutcome
-		if err := hf.Save(); err != nil {
+		if err := hostsSaveFunc(snapshot); err != nil {
 			out.saveErr = err
 			return out
 		}
+		out.saved = snapshot.Clone()
 		if _, err := hostsFlushDNS(); err != nil {
 			out.flushErr = err
 		}
-		reloaded, err := hostsLoadFile(hf.Path)
+		reloaded, err := hostsLoadFile(snapshot.Path)
 		if err != nil {
 			out.reloadErr = err
 		} else {

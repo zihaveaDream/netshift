@@ -609,25 +609,27 @@ type DiagState struct {
 
 // SysNetState holds state for the System Proxy & Hosts manager window.
 type SysNetState struct {
-	Tab                 int
-	Proxy               sysnet.ProxyConfig
-	ProxyLoaded         bool
-	ProxyErr            string
-	Hosts               *sysnet.HostFile
-	HostsQuery          string
-	HostsErr            string
-	HostsExternal       bool
-	HostsSaveErr        string
-	HostsFlushErr       string
-	HostsNotice         string
-	HostsBackups        []sysnet.HostsBackup
-	HostsBackupChoice   string
-	HostsBackupErr      string
-	HostsRestoreConfirm bool
-	HostsPendingRestore sysnet.HostsBackup
-	NewHostIP           string
-	NewHostDomain       string
-	NewHostNote         string
+	Tab                       int
+	Proxy                     sysnet.ProxyConfig
+	ProxyLoaded               bool
+	ProxyErr                  string
+	Hosts                     *sysnet.HostFile
+	HostsQuery                string
+	HostsErr                  string
+	HostsExternal             bool
+	HostsSaveErr              string
+	HostsFlushErr             string
+	HostsNotice               string
+	HostsBackups              []sysnet.HostsBackup
+	HostsBackupChoice         string
+	HostsBackupErr            string
+	HostsRestoreConfirm       bool
+	HostsPendingRestore       sysnet.HostsBackup
+	HostsPendingRestoreTarget sysnet.HostsFingerprint
+	HostsPendingRestoreBackup sysnet.HostsFingerprint
+	NewHostIP                 string
+	NewHostDomain             string
+	NewHostNote               string
 }
 
 // captureSnapshot records the adapter's current configuration before a

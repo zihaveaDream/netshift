@@ -41,9 +41,9 @@ func (a *App) SysNetView(c *ui.Context) {
 			})
 		} else {
 			footerBar(c, func() {
-				button(c, "重新读取", 100, a.refreshHostsAction)
+				button(c, "重新读取", 100, a.refreshHostsAction).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
 				ui.Spacer(c).Grow(1)
-				primaryButton(c, "保存并刷新 DNS", 148, a.saveHosts).Disabled(a.busyNow())
+				primaryButton(c, "保存并刷新 DNS", 148, a.saveHosts).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
 				button(c, "关闭", 80, func() { a.closeWindow("sysnet") })
 			})
 		}
@@ -105,6 +105,7 @@ func (a *App) hostsPanel(c *ui.Context) {
 		dups = hf.Duplicates()
 	}
 	backupOptions := hostsBackupLabels(a.SysNet.HostsBackups)
+	locked := a.busyNow() || a.SysNet.HostsRestoreConfirm
 	headerRight := func() {
 		pill(c, fmt.Sprintf("%d 条映射", total), colInfo, colInfoBg, colInfoBorder)
 		if len(diffs) > 0 {
@@ -136,7 +137,7 @@ func (a *App) hostsPanel(c *ui.Context) {
 			ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, fmt.Sprintf("差异预览（%d 处，尚未保存）：", len(diffs))).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
 				ui.Spacer(c).Grow(1)
-				quickChip(c, "放弃草稿并重新读取", false, a.discardHostsDraftAndReload)
+				quickChip(c, "放弃草稿并重新读取", locked, a.discardHostsDraftAndReload)
 			})
 			ui.Scroll(c).Height(86).Background(colCodeBg).Radius(ctrlRadius).Padding(8).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
@@ -152,7 +153,7 @@ func (a *App) hostsPanel(c *ui.Context) {
 				hint(c, "尚无备份（首次保存前会自动备份原文件）")
 			} else {
 				ui.Select(c, &a.SysNet.HostsBackupChoice, backupOptions).Width(240).Height(rowH - 2).FontSize(hintSize)
-				button(c, "恢复所选备份", 112, a.requestRestoreSelectedHostsBackup).Disabled(a.busyNow() || a.SysNet.HostsRestoreConfirm)
+				button(c, "恢复所选备份", 112, a.requestRestoreSelectedHostsBackup).Disabled(locked)
 			}
 		})
 		if a.SysNet.HostsBackupErr != "" {
@@ -203,11 +204,11 @@ func (a *App) hostsPanel(c *ui.Context) {
 					ui.Row(c).Height(24).PaddingX(4).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprintf("项目分组：%s（%d 条）", g.name, len(g.idx))).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
 						ui.Spacer(c).Grow(1)
-						quickChip(c, "启用本组", false, func() {
+						quickChip(c, "启用本组", locked, func() {
 							n := hf.SetGroupEnabled(g.name, true)
 							a.setStatus(fmt.Sprintf("已启用项目「%s」的 %d 条映射，点击「保存并刷新 DNS」生效", g.name, n))
 						})
-						quickChip(c, "停用本组", false, func() {
+						quickChip(c, "停用本组", locked, func() {
 							n := hf.SetGroupEnabled(g.name, false)
 							a.setStatus(fmt.Sprintf("已停用项目「%s」的 %d 条映射，点击「保存并刷新 DNS」生效", g.name, n))
 						})
@@ -218,12 +219,12 @@ func (a *App) hostsPanel(c *ui.Context) {
 						ui.Row(c.Key(fmt.Sprintf("host-%d", i))).Height(rowH).PaddingX(4).Gap(rowGap).
 							AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 							ui.Box(c).Width(42).AlignItems(ui.Center).Children(func() {
-								ui.Checkbox(c, &e.Enabled, "")
+								ui.Checkbox(c, &e.Enabled, "").Disabled(locked)
 							})
-							inlineField(c, &e.IP, 142, rowH-6, hintSize)
-							inlineField(c, &e.Host, 0, rowH-6, hintSize).Grow(1)
-							inlineField(c, &e.Comment, 120, rowH-6, hintSize).Placeholder("备注")
-							ui.Button(c, "删除").Size(60, rowH-6).FontSize(hintSize).TextColor(colDanger).OnClick(func() {
+							inlineField(c, &e.IP, 142, rowH-6, hintSize).Disabled(locked)
+							inlineField(c, &e.Host, 0, rowH-6, hintSize).Grow(1).Disabled(locked)
+							inlineField(c, &e.Comment, 120, rowH-6, hintSize).Placeholder("备注").Disabled(locked)
+							ui.Button(c, "删除").Size(60, rowH-6).FontSize(hintSize).TextColor(colDanger).Disabled(locked).OnClick(func() {
 								a.SysNet.Hosts.Delete(i)
 								a.setStatus("已移除条目，点击「保存并刷新 DNS」生效")
 							})
@@ -234,10 +235,10 @@ func (a *App) hostsPanel(c *ui.Context) {
 		})
 		ui.Divider(c)
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			textField(c, &a.SysNet.NewHostIP, 148).Placeholder("新增 IP，如 127.0.0.1")
-			textField(c, &a.SysNet.NewHostDomain, 0).Grow(1).Placeholder("域名，如 api.local")
-			textField(c, &a.SysNet.NewHostNote, 120).Placeholder("备注（可选）")
-			button(c, "添加", 76, a.addHostEntry)
+			textField(c, &a.SysNet.NewHostIP, 148).Placeholder("新增 IP，如 127.0.0.1").Disabled(locked)
+			textField(c, &a.SysNet.NewHostDomain, 0).Grow(1).Placeholder("域名，如 api.local").Disabled(locked)
+			textField(c, &a.SysNet.NewHostNote, 120).Placeholder("备注（可选）").Disabled(locked)
+			button(c, "添加", 76, a.addHostEntry).Disabled(locked)
 		})
 	}).Grow(1)
 	if a.SysNet.HostsRestoreConfirm {
@@ -250,10 +251,14 @@ func (a *App) hostsPanel(c *ui.Context) {
 			a.restoreHostsBackup(b)
 		case 0:
 			a.SysNet.HostsPendingRestore = sysnet.HostsBackup{}
+			a.SysNet.HostsPendingRestoreTarget = sysnet.HostsFingerprint{}
+			a.SysNet.HostsPendingRestoreBackup = sysnet.HostsFingerprint{}
 			a.setStatus("已取消恢复 hosts 备份，当前文件保持不变")
 		default:
 			if !a.SysNet.HostsRestoreConfirm {
 				a.SysNet.HostsPendingRestore = sysnet.HostsBackup{}
+				a.SysNet.HostsPendingRestoreTarget = sysnet.HostsFingerprint{}
+				a.SysNet.HostsPendingRestoreBackup = sysnet.HostsFingerprint{}
 			}
 		}
 	}
