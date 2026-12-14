@@ -737,24 +737,20 @@ func (a *App) runPortProbe(host string, port int) {
 	}()
 }
 
-// deleteRouteEntry removes a single route entry and refreshes the routing table.
+// deleteRouteEntry removes exactly one route: the executor reads the table
+// first (a route that is gone is reported as such, one that cannot be told
+// apart from a twin on another interface is refused), names the interface
+// when it is known, and reads the table back to confirm the route is gone
+// and nothing else went with it (see routing.Executor.DeleteEntry).
 func (a *App) deleteRouteEntry(e routing.RouteEntry) {
-	cmd, err := routing.DeleteCommand(e)
-	if err != nil {
-		a.setStatus("✗ " + err.Error())
+	if a.main == nil {
+		a.applyDeleteRun(a.routeExecutor().DeleteEntry(e))
 		return
 	}
-	a.async("正在删除路由："+cmd+"…", func() (string, error) {
-		if _, err := routing.Delete(e); err != nil {
-			return "", err
-		}
-		table, _ := routing.Table()
-		entries := routing.ParseTable(table)
-		a.post(func() {
-			a.Route.Output = table
-			a.Route.Entries = entries
-		})
-		return "已删除路由 " + e.Dest + "/" + e.Mask, nil
+	a.async("正在删除路由 "+e.Dest+"/"+e.Mask+"…", func() (string, error) {
+		run := a.routeExecutor().DeleteEntry(e)
+		a.post(func() { a.applyDeleteRun(run) })
+		return "", nil
 	})
 }
 

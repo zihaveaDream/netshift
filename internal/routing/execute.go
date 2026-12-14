@@ -264,6 +264,9 @@ func (r *Run) LeftNotes() []string {
 
 // Summary is the one-line outcome the status bar shows, with its ✓/✗/⚠.
 func (r *Run) Summary() string {
+	if r.Plan.Adapter == "" {
+		return r.deleteSummary()
+	}
 	switch r.Status {
 	case StatusNoChange:
 		return "✓ 路由已符合计划，无需变更（" + strings.Join(r.skipNotes(), "；") + "）"
@@ -277,6 +280,27 @@ func (r *Run) Summary() string {
 		return "✗ 已停止，未执行任何命令：" + r.Err.Error()
 	case StatusDrift:
 		return "⚠ 路由表与预览时不一致，已按当前路由表重新生成计划，请核对后点击「确认执行」"
+	case StatusReadFailed:
+		return "✗ " + r.Err.Error()
+	}
+	return ""
+}
+
+// deleteSummary is the status bar line of a single-route delete.
+func (r *Run) deleteSummary() string {
+	name := ""
+	if len(r.Steps) > 0 {
+		name = routeName(r.Steps[0].Step)
+	}
+	switch r.Status {
+	case StatusVerified:
+		return "✓ 已删除并回读确认：" + strings.Join(r.Commands(), "；")
+	case StatusNoChange:
+		return "⚠ " + r.Err.Error()
+	case StatusBlocked:
+		return "✗ 未删除 " + name + "：" + r.Err.Error()
+	case StatusPartial:
+		return "✗ " + r.Err.Error()
 	case StatusReadFailed:
 		return "✗ " + r.Err.Error()
 	}

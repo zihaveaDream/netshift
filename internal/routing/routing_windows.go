@@ -42,6 +42,10 @@ func Table() (string, error) {
 	return netcfg.Run(`route print -4`)
 }
 
+// LiveRunner returns the runner that executes a command line the way the
+// app's other commands run (cmd.exe, hidden, decoded, with a timeout).
+func LiveRunner() Runner { return netcfg.Run }
+
 // liveRun and liveTable are what an Executor without injected functions
 // uses: the real commands.
 var (

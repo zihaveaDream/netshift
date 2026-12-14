@@ -80,24 +80,16 @@ func (a *App) RouteView(c *ui.Context) {
 							}
 						})
 						a.routeSettingsPanel(c, ad)
-						panelHeader(c, "将执行的路由命令", 0, func() {
-							if len(a.Route.Preview) > 0 {
-								quickChip(c, "复制命令", false, func() {
-									c.WriteClipboard(strings.Join(a.Route.Preview, "\n"))
-									a.setStatus("✓ 已复制路由命令到剪贴板")
-								})
-							}
-						}, func() {
-							ui.Column(c).Padding(10).Gap(4).Background(colCodeBg).Radius(ctrlRadius).Children(func() {
-								if len(a.Route.Preview) == 0 {
-									ui.Text(c, "# 勾选或添加目标网段后将自动预览待执行的 route 命令").Font(monoFont).FontSize(hintSize).TextColor(colCodeMuted)
-								} else {
-									for _, line := range a.Route.Preview {
-										ui.Text(c, "> "+line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).SingleLine()
-									}
-								}
-							})
-						})
+						if a.Route.ConfirmUndo {
+							a.routeUndoConfirmPanel(c)
+						}
+						if a.Route.Pending != nil {
+							a.routePendingPanel(c)
+						}
+						a.routePlanPanel(c)
+						if a.Route.Last != nil {
+							a.routeResultPanel(c)
+						}
 					})
 				})
 			} else {
@@ -106,12 +98,16 @@ func (a *App) RouteView(c *ui.Context) {
 		})
 		if a.Route.Tab == 0 {
 			footerBar(c, func() {
-				button(c, "刷新预览", 108, func() {
-					a.computeRoute()
-					a.setStatus("预览已刷新")
-				})
+				button(c, "刷新预览", 108, a.refreshRoutePreview).Disabled(a.busyNow())
+				if a.Route.Undo != nil && !a.Route.Undo.Empty() && !a.Route.ConfirmUndo {
+					dangerChip(c, "撤销上次分流", a.busyNow(), a.undoLastRoute)
+				}
 				ui.Spacer(c).Grow(1)
-				primaryButton(c, "执行", 104, a.applyRoute).Disabled(a.busyNow())
+				if a.Route.Pending != nil {
+					primaryButton(c, "确认执行", 104, a.confirmRouteApply).Disabled(a.busyNow())
+				} else {
+					primaryButton(c, "执行", 104, a.applyRoute).Disabled(a.busyNow())
+				}
 				button(c, "关闭", 84, func() { a.closeWindow("route") })
 			})
 		} else {
@@ -187,7 +183,7 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 			ui.Column(c).Gap(4).Children(func() {
 				for i, t := range a.Route.Targets {
 					i, t := i, t
-					direct := routing.IsDirect(ad.CurrentIP(), firstMask(ad.Masks), t.Net, t.Mask)
+					direct := routing.IsDirectOn(ad.IPv4, ad.Masks, t.Net, t.Mask)
 					ui.Row(c.Key(fmt.Sprintf("route-target-%d-%s", i, t.CIDR()))).Height(28).PaddingX(8).Gap(8).
 						AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 						ui.Text(c, fmt.Sprintf("#%d", i+1)).Width(24).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
@@ -317,7 +313,7 @@ func (a *App) routeTablePanel(c *ui.Context) {
 		modeLabel = "可视化列表"
 	}
 	headerRight := func() {
-		pill(c, fmt.Sprintf("%d 条", len(filtered)), colTextMuted, colSurfaceSubtle, colBorderSoft)
+		pill(c, fmt.Sprintf("%d 条 · 读取于 %s", len(filtered), routeTableAtText(a.Route.TableAt)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 		quickChip(c, modeLabel, false, func() {
 			a.Route.ShowRawOutput = !a.Route.ShowRawOutput
 		})
@@ -344,10 +340,11 @@ func (a *App) routeTablePanel(c *ui.Context) {
 			ui.Checkbox(c, &a.Route.OnlyPersistent, "仅看永久路由").FontSize(bodySize)
 		})
 		ui.Row(c).Height(24).PaddingX(6).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "目标网段").Width(140).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "子网掩码").Width(140).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "网关").Width(140).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "类型 / 跃点").Grow(1).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+			ui.Text(c, "目标网段").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+			ui.Text(c, "子网掩码").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+			ui.Text(c, "网关").Width(130).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+			ui.Text(c, "网卡 / 接口").Grow(1).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+			ui.Text(c, "类型 / 跃点").Width(100).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
 			ui.Box(c).Width(60)
 		})
 		ui.Scroll(c).Grow(1).Children(func() {
@@ -361,14 +358,17 @@ func (a *App) routeTablePanel(c *ui.Context) {
 					key := fmt.Sprintf("rt-%d-%s-%s-%v", i, entry.Dest, entry.Gateway, entry.Persistent)
 					ui.Row(c.Key(key)).Height(rowH).PaddingX(6).Gap(rowGap).AlignItems(ui.Center).
 						Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-						ui.Text(c, entry.Dest).Width(140).FontSize(hintSize).TextColor(colText).SingleLine()
-						ui.Text(c, entry.Mask).Width(140).FontSize(hintSize).TextColor(colText).SingleLine()
-						ui.Text(c, entry.Gateway).Width(140).FontSize(hintSize).TextColor(colLabel).SingleLine()
-						if entry.Persistent {
-							pill(c, "永久 · "+entry.Metric, colInfo, colInfoBg, colInfoBorder)
-						} else {
-							ui.Text(c, "活动 · "+entry.Metric).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
-						}
+						ui.Text(c, entry.Dest).Width(120).FontSize(hintSize).TextColor(colText).SingleLine()
+						ui.Text(c, entry.Mask).Width(120).FontSize(hintSize).TextColor(colText).SingleLine()
+						ui.Text(c, entry.Gateway).Width(130).FontSize(hintSize).TextColor(colLabel).SingleLine()
+						ui.Text(c, a.routeInterfaceLabel(entry)).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+						ui.Box(c).Width(100).Children(func() {
+							if entry.Persistent {
+								pill(c, "永久 · "+entry.Metric, colInfo, colInfoBg, colInfoBorder)
+							} else {
+								ui.Text(c, "活动 · "+entry.Metric).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+							}
+						})
 						ui.Spacer(c).Grow(1)
 						ui.Button(c, "删除").Size(60, rowH-6).FontSize(hintSize).TextColor(colDanger).
 							Disabled(a.busyNow()).OnClick(func() {
