@@ -15,8 +15,14 @@ import (
 
 const dhcpAdapterFilterAll = "全部网卡"
 
+// dhcpHistoryPageSize is how many rows the history list draws at a time;
+// the pager moves by one page. The default limit of 50 fits one page.
+const dhcpHistoryPageSize = 50
+
 // dhcpHistoryRow is one entry of the history with its index in the full list,
-// so a row's buttons act on the right entry whatever the filter shows.
+// so a row's buttons act on the right entry whatever the filter shows. The
+// entry itself is the record's identity: a button drawn for it finds it again
+// by record, even when a refresh has moved it since.
 type dhcpHistoryRow struct {
 	index int
 	entry model.DHCPHistoryEntry
@@ -64,52 +70,69 @@ func (a *App) dhcpHistoryCountLabel() string {
 }
 
 // dhcpHistoryAdapterOptions lists the filter's choices: 全部网卡, then every
-// adapter the history knows, the most recent first.
+// adapter the history knows, the most recent first (the history's cached list).
 func (a *App) dhcpHistoryAdapterOptions() []string {
-	seen := map[string]bool{}
-	out := []string{dhcpAdapterFilterAll}
-	for _, e := range a.dhcpHistory.Entries {
-		if e.Adapter == "" || seen[e.Adapter] {
-			continue
-		}
-		seen[e.Adapter] = true
-		out = append(out, e.Adapter)
-	}
-	return out
+	adapters := a.dhcpHistory.Adapters()
+	out := make([]string, 0, len(adapters)+1)
+	out = append(out, dhcpAdapterFilterAll)
+	return append(out, adapters...)
 }
 
 // filteredDHCPHistory returns the entries the window shows: those of the
-// selected adapter whose adapter, type, address, mask, gateway, DNS, MAC or
-// source contains the query, case-insensitively.
+// selected adapter whose search text (see model.DHCPHistoryEntry.SearchText)
+// contains the query, case-insensitively. The history answers from its index,
+// so a frame costs one lookup, not a scan; the rows carry the entry's index
+// in the full list.
 func (a *App) filteredDHCPHistory() []dhcpHistoryRow {
-	q := strings.ToLower(strings.TrimSpace(a.DHCPHist.Query))
-	filter := strings.TrimSpace(a.DHCPHist.AdapterFilter)
-	var out []dhcpHistoryRow
-	for i, e := range a.dhcpHistory.Entries {
-		if filter != "" && filter != dhcpAdapterFilterAll && e.Adapter != filter {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(dhcpHistorySearchText(e)), q) {
-			continue
-		}
-		out = append(out, dhcpHistoryRow{index: i, entry: e})
+	adapter := strings.TrimSpace(a.DHCPHist.AdapterFilter)
+	if adapter == dhcpAdapterFilterAll {
+		adapter = ""
+	}
+	idx := a.dhcpHistory.Filter(a.DHCPHist.Query, adapter)
+	out := make([]dhcpHistoryRow, len(idx))
+	for i, j := range idx {
+		out[i] = dhcpHistoryRow{index: j, entry: a.dhcpHistory.Entries[j]}
 	}
 	return out
 }
 
-// dhcpHistorySearchText is what the search box matches an entry against.
-func dhcpHistorySearchText(e model.DHCPHistoryEntry) string {
-	return strings.Join([]string{e.Adapter, e.AdapterType, e.IP, e.Mask, e.Gateway,
-		strings.Join(e.DNS, " "), e.MAC, e.Source, e.At.Format("2006-01-02 15:04:05")}, " ")
+// dhcpHistoryPage is the slice of rows the list draws: the current page. A
+// query or filter other than the one the page was turned for starts over at
+// the first page; a list that shrank clamps the page to its last one.
+func (a *App) dhcpHistoryPage(total int) (start, end int) {
+	s := &a.DHCPHist
+	if s.Query != s.pageQuery || s.AdapterFilter != s.pageFilter {
+		s.Page = 0
+		s.pageQuery, s.pageFilter = s.Query, s.AdapterFilter
+	}
+	pages := (total + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize
+	if pages < 1 {
+		pages = 1
+	}
+	if s.Page >= pages {
+		s.Page = pages - 1
+	}
+	start = s.Page * dhcpHistoryPageSize
+	if start > total {
+		start = total
+	}
+	end = start + dhcpHistoryPageSize
+	if end > total {
+		end = total
+	}
+	return start, end
 }
 
 // DHCPHistoryView draws the DHCP lease history window: the limit and the
-// filters on top, the entries as rows, and the actions in the footer.
+// filters on top, the entries as rows, one page at a time, and the actions in
+// the footer.
 func (a *App) DHCPHistoryView(c *ui.Context) {
 	useTheme(c)
-	// A filter whose adapter is gone from the history (deleted, cleared)
-	// falls back to 全部网卡 rather than showing nothing forever.
-	if a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll && !stringInList(a.dhcpHistoryAdapterOptions(), a.DHCPHist.AdapterFilter) {
+	// The filter's choices, read once per frame: a filter whose adapter is
+	// gone from the history (deleted, cleared) falls back to 全部网卡 rather
+	// than showing nothing forever.
+	options := a.dhcpHistoryAdapterOptions()
+	if a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll && !stringInList(options, a.DHCPHist.AdapterFilter) {
 		a.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
 	}
 	rows := a.filteredDHCPHistory()
@@ -134,7 +157,7 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 					})
 					formRow(c, "筛选记录:", func() {
 						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC 或来源筛选").Grow(1)
-						ui.Select(c, &a.DHCPHist.AdapterFilter, a.dhcpHistoryAdapterOptions()).Width(200).Height(rowH - 2).FontSize(bodySize)
+						ui.Select(c, &a.DHCPHist.AdapterFilter, options).Width(200).Height(rowH - 2).FontSize(bodySize)
 					})
 					hint(c, "上限为任意正整数（如 100、1000、10000），勾选「无限制」则永不裁剪；快捷值立即生效。")
 					note(c, a.dhcpHistoryErr)
@@ -161,8 +184,9 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 	}
 }
 
-// dhcpHistoryListPanel draws the entries: a header row and one card per
-// entry with its lease and the 填入静态 / 复制 / 删除 buttons.
+// dhcpHistoryListPanel draws the entries: a header row with the filter's
+// pills and the pager, and one card per entry of the current page with its
+// lease and the 填入静态 / 复制 / 删除 buttons.
 func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 	// The header and the rows share these column widths.
 	const (
@@ -172,13 +196,22 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 		colGw     float32 = 100
 		colAction float32 = 172
 	)
+	start, end := a.dhcpHistoryPage(len(rows))
 	headerRight := func() {
-		if strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll {
+		filtered := strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll
+		if filtered && len(a.dhcpHistory.Entries) > 0 {
 			pill(c, fmt.Sprintf("筛选出 %d 条", len(rows)), colWarn, colWarnBg, colWarnBorder)
+			quickChip(c, "复制筛选", false, func() { a.copyFilteredDHCPHistory(c, rows) })
 			quickChip(c, "清除筛选", false, func() {
 				a.DHCPHist.Query = ""
 				a.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
 			})
+		}
+		if pages := (len(rows) + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize; pages > 1 {
+			quickChip(c, "‹ 上一页", a.DHCPHist.Page == 0, func() { a.DHCPHist.Page-- })
+			pill(c, fmt.Sprintf("第 %d / %d 页", a.DHCPHist.Page+1, pages), colSurfaceSubtle, colSurface, colBorderSoft)
+			quickChip(c, "下一页 ›", a.DHCPHist.Page >= pages-1, func() { a.DHCPHist.Page++ })
+			quickChip(c, "末页", a.DHCPHist.Page >= pages-1, func() { a.DHCPHist.Page = pages - 1 })
 		}
 	}
 	panelHeader(c, "DHCP 自动获取记录", 0, headerRight, func() {
@@ -207,7 +240,7 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 			})
 		default:
 			ui.Column(c).Gap(4).Children(func() {
-				for _, row := range rows {
+				for _, row := range rows[start:end] {
 					a.dhcpHistoryRow(c, row, colTime, colIf, colIP, colGw, colAction)
 				}
 			})
@@ -218,7 +251,7 @@ func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow) {
 // dhcpHistoryRow draws one entry as a two-line card on the table columns.
 func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, colIP, colGw, colAction float32) {
 	e := row.entry
-	ui.Row(c.Key(fmt.Sprintf("dhcp-%d-%s-%s", row.index, e.Adapter, e.IP))).Height(44).PaddingX(6).Gap(6).
+	ui.Row(c.Key("dhcp:"+e.Key())).Height(44).PaddingX(6).Gap(6).
 		AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 		ui.Column(c).Width(colTime).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, e.At.Format("2006-01-02 15:04:05")).FontSize(hintSize).TextColor(colText).
@@ -241,7 +274,7 @@ func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, 
 			quickChip(c, "填入静态", false, func() { a.fillStaticFromDHCP(e) }).
 				Tooltip("将该记录的 IP / 掩码 / 网关 / DNS 填入主界面并切为「使用以下地址」")
 			quickChip(c, "复制", false, func() { a.copyDHCPEntry(c, e) })
-			dangerChip(c, "删除", false, func() { a.deleteDHCPEntryAt(row.index) })
+			dangerChip(c, "删除", false, func() { a.deleteDHCPEntry(e) })
 		})
 	})
 }
@@ -269,7 +302,9 @@ func (a *App) applyDHCPHistoryLimit(limit int, unlimited bool) {
 
 // saveDHCPHistoryLimit applies the limit fields to the history and saves it.
 // Anything but a positive whole number is refused, and the fields go back to
-// the saved settings so the window never shows a limit the file does not have.
+// the saved settings so the window never shows a limit the file does not
+// have. When the file cannot be written, the limit and the entries it would
+// have cut are put back as they were.
 func (a *App) saveDHCPHistoryLimit() {
 	unlimited := a.DHCPHist.Unlimited
 	limit := a.dhcpHistory.Limit
@@ -282,6 +317,7 @@ func (a *App) saveDHCPHistoryLimit() {
 		}
 		limit = n
 	}
+	before := a.dhcpHistory.Clone()
 	if err := a.dhcpHistory.SetLimit(limit, unlimited); err != nil {
 		a.syncDHCPHistLimit()
 		a.setStatus("✗ " + err.Error())
@@ -289,7 +325,9 @@ func (a *App) saveDHCPHistoryLimit() {
 	}
 	a.syncDHCPHistLimit()
 	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.setStatus("✗ 保存 DHCP 历史失败：" + err.Error())
+		a.dhcpHistory = before
+		a.syncDHCPHistLimit()
+		a.setStatus("✗ 保存 DHCP 历史失败，已恢复修改前的上限和记录：" + err.Error())
 		return
 	}
 	if unlimited {
@@ -362,24 +400,54 @@ func (a *App) copyAllDHCPHistory(c *ui.Context) {
 	a.setStatus(fmt.Sprintf("✓ 已复制全部 %d 条 DHCP 历史记录到剪贴板", len(a.dhcpHistory.Entries)))
 }
 
-// deleteDHCPEntryAt removes one record of the full list and saves.
-func (a *App) deleteDHCPEntryAt(index int) {
-	if !a.dhcpHistory.DeleteAt(index) {
+// copyFilteredDHCPHistory copies the rows the filter shows, newest first,
+// and says how many that is, as opposed to 复制全部.
+func (a *App) copyFilteredDHCPHistory(c *ui.Context, rows []dhcpHistoryRow) {
+	if len(rows) == 0 {
+		a.setStatus("✗ 筛选结果为空，没有可复制的记录")
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "NetShift DHCP 历史记录（筛选出 %d 条）\n", len(rows))
+	for i, row := range rows {
+		fmt.Fprintf(&b, "\n#%d\n", i+1)
+		b.WriteString(dhcpHistoryEntryText(row.entry))
+		b.WriteByte('\n')
+	}
+	c.WriteClipboard(b.String())
+	a.setStatus(fmt.Sprintf("✓ 已复制筛选出的 %d 条 DHCP 历史记录（复制全部为 %d 条）", len(rows), len(a.dhcpHistory.Entries)))
+}
+
+// deleteDHCPEntry removes one record, found again by its identity at the
+// moment of the click, and saves. A record that is gone already (deleted
+// elsewhere, or cut by a limit) removes nothing; when the file cannot be
+// written, the record is put back.
+func (a *App) deleteDHCPEntry(entry model.DHCPHistoryEntry) {
+	if _, ok := a.dhcpHistory.Find(entry); !ok {
+		a.setStatus("⚠ 该记录已不存在（列表已更新），未删除任何记录")
+		return
+	}
+	before := a.dhcpHistory.Clone()
+	if !a.dhcpHistory.Delete(entry) {
 		return
 	}
 	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.setStatus("✗ 保存 DHCP 历史失败：" + err.Error())
+		a.dhcpHistory = before
+		a.setStatus("✗ 保存 DHCP 历史失败，已恢复删除前的记录：" + err.Error())
 		return
 	}
 	a.setStatus(fmt.Sprintf("✓ 已删除 1 条 DHCP 记录，剩余 %d 条", len(a.dhcpHistory.Entries)))
 }
 
-// clearDHCPHistory removes every record; the limit settings stay.
+// clearDHCPHistory removes every record; the limit settings stay. When the
+// file cannot be written, the records are put back.
 func (a *App) clearDHCPHistory() {
 	n := len(a.dhcpHistory.Entries)
+	before := a.dhcpHistory.Clone()
 	a.dhcpHistory.Clear()
 	if err := a.store.SaveDHCPHistory(a.dhcpHistory); err != nil {
-		a.setStatus("✗ 保存 DHCP 历史失败：" + err.Error())
+		a.dhcpHistory = before
+		a.setStatus("✗ 保存 DHCP 历史失败，已恢复清空前的记录：" + err.Error())
 		return
 	}
 	a.setStatus(fmt.Sprintf("✓ 已清空 %d 条 DHCP 历史记录（保留上限设置未变）", n))
@@ -387,22 +455,16 @@ func (a *App) clearDHCPHistory() {
 
 // collectDHCPNow records the selected adapter's current lease on request,
 // even when it is unchanged. Without a window (tests, or before the main
-// window is up) the cached adapter list stands in for a fresh one.
+// window is up) the cached adapter list stands in for a fresh one. When the
+// record's save fails, the record is undone (see recordDHCPFromAdapters) and
+// the status says so, with the lease and the way to retry; the refresh that
+// follows records the lease again passively, and if that save succeeds the
+// status says the record landed with the refresh's source instead.
 func (a *App) collectDHCPNow() {
 	name := a.adapter
 	if name == "" {
 		a.setStatus("✗ 没有可用的网卡")
 		return
-	}
-	report := func(list []netcfg.Adapter) string {
-		ad, found := adapterByName(list, name)
-		if !found {
-			return "✗ 未检测到网卡 [" + name + "]"
-		}
-		if ok, reason := a.dhcpRecordable(ad); !ok {
-			return "⚠ [" + name + "] " + reason + "，未采集"
-		}
-		return fmt.Sprintf("✓ 已采集 [%s] 当前 DHCP 租约：%s", name, ad.UsableIPv4())
 	}
 	if a.main == nil {
 		list := a.allAdapters
@@ -411,8 +473,9 @@ func (a *App) collectDHCPNow() {
 		}
 		// Recorded before the refresh so the passive recorder adds no twin.
 		a.recordDHCPFromAdapters(list, "手动采集", name)
+		forcedErr := a.dhcpHistoryErr
 		a.applyRefreshedData(list, a.host, false)
-		a.setStatus(report(list))
+		a.setStatus(a.dhcpCollectStatus(list, forcedErr))
 		return
 	}
 	a.async("正在采集当前网卡的 DHCP 租约…", func() (string, error) {
@@ -421,15 +484,49 @@ func (a *App) collectDHCPNow() {
 			return "", err
 		}
 		host, _ := hostsys.Current()
-		msg := report(list)
 		a.post(func() {
 			a.recordDHCPFromAdapters(list, "手动采集", name)
+			forcedErr := a.dhcpHistoryErr
 			a.applyRefreshedData(list, host, false)
 			a.RefreshTrayMenu()
-			a.setStatus(msg)
+			a.setStatus(a.dhcpCollectStatus(list, forcedErr))
 		})
 		return "", nil
 	})
+}
+
+// dhcpCollectStatus is the status of 立即采集当前 after the record and the
+// refresh that follows it. forcedErr is the manual record's save error, if
+// any: when the refresh's own record saved the lease, the status says the
+// record landed with the refresh's source; when that failed too, the lease
+// was taken but nothing was saved, and the user can retry.
+func (a *App) dhcpCollectStatus(list []netcfg.Adapter, forcedErr string) string {
+	if forcedErr == "" {
+		return a.dhcpCollectReport(list)
+	}
+	name := a.adapter
+	lease := ""
+	if ad, found := adapterByName(list, name); found {
+		lease = ad.UsableIPv4()
+	}
+	if a.dhcpHistoryErr != "" {
+		return fmt.Sprintf("✗ 已采集 [%s] 当前 DHCP 租约：%s，但保存 DHCP 历史失败；本次记录已撤销，可稍后重试：%s", name, lease, forcedErr)
+	}
+	return fmt.Sprintf("⚠ 已采集 [%s] 当前 DHCP 租约：%s；首次保存失败（%s），随后刷新时重试保存成功，记录来源为 自动检测", name, lease, forcedErr)
+}
+
+// dhcpCollectReport is the status of 立即采集当前 when the record went
+// through: what the adapter holds, or why it was not collected.
+func (a *App) dhcpCollectReport(list []netcfg.Adapter) string {
+	name := a.adapter
+	ad, found := adapterByName(list, name)
+	if !found {
+		return "✗ 未检测到网卡 [" + name + "]"
+	}
+	if ok, reason := a.dhcpRecordable(ad); !ok {
+		return "⚠ [" + name + "] " + reason + "，未采集"
+	}
+	return fmt.Sprintf("✓ 已采集 [%s] 当前 DHCP 租约：%s", name, ad.UsableIPv4())
 }
 
 // stringInList reports whether list holds s exactly.

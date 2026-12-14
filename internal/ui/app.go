@@ -254,6 +254,13 @@ type DHCPHistoryState struct {
 	LimitText     string // the limit field; the effective one is dhcpHistory's
 	Unlimited     bool   // the 无限制 box
 	ConfirmClear  bool   // the 清空历史 confirmation is open
+
+	// The list shows one page of dhcpHistoryPageSize rows at a time. Page is
+	// reset to 0 when the query or the filter it was set for changes, and
+	// clamped to the last page when the list shrinks.
+	Page       int
+	pageQuery  string
+	pageFilter string
 }
 
 // App is the whole application state.
@@ -1852,14 +1859,16 @@ func (a *App) applyCurrentPage(ad netcfg.Adapter) {
 	}
 }
 
-// reloadLog reads the tail of network_config.log for the LogView window.
+// reloadLog reads the last logTailLines lines of network_config.log for the
+// LogView window. The text goes into LogText; where those lines sit in the
+// file, and a read error, are kept by the store (LastLogTail) for the view.
 func (a *App) reloadLog() {
-	text, err := a.store.ReadRecentLog(300)
+	tail, err := a.store.ReadLogTail(logTailLines)
 	if err != nil {
-		a.LogText = "读取日志失败：" + err.Error()
+		a.LogText = ""
 		return
 	}
-	a.LogText = text
+	a.LogText = tail.Text
 }
 
 // releaseIP, renewIP and flushDNS are the advanced page's ipconfig actions.
