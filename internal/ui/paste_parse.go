@@ -235,6 +235,7 @@ func parseSmartPaste(text string) SmartPasteResult {
 	lines := expandPasteLines(strings.Split(norm, "\n"))
 	res := SmartPasteResult{}
 	var addresses []AddressRow
+	var masks []string
 	var gateways []string
 	var dns []string
 	var parseErrs []string
@@ -387,15 +388,12 @@ func parseSmartPaste(text string) SmartPasteResult {
 			case fieldIP:
 				parseAddressCell(lineNo, val, "", &res, &addresses, addErr)
 			case fieldMask:
-				if v := strings.Fields(val); len(v) > 0 {
-					if err := model.ValidateMask(v[0]); err != nil {
-						addErr(lineNo, "子网掩码无效 %q：%v", v[0], err)
-					} else if strings.Contains(res.IP, "/") {
-						// keep CIDR mask from address unless explicit mask given
-						res.Mask = v[0]
-					} else {
-						res.Mask = v[0]
+				for _, tok := range splitIPList(val) {
+					if err := model.ValidateMask(tok); err != nil {
+						addErr(lineNo, "子网掩码无效 %q：%v", tok, err)
+						continue
 					}
+					masks = append(masks, tok)
 				}
 			case fieldGateway:
 				for _, tok := range splitIPList(val) {
@@ -432,11 +430,12 @@ func parseSmartPaste(text string) SmartPasteResult {
 			case fieldIP:
 				parseAddressCell(lineNo, val, "", &res, &addresses, addErr)
 			case fieldMask:
-				v := strings.Fields(val)[0]
-				if err := model.ValidateMask(v); err != nil {
-					addErr(lineNo, "子网掩码无效 %q：%v", v, err)
-				} else {
-					res.Mask = v
+				for _, tok := range splitIPList(val) {
+					if err := model.ValidateMask(tok); err != nil {
+						addErr(lineNo, "子网掩码无效 %q：%v", tok, err)
+						continue
+					}
+					masks = append(masks, tok)
 				}
 			case fieldGateway:
 				for _, tok := range splitIPList(val) {
@@ -518,6 +517,22 @@ func parseSmartPaste(text string) SmartPasteResult {
 
 	if len(parseErrs) > 0 {
 		res.Errors = append(res.Errors, parseErrs...)
+	}
+	// A separate mask list pairs with the address list in order (or fills
+	// the same mask for every address when only one was listed).
+	if len(masks) > 0 {
+		if res.Mask == "" {
+			res.Mask = masks[0]
+		}
+		for i := range addresses {
+			if len(masks) == 1 {
+				if addresses[i].Mask == "" {
+					addresses[i].Mask = masks[0]
+				}
+			} else if i < len(masks) && masks[i] != "" {
+				addresses[i].Mask = masks[i]
+			}
+		}
 	}
 	// First address/gateway/DNS fill the form slots, the rest become extras.
 	normalizePasteValues(&res, addresses, gateways, dns)
