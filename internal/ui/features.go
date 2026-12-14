@@ -412,12 +412,15 @@ type staticWait struct {
 // A wait that a newer adapter sync superseded comes back marked Superseded;
 // its caller then says nothing, as the newer operation owns the status bar.
 func (a *App) waitAdapterStatic(target configsvc.Target, overwriteForm bool) staticWait {
+	// UI 的等待时间包含建立超时上下文和登记代次，早于内部回读计时。
+	started := time.Now()
 	ctx, cancel, gen := a.startAdapterSync(staticPollLimit)
 	defer cancel()
 	res := configsvc.Wait(ctx, target, readbackList, configsvc.Options{
 		Interval: staticPollEvery,
 		OnUpdate: func(list []netcfg.Adapter) { a.postAdapterRefreshIf(gen, list, overwriteForm) },
 	})
+	res.Elapsed = time.Since(started)
 	if res.Showable() {
 		// Only a timely sample of the adapter goes to the UI: a late read, a
 		// cancelled wait, a missing adapter or a failed latest read would
