@@ -268,9 +268,15 @@ func (a *App) fitWindowFor(key string, wantW, wantH, minW, minH int) WindowGeome
 // MainWindowGeometry computes the main window's initial placement/size.
 func (a *App) MainWindowGeometry(wantW, wantH, minW, minH int) WindowGeometry {
 	a.appearanceEnsureLoaded()
-	geom := a.fitWindowFor("main", wantW, wantH, minW, minH)
+	saved, hadSaved := a.savedWindowPlacement("main")
+	var sp *model.WindowPlacement
+	if hadSaved {
+		sp = &saved
+	}
+	geom := fitWindowPlacement(wantW, wantH, minW, minH, sp, a.windowDisplayAreas())
 	p := model.WindowPlacement{X: geom.X, Y: geom.Y, Width: geom.Width, Height: geom.Height, Maximized: geom.Maximized}
 	a.rememberWindowPlacement("main", p)
+	mainWindowFitStates[a] = &mainWindowFitState{opened: p, hadSaved: hadSaved}
 	return geom
 }
 
@@ -315,12 +321,119 @@ func (a *App) FitMainWindowSize(wantW, wantH int) (int, int) {
 }
 
 // placedWindow is the part of *mygo.Window the placement tracker uses, so
-// display-change re-clamping can be tested with a fake window.
+// display-change re-clamping and main-window auto expansion can be tested
+// with a fake window.
 type placedWindow interface {
 	Bounds() mygo.Rectangle
 	SetBounds(mygo.Rectangle)
 	IsMaximized() bool
 	IsMinimized() bool
+}
+
+// mainWindowFitState remembers how the main window was opened, so the
+// post-load auto widen can tell a first default-size window from a memorized,
+// moved/resized or maximized one. It lives beside the window placement code
+// and is keyed by App so tests and production never share state.
+type mainWindowFitState struct {
+	opened         model.WindowPlacement
+	hadSaved       bool
+	movedOrResized bool
+}
+
+var mainWindowFitStates = map[*App]*mainWindowFitState{}
+
+func boundsNear(p mygo.Rectangle, want model.WindowPlacement) bool {
+	near := func(a, b int) bool {
+		d := a - b
+		if d < 0 {
+			d = -d
+		}
+		return d <= 2
+	}
+	return near(p.X, want.X) && near(p.Y, want.Y) && near(p.Width, want.Width) && near(p.Height, want.Height)
+}
+
+func (a *App) noteMainWindowBounds(key string, w placedWindow) {
+	if key != "main" || w == nil || w.IsMaximized() || w.IsMinimized() {
+		return
+	}
+	st := mainWindowFitStates[a]
+	if st == nil {
+		return
+	}
+	if !boundsNear(w.Bounds(), st.opened) {
+		st.movedOrResized = true
+	}
+}
+
+// FitMainWindowToAdapters grows a default first-open main window once the
+// adapters are known, clamped and re-centered on the display it currently
+// sits on. A window restored from settings, moved/resized by the user, or
+// maximized is left untouched.
+func (a *App) FitMainWindowToAdapters(win *mygo.Window, openedW, openedH int) {
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	a.fitMainWindowPlaced(win, openedW, openedH)
+}
+
+func (a *App) fitMainWindowPlaced(win placedWindow, openedW, openedH int) bool {
+	if win == nil || win.IsMinimized() || win.IsMaximized() {
+		return false
+	}
+	st := mainWindowFitStates[a]
+	if st == nil || st.hadSaved || st.opened.Maximized || st.movedOrResized {
+		return false
+	}
+	cur := win.Bounds()
+	if cur.Width <= 0 || cur.Height <= 0 {
+		return false
+	}
+	// Also detect a move/resize whose event has not been delivered yet.
+	if !boundsNear(cur, st.opened) {
+		st.movedOrResized = true
+		return false
+	}
+	wantW, _ := a.IdealMainSize()
+	displays := a.windowDisplayAreas()
+	if len(displays) == 0 {
+		return false
+	}
+	target, ok := bestDisplayForPlacement(model.WindowPlacement{X: cur.X, Y: cur.Y, Width: cur.Width, Height: cur.Height}, displays)
+	if !ok {
+		target = primaryDisplayArea(displays)
+	}
+	if target.W <= 0 || target.H <= 0 {
+		return false
+	}
+	maxW := target.W - 48
+	if maxW < 320 || maxW > target.W {
+		maxW = target.W
+	}
+	newW := wantW
+	if newW > maxW {
+		newW = maxW
+	}
+	if newW <= cur.Width {
+		return false
+	}
+	newH := cur.Height
+	newX := target.X + (target.W-newW)/2
+	if target.W < newW {
+		newX = target.X
+	}
+	newY := cur.Y
+	if maxY := target.Y + target.H - newH; maxY >= target.Y {
+		newY = clampInt(newY, target.Y, maxY)
+	} else {
+		newY = target.Y
+	}
+	if newX == cur.X && newY == cur.Y && newW == cur.Width {
+		return false
+	}
+	win.SetBounds(mygo.Rectangle{X: newX, Y: newY, Width: newW, Height: newH})
+	a.rememberWindowPlacement("main", model.WindowPlacement{X: newX, Y: newY, Width: newW, Height: newH})
+	return true
 }
 
 func (a *App) rememberWindowPlacement(key string, p model.WindowPlacement) {
@@ -415,9 +528,18 @@ func (a *App) hookWindow(key string, w *mygo.Window) {
 	if w == nil {
 		return
 	}
-	w.OnMove(func() { _ = a.captureWindowPlacement(key, w, false) })
-	w.OnResize(func() { _ = a.captureWindowPlacement(key, w, false) })
-	w.OnClose(func(_ *mygo.CloseEvent) { _ = a.captureWindowPlacement(key, w, true) })
+	changed := func() {
+		a.noteMainWindowBounds(key, w)
+		_ = a.captureWindowPlacement(key, w, false)
+	}
+	w.OnMove(changed)
+	w.OnResize(changed)
+	w.OnClose(func(_ *mygo.CloseEvent) {
+		_ = a.captureWindowPlacement(key, w, true)
+		if key == "main" {
+			delete(mainWindowFitStates, a)
+		}
+	})
 }
 
 // HookMainWindow starts tracking the main window's placement.

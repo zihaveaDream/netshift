@@ -11,8 +11,8 @@ import (
 
 // AppearanceState is the appearance settings window's state plus the
 // injectable system-theme/display boundary. Real desktop probes are only made
-// when the mygo application is ready; tests substitute probeSystem and
-// displays.
+// when the mygo application is ready; tests substitute probeSystem,
+// setNativeSource and displays.
 type AppearanceState struct {
 	Loaded             bool
 	Applied            model.AppearanceSettings
@@ -21,10 +21,12 @@ type AppearanceState struct {
 	SystemDark         bool
 	SystemHighContrast bool
 
-	probeSystem func() (dark, highContrast bool)
-	displays    func() []displayArea
-	watchStops  []func()
-	watchOn     bool
+	probeSystem     func() (dark, highContrast bool)
+	setNativeSource func(source string)
+	displays        func() []displayArea
+	probingSystem   bool
+	watchStops      []func()
+	watchOn         bool
 
 	// placements caches the last observed rectangles of tracked windows so
 	// their positions can be flushed on exit without touching destroyed
@@ -32,8 +34,12 @@ type AppearanceState struct {
 	placements map[string]model.WindowPlacement
 }
 
-// refreshSystemAppearance reads the system theme without panicking in tests
-// or before mygo starts.
+// refreshSystemAppearance reads the real system theme without panicking in
+// tests or before mygo starts. mygo.Theme.IsDark reports the app's forced
+// theme source when one is set, so it temporarily asks for the system source
+// and restores the previous source before returning; otherwise choosing
+// follow-system after a forced dark session would read the old forced dark
+// value instead of the desktop's actual appearance.
 func (a *App) refreshSystemAppearance() {
 	if a.Appearance.probeSystem != nil {
 		a.Appearance.SystemDark, a.Appearance.SystemHighContrast = a.Appearance.probeSystem()
@@ -42,8 +48,20 @@ func (a *App) refreshSystemAppearance() {
 	if !mygo.App.IsReady() {
 		return
 	}
+	if a.Appearance.probingSystem {
+		return
+	}
+	a.Appearance.probingSystem = true
+	prev := mygo.Theme.Source()
+	if prev != mygo.ThemeSystem {
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
 	dark := mygo.Theme.IsDark()
 	prefs := mygo.Theme.Preferences()
+	if prev != mygo.ThemeSystem {
+		mygo.Theme.SetSource(prev)
+	}
+	a.Appearance.probingSystem = false
 	a.Appearance.SystemDark = dark
 	a.Appearance.SystemHighContrast = prefs.HighContrast
 }
@@ -75,13 +93,26 @@ func (a *App) LoadAppearance() error {
 	a.Appearance.Loaded = false
 	a.overviewEnsureSettings()
 	a.appearanceEnsureLoaded()
+	// Set the native source first: mygo.Theme.SetSource works before App.Run
+	// and queues the source for the backend; probing must run after it so a
+	// system theme is read with the system source, not an old forced one.
+	a.applyNativeThemeSource(a.Appearance.Applied)
 	a.refreshSystemAppearance()
 	a.applyAppearanceSettings(a.Appearance.Applied)
-	a.applyNativeThemeSource(a.Appearance.Applied)
 	if a.Overview.SettingsErr != "" {
 		return fmt.Errorf("%s", a.Overview.SettingsErr)
 	}
 	return nil
+}
+
+// RefreshAppearanceAfterReady re-resolves the saved appearance once mygo is
+// ready (so the real system light/dark setting is readable) and applies it
+// before the first window is created.
+func (a *App) RefreshAppearanceAfterReady() {
+	a.appearanceEnsureLoaded()
+	a.applyNativeThemeSource(a.Appearance.Applied)
+	a.refreshSystemAppearance()
+	a.applyAppearanceSettings(a.Appearance.Applied)
 }
 
 // applyAppearanceSettings updates the active tokens without persisting.
@@ -89,20 +120,28 @@ func (a *App) applyAppearanceSettings(settings model.AppearanceSettings) {
 	applyAppearanceTokens(settings, a.Appearance.SystemDark, a.Appearance.SystemHighContrast)
 }
 
-// applyNativeThemeSource keeps mygo's own theme source (title bar controls,
-// native menus) aligned with the chosen appearance.
-func (a *App) applyNativeThemeSource(settings model.AppearanceSettings) {
-	if !mygo.App.IsReady() {
-		return
-	}
+func nativeThemeSource(settings model.AppearanceSettings) string {
 	switch settings.Normalize().EffectiveTheme() {
 	case model.AppearanceThemeDark:
-		mygo.Theme.SetSource(mygo.ThemeDark)
+		return string(mygo.ThemeDark)
 	case model.AppearanceThemeSystem:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
+		return string(mygo.ThemeSystem)
 	default:
-		mygo.Theme.SetSource(mygo.ThemeLight)
+		return string(mygo.ThemeLight)
 	}
+}
+
+// applyNativeThemeSource keeps mygo's own theme source (title bar controls,
+// native menus) aligned with the chosen appearance. Calling SetSource before
+// App.Run is supported by mygo and makes the backend start in the saved
+// appearance; tests substitute setNativeSource to observe the call.
+func (a *App) applyNativeThemeSource(settings model.AppearanceSettings) {
+	src := nativeThemeSource(settings)
+	if a.Appearance.setNativeSource != nil {
+		a.Appearance.setNativeSource(src)
+		return
+	}
+	mygo.Theme.SetSource(mygo.ThemeSource(src))
 }
 
 // saveSettingsWith applies mutate to a copy of the shared settings and saves
@@ -139,12 +178,14 @@ func (a *App) appearanceApplyDraft() error {
 		a.setStatus("✗ 外观保存失败：" + err.Error())
 		return err
 	}
+	// Switch the native source before probing: choosing follow-system after
+	// a forced dark/light session must read the desktop's real theme.
+	a.applyNativeThemeSource(draft)
 	a.refreshSystemAppearance()
 	a.Appearance.Applied = draft
 	a.Appearance.Draft = draft
 	a.Appearance.Err = ""
 	a.applyAppearanceSettings(draft)
-	a.applyNativeThemeSource(draft)
 	a.invalidateAll()
 	a.setStatus("✓ 外观已应用并保存")
 	return nil
@@ -169,6 +210,9 @@ func (a *App) appearanceRestoreDefaults() error {
 // openAppearance shows the appearance & window settings window.
 func (a *App) openAppearance() {
 	a.appearanceEnsureLoaded()
+	a.applyNativeThemeSource(a.Appearance.Applied)
+	a.refreshSystemAppearance()
+	a.applyAppearanceSettings(a.Appearance.Applied)
 	a.Appearance.Draft = a.Appearance.Applied
 	a.Appearance.Err = ""
 	if a.Overview.SettingsErr != "" {
@@ -193,6 +237,9 @@ func (a *App) StartAppearanceWatch() {
 // onSystemAppearanceChanged follows system light/dark/high-contrast changes
 // only while the user chose follow-system.
 func (a *App) onSystemAppearanceChanged() {
+	if a.Appearance.probingSystem {
+		return
+	}
 	a.appearanceEnsureLoaded()
 	if a.Appearance.Applied.EffectiveTheme() != model.AppearanceThemeSystem {
 		return
