@@ -163,14 +163,14 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 			a.Route.MaskChoice = maskLabel(a.Route.Mask)
 		}
 		formRow(c, "添加网段:", func() {
-			if monoField(c, &a.Route.Net, 190).Placeholder("172.16.0.0 或 10.20.0.0/16").Changed() {
+			if monoField(c, &a.Route.Net, 0).Grow(1).MinWidth(0).Placeholder("172.16.0.0 或 10.0.0.0/8").Changed() {
 				// A CIDR carries its own mask: show it in the dropdown.
 				if t, err := routing.ParseTarget(a.Route.Net, a.Route.Mask); err == nil && strings.Contains(a.Route.Net, "/") {
 					a.Route.Mask = t.Mask
 					a.Route.MaskChoice = maskLabel(t.Mask)
 				}
 			}
-			sel := ui.Select(c, &a.Route.MaskChoice, maskLabels).Width(210).Height(rowH - 2).FontSize(bodySize)
+			sel := ui.Select(c, &a.Route.MaskChoice, maskLabels).Width(210).Shrink(0).Height(rowH - 2).FontSize(bodySize)
 			if sel.Changed() {
 				for _, m := range masks {
 					if m.Label == a.Route.MaskChoice {
@@ -178,7 +178,7 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 					}
 				}
 			}
-			button(c, "+ 添加", 84, a.addCustomRouteTarget)
+			button(c, "+ 添加", 84, a.addCustomRouteTarget).Shrink(0)
 		})
 
 		// The selected networks, each with its live direct flag and a 移除.

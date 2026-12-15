@@ -157,6 +157,26 @@ func TestHostsRefreshKeepsProxyDraftAndHostsDraft(t *testing.T) {
 	}
 }
 
+func checkHostsDetails(t *testing.T, tt *ui.Tester, action string, expected ...string) {
+	t.Helper()
+	if err := tt.Click(action); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range expected {
+		if !tt.HasText(want) {
+			t.Errorf("%s 未展示 %q：%v", action, want, tt.Texts())
+		}
+	}
+	if err := tt.Click("返回列表"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("返回列表") {
+		t.Fatalf("%s 未关闭", action)
+	}
+}
+
 // TestHostsPanelDiffGroupsDuplicatesAndGroupToggle drives the Hosts panel:
 // project grouping controls, duplicate domain warning and the live diff
 // preview.
@@ -173,11 +193,12 @@ func TestHostsPanelDiffGroupsDuplicatesAndGroupToggle(t *testing.T) {
 	}
 	app.SysNet.Tab = 1
 	tt := ui.NewTester(app.SysNetView, 760, 580)
-	for _, want := range []string{"项目分组：社保（3 条）", "启用本组", "停用本组", "重复域名提示：api.local（2 条映射，启用 2）", "版本化备份", "尚无备份"} {
+	for _, want := range []string{"项目分组：社保（3 条）", "启用本组", "停用本组", "重复域名 1 组", "版本化备份", "尚无备份"} {
 		if !tt.HasText(want) {
 			t.Errorf("hosts panel missing %q: %v", want, tt.Texts()[:12])
 		}
 	}
+	checkHostsDetails(t, tt, "重复域名提示", "api.local", "2 条映射，启用 2")
 	if tt.HasText("差异预览") {
 		t.Errorf("clean hosts panel shows a diff preview")
 	}
@@ -193,11 +214,8 @@ func TestHostsPanelDiffGroupsDuplicatesAndGroupToggle(t *testing.T) {
 		}
 	}
 	tt.Frame()
-	for _, want := range []string{"差异预览（3 处", "[停用]", "3 处差异待保存", "重复域名提示：api.local（2 条映射，启用 0）"} {
-		if !tt.HasText(want) && !strings.Contains(strings.Join(tt.Texts(), "\n"), want) {
-			t.Errorf("after group disable missing %q", want)
-		}
-	}
+	checkHostsDetails(t, tt, "差异预览", "差异预览（3 处", "[停用]", "3 处差异待保存")
+	checkHostsDetails(t, tt, "重复域名提示", "api.local", "2 条映射，启用 0")
 	// Enable the group again returns to the loaded baseline: no diff.
 	if err := tt.Click("启用本组"); err != nil {
 		t.Fatal(err)
@@ -209,9 +227,7 @@ func TestHostsPanelDiffGroupsDuplicatesAndGroupToggle(t *testing.T) {
 	// Toggle one entry directly: diff preview names the changed line.
 	app.SysNet.Hosts.Entries[1].Enabled = false
 	tt.Frame()
-	if !tt.HasText("差异预览（1 处，尚未保存）：") || !tt.HasText("[停用] 10.0.0.5 api.local # 项目：社保 → # 10.0.0.5\tapi.local # 项目：社保") {
-		t.Errorf("single-entry diff preview wrong: %v", tt.Texts())
-	}
+	checkHostsDetails(t, tt, "差异预览", "差异预览（1 处，尚未保存）：", "[停用] 10.0.0.5 api.local # 项目：社保 → # 10.0.0.5\tapi.local # 项目：社保")
 }
 
 // TestHostsSaveIndependentFlushAndFailureKeepsDraft checks that save and DNS
@@ -333,9 +349,7 @@ func TestHostsPanelSaveAndRestoreBackupFromUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("差异预览（1 处，尚未保存）：") || !tt.HasText("[新增] + 10.0.0.6\tportal.local # 项目：内网") {
-		t.Errorf("added row diff preview missing: %v", tt.Texts())
-	}
+	checkHostsDetails(t, tt, "差异预览", "差异预览（1 处，尚未保存）：", "[新增] + 10.0.0.6\tportal.local # 项目：内网")
 	if err := tt.Click("保存并刷新 DNS"); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +361,7 @@ func TestHostsPanelSaveAndRestoreBackupFromUI(t *testing.T) {
 		t.Errorf("after panel save: status=%q backups=%d", app.statusText(), len(app.SysNet.HostsBackups))
 	}
 	tt.Frame()
-	if !tt.HasText("版本化备份:") || !tt.HasText("恢复所选备份") {
+	if !tt.HasText("版本化备份：") || !tt.HasText("恢复所选备份") {
 		t.Errorf("backup controls missing after save")
 	}
 
@@ -413,7 +427,7 @@ func TestHostsPanelSaveAndRestoreBackupFromUI(t *testing.T) {
 		t.Errorf("restore status = %q", app.statusText())
 	}
 	tt.Frame()
-	if !tt.HasText("版本化备份:") || app.SysNet.Hosts.Dirty() {
+	if !tt.HasText("版本化备份：") || app.SysNet.Hosts.Dirty() {
 		t.Errorf("panel after restore dirty or backup controls missing")
 	}
 	if temps := hostsTemps(t, dir); len(temps) != 0 {

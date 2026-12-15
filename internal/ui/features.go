@@ -629,6 +629,8 @@ type SysNetState struct {
 	ProxyErr                  string
 	Hosts                     *sysnet.HostFile
 	HostsQuery                string
+	hostsDetailsOpen          bool
+	hostsShowDiff             bool
 	HostsErr                  string
 	HostsExternal             bool
 	HostsSaveErr              string
@@ -1048,6 +1050,7 @@ func (a *App) deleteRouteEntry(e routing.RouteEntry) {
 
 // 打开管理窗口时读取两页；各页的刷新按钮只操作自己的数据。
 func (a *App) loadSysNet() {
+	a.SysNet.hostsDetailsOpen = false
 	a.loadSysNetProxy()
 	a.loadHostsOnly(false)
 }

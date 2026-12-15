@@ -353,14 +353,6 @@ func (a *App) saveHostsAction() {
 	})
 }
 
-func hostsDuplicateText(dups []sysnet.HostDuplicate) string {
-	parts := make([]string, 0, len(dups))
-	for _, d := range dups {
-		parts = append(parts, fmt.Sprintf("%s（%d 条映射，启用 %d）", d.Domain, len(d.Indices), d.Enabled))
-	}
-	return "重复域名提示：" + strings.Join(parts, "；")
-}
-
 func hostsDiffText(d sysnet.HostDiff) string {
 	switch d.Kind {
 	case sysnet.DiffAdded:

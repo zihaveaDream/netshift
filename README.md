@@ -43,7 +43,7 @@
 
 ## 实测截图
 
-> 主窗口四个页签、网卡总览、回退对比、快填与高级选项截图由 `v0.2.0` 的 mygo 离线渲染测试生成，网卡和地址为构造数据。其余截图保留 `v0.1.3` 的样式。
+> 主窗口四个页签、网卡总览、回退对比、快填、高级选项与 Hosts 管理截图由 `v0.2.0` 的 mygo 离线渲染测试生成，网卡和地址为构造数据。其余截图保留 `v0.1.3` 的样式。
 
 ### 主窗口
 
@@ -101,9 +101,11 @@
 
 ### Windows 系统代理与 Hosts 快捷管理
 
+点击 Hosts 管理顶部的[重复域名数量](docs/images/hosts-duplicates-ui10-v0.2.0.png)，可查看每个域名的映射数和启用数，点击「筛选」返回列表查找相关映射。点击待保存的差异数量可核对修改。两种明细独立滚动，关闭后保留草稿。
+
 | 系统代理开关（WinINet 即时广播生效） | Hosts 快捷管理（勾选启停 / 搜索 / 自动备份） |
 | :---: | :---: |
-| <img src="docs/images/sysnet-proxy.png" alt="系统代理开关" width="430" /> | <img src="docs/images/sysnet-hosts.png" alt="Hosts 快捷管理" width="430" /> |
+| <img src="docs/images/sysnet-proxy.png" alt="系统代理开关" width="430" /> | <img src="docs/images/hosts-many-ui10-v0.2.0.png" alt="Hosts 快捷管理" width="430" /> |
 
 ---
 

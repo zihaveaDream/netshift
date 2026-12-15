@@ -43,7 +43,7 @@
 
 ## Screenshots
 
-> The four main tabs, adapter overview, rollback comparison, quick fill and advanced options are native `v0.2.0` offline renders with synthetic adapter data. The other screenshots show the `v0.1.3` design.
+> The four main tabs, adapter overview, rollback comparison, quick fill, advanced options and Hosts manager are native `v0.2.0` offline renders with synthetic adapter data. The other screenshots show the `v0.1.3` design.
 
 ### Main Window
 
@@ -101,9 +101,11 @@ The [empty profile list](docs/images/presets-empty-ui7-v0.2.0.png) shows a cente
 
 ### Windows System Proxy & Hosts Manager
 
+Click the [duplicate domain count](docs/images/hosts-duplicates-ui10-v0.2.0.png) to see how many mappings are enabled per domain and filter the list. Click the pending change count to review edits. Both detail views scroll separately and preserve the draft when closed.
+
 | System Proxy Toggle (Immediate WinINet Broadcast) | Visual Hosts Manager (Toggle / Search / Auto Backup) |
 | :---: | :---: |
-| <img src="docs/images/sysnet-proxy.png" alt="System Proxy Toggle" width="430" /> | <img src="docs/images/sysnet-hosts.png" alt="Hosts Manager" width="430" /> |
+| <img src="docs/images/sysnet-proxy.png" alt="System Proxy Toggle" width="430" /> | <img src="docs/images/hosts-many-ui10-v0.2.0.png" alt="Hosts Manager" width="430" /> |
 
 ---
 

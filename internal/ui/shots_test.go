@@ -257,6 +257,10 @@ func TestCaptureFrames(t *testing.T) {
 		{"diag", 680, 600, app.DiagView},
 		{"sysnet-proxy", 760, 580, app.SysNetView},
 		{"sysnet-hosts", 760, 580, app.SysNetView},
+		{"hosts-many", 760, 580, app.SysNetView},
+		{"hosts-duplicates", 760, 580, app.SysNetView},
+		{"hosts-dirty-sm", 660, 480, app.SysNetView},
+		{"hosts-diff", 660, 480, app.SysNetView},
 		{"subnet", 760, 760, app.SubnetView},
 		{"ping", 772, 712, app.PingView},
 		{"route", routeW, routeH, app.RouteView},
@@ -433,6 +437,13 @@ func TestCaptureFrames(t *testing.T) {
 					Server:   "127.0.0.1:7890",
 					Override: "localhost;127.*;10.*;192.168.*;<local>",
 				}
+			case "hosts-many", "hosts-duplicates", "hosts-dirty-sm", "hosts-diff":
+				prev := app.SysNet
+				defer func() { app.SysNet = prev }()
+				app.SysNet = SysNetState{Tab: 1, Hosts: sysnet.ParseHosts(`C:\Windows\System32\drivers\etc\hosts`, hostsLayoutSample())}
+				if tc.name == "hosts-dirty-sm" || tc.name == "hosts-diff" {
+					app.SysNet.Hosts.SetGroupEnabled("回归项目", false)
+				}
 			case "sysnet-hosts":
 				app.SysNet.Tab = 1
 				app.SysNet.Hosts = sysnet.ParseHosts(`C:\Windows\System32\drivers\etc\hosts`,
@@ -487,6 +498,15 @@ func TestCaptureFrames(t *testing.T) {
 			}
 			tt := ui.NewTester(tc.view, tc.w, tc.h)
 			switch tc.name {
+			case "hosts-duplicates", "hosts-diff":
+				action := "重复域名提示"
+				if tc.name == "hosts-diff" {
+					action = "差异预览"
+				}
+				if err := tt.Click(action); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
 			case "main-presets-scroll", "main-presets-scroll-sm":
 				r := bounds(t, tt, tr("presets.inherit"))
 				tt.Move(r.X, r.Y)
