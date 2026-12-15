@@ -39,38 +39,36 @@ func (a *App) RouteView(c *ui.Context) {
 	a.localeEnsureLoaded()
 	ad := a.currentAdapter()
 	adapterHeaderRight := func() {
-		if ad.Name == "" {
-			return
+		if ad.Name != "" {
+			overviewStatusChip(c, ad)
 		}
-		if ad.Status() == "已连接" {
-			pill(c, "已连接", colSuccess, colSuccessBg, colSuccessBorder)
-		} else {
-			pill(c, ad.Status(), colWarn, colWarnBg, colWarnBorder)
-		}
-		pill(c, fmt.Sprintf("索引 %d", ad.Index), colTextMuted, colSurfaceSubtle, colBorderSoft)
+		actionW := localeWidth(136, 164)
+		button(c, tr("route.refresh_adapter"), actionW, func() {
+			a.refreshDataFor("route")
+			if cur := a.currentAdapter(); cur.Name != "" {
+				a.Route.Gateway = routing.GatewayFor(cur.Gateways, a.savedGatewayForLocation(), a.routePrimaryNet())
+			}
+			a.computeRoute()
+		}).PaddingX(8).Disabled(a.busyNow())
+		button(c, tr("route.view_table"), actionW, a.loadRouteTable).PaddingX(8).Disabled(a.busyNow())
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
 			ui.Tabs(c, &a.Route.Tab, tr("route.tab.config"), tr("route.tab.table")).Height(34).FontSize(bodySize)
 			if a.Route.Tab == 0 {
-				ui.Scroll(c).Grow(1).Children(func() {
-					ui.Column(c).Gap(rowGap).Children(func() {
+				ui.Scroll(c).Grow(1).MinHeight(0).MarginEnd(-windowPad).Children(func() {
+					ui.Column(c).Gap(colGap).PaddingEnd(windowPad).Children(func() {
 						nsSection(c, "server", tr("route.adapter.title"), nsLabel("所选网卡的 IPv4 地址、掩码与默认网关；刷新后会重新匹配默认网关并更新预览。", "The selected adapter's IPv4 address, mask and default gateway; refreshing re-matches the gateway and updates the preview."), adapterHeaderRight, func() {
-							ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, emptyDash(ad.Name)).Grow(1).FontSize(bodySize).TextColor(colText).SingleLine()
-								button(c, tr("route.refresh_adapter"), 124, func() {
-									a.refreshDataFor("route")
-									if cur := a.currentAdapter(); cur.Name != "" {
-										a.Route.Gateway = routing.GatewayFor(cur.Gateways, a.savedGatewayForLocation(), a.routePrimaryNet())
-									}
-									a.computeRoute()
-								}).Disabled(a.busyNow())
-								button(c, tr("route.view_table"), 108, a.loadRouteTable).Disabled(a.busyNow())
-							})
-							ui.Row(c).Height(22).Gap(colGap).AlignItems(ui.Center).Children(func() {
-								hint(c, fmt.Sprintf("IPv4：%s    掩码：%s    默认网关：%s",
-									emptyDash(ad.CurrentIP()), emptyDash(firstMask(ad.Masks)), emptyDash(firstOr(ad.Gateways))))
-							})
+							adapter := nsLabel("网卡名称", "Adapter")
+							if ad.Name != "" {
+								adapter += fmt.Sprintf(nsLabel("（索引 %d）", " (index %d)"), ad.Index)
+							}
+							toolFacts(c, 4,
+								toolFact{adapter, ad.Name, ""},
+								toolFact{nsLabel("IPv4 地址", "IPv4 address"), ad.CurrentIP(), monoFont},
+								toolFact{nsLabel("子网掩码", "Subnet mask"), firstMask(ad.Masks), monoFont},
+								toolFact{nsLabel("默认网关", "Default gateway"), firstOr(ad.Gateways), monoFont},
+							)
 							switch {
 							case ad.Name == "":
 								note(c, "没有可用的网卡，请先刷新网卡信息。")
@@ -87,7 +85,9 @@ func (a *App) RouteView(c *ui.Context) {
 						if a.Route.Pending != nil {
 							a.routePendingPanel(c)
 						}
-						a.routePlanPanel(c)
+						if a.hasRouteInput() || len(a.Route.Preview) > 0 || len(a.Route.Steps) > 0 {
+							a.routePlanPanel(c)
+						}
 						if a.Route.Last != nil {
 							a.routeResultPanel(c)
 						}
@@ -103,7 +103,7 @@ func (a *App) RouteView(c *ui.Context) {
 		})
 		if a.Route.Tab == 0 {
 			footerBar(c, func() {
-				button(c, tr("route.wizard"), 96, a.openRouteWizard)
+				button(c, tr("route.wizard"), 108, a.openRouteWizard)
 				button(c, tr("route.refresh_preview"), 108, func() { a.refreshRoutePreviewFor("route") }).Disabled(a.busyNow())
 				if a.Route.Undo != nil && !a.Route.Undo.Empty() && !a.Route.ConfirmUndo {
 					dangerChip(c, tr("route.undo"), a.busyNow(), a.undoLastRoute)
@@ -127,27 +127,30 @@ func (a *App) RouteView(c *ui.Context) {
 	})
 }
 
+func (a *App) hasRouteInput() bool {
+	return len(a.Route.Targets) > 0 || strings.TrimSpace(a.Route.Net) != ""
+}
+
 // routeSettingsPanel draws the split-routing settings: the candidate networks
 // to tick (any number of them), the custom network to add, the selected ones,
 // and the gateway and route options they share.
 func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 	headerRight := func() {
-		pill(c, fmt.Sprintf("已选 %d 个网段", len(a.Route.Targets)), colInfo, colInfoBg, colInfoBorder)
-		quickChip(c, "清空已选", len(a.Route.Targets) == 0, a.clearRouteTargets)
+		pill(c, fmt.Sprintf(nsLabel("已选 %d 个网段", "%d selected"), len(a.Route.Targets)), colInfo, colInfoBg, colInfoBorder)
+		quickChip(c, nsLabel("清空已选", "Clear selection"), len(a.Route.Targets) == 0, a.clearRouteTargets)
 	}
-	nsSection(c, "split", "分流设置", nsLabel("勾选需要走内网的网段，支持同时多选，如 10 段和 172.16 段。设置下一跳网关后，自动跳过当前网卡直连的网段。", "Choose the destination networks for the internal route and set the next-hop gateway; networks directly connected to this adapter are skipped."), headerRight, func() {
-		// Candidate networks: a tick is a selection, a second click drops it.
+	nsSection(c, "split", nsLabel("分流设置", "Split routing"), nsLabel("勾选需要走内网的网段，支持同时多选。悬停可查看掩码。设置下一跳网关后，自动跳过当前网卡直连的网段。", "Choose one or more networks. Hover to see the subnet mask. Networks directly connected to this adapter are skipped."), headerRight, func() {
 		cands := routeCandidates(ad.CurrentIP())
-		ui.Grid(c).Columns(2).Gap(6).Children(func() {
-			for _, cand := range cands {
-				cand := cand
-				checked := a.hasRouteTarget(cand.Net, cand.Mask)
-				box := ui.Checkbox(c, &checked, fmt.Sprintf("%s (%s)", (routing.Target{Net: cand.Net, Mask: cand.Mask}).CIDR(), cand.Mask)).
-					FontSize(bodySize).Tooltip(cand.Label)
-				if box.Changed() {
-					a.toggleRouteCandidate(cand)
+		toolField(c, nsLabel("常用网段：", "Networks:"), func() {
+			routeChoiceGrid(c, len(cands), func() {
+				for _, cand := range cands {
+					target := routing.Target{Net: cand.Net, Mask: cand.Mask}
+					label := fmt.Sprintf("%s (%s)", target.CIDR(), cand.Mask)
+					if routeChoice(c, target, a.hasRouteTarget(cand.Net, cand.Mask), label) {
+						a.toggleRouteCandidate(cand)
+					}
 				}
-			}
+			})
 		})
 
 		// A custom network: a.b.c.0 with the mask dropdown, or a CIDR.
@@ -162,8 +165,8 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 			}
 			a.Route.MaskChoice = maskLabel(a.Route.Mask)
 		}
-		formRow(c, "添加网段:", func() {
-			if monoField(c, &a.Route.Net, 0).Grow(1).MinWidth(0).Placeholder("172.16.0.0 或 10.0.0.0/8").Changed() {
+		toolFormRow(c, nsLabel("添加网段：", "Add network:"), func() {
+			if monoField(c, &a.Route.Net, 0).Grow(1).MinWidth(0).Placeholder(nsLabel("网段或 CIDR，如 10.0.0.0/8", "Network or CIDR")).Changed() {
 				// A CIDR carries its own mask: show it in the dropdown.
 				if t, err := routing.ParseTarget(a.Route.Net, a.Route.Mask); err == nil && strings.Contains(a.Route.Net, "/") {
 					a.Route.Mask = t.Mask
@@ -178,53 +181,49 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 					}
 				}
 			}
-			button(c, "+ 添加", 84, a.addCustomRouteTarget).Shrink(0)
+			button(c, nsLabel("+ 添加", "+ Add"), 88, a.addCustomRouteTarget).Shrink(0).Disabled(strings.TrimSpace(a.Route.Net) == "")
 		})
 
-		// The selected networks, each with its live direct flag and a 移除.
-		if len(a.Route.Targets) == 0 && strings.TrimSpace(a.Route.Net) == "" {
-			hint(c, "请从上方勾选或手动添加至少一个目标网段。")
-		} else {
-			ui.Column(c).Gap(4).Children(func() {
-				for i, t := range a.Route.Targets {
-					i, t := i, t
-					direct := routing.IsDirectOn(ad.IPv4, ad.Masks, t.Net, t.Mask)
-					ui.Row(c.Key(fmt.Sprintf("route-target-%d-%s", i, t.CIDR()))).Height(28).PaddingX(8).Gap(8).
-						AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-						ui.Text(c, fmt.Sprintf("#%d", i+1)).Width(24).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
-						ui.Text(c, t.CIDR()).Width(150).FontSize(bodySize).TextColor(colText).SingleLine()
-						ui.Text(c, t.Mask).Width(120).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
-						if direct {
-							pill(c, "直连，跳过添加", colSuccess, colSuccessBg, colSuccessBorder).
-								Tooltip("该网段与当前网卡同网段，视为直连，不执行 route add")
-						}
-						ui.Spacer(c).Grow(1)
-						dangerChip(c, "移除", false, func() { a.removeRouteTarget(i) })
-					})
-				}
-				// A hand-typed network not added yet is still part of the plan (the
-				// single-network form); say so, so the preview never surprises.
-				if len(a.Route.Targets) == 0 {
-					hint(c, fmt.Sprintf("按手动填写的单网段 %s 执行；点「+ 添加」可继续追加更多网段。", emptyDash(strings.TrimSpace(a.Route.Net))))
-				}
-			})
+		toolField(c, nsLabel("已选网段：", "Selected:"), func() {
+			switch {
+			case len(a.Route.Targets) > 0:
+				routeTargetList(c, a.Route.Targets, ad, func(n int) string { return fmt.Sprintf("#%d", n) }, a.removeRouteTarget)
+			case strings.TrimSpace(a.Route.Net) != "":
+				hint(c, fmt.Sprintf(nsLabel("按手动填写的单网段 %s 执行", "Using the entered network %s"), strings.TrimSpace(a.Route.Net)))
+			default:
+				ui.Row(c).Height(rowH).AlignItems(ui.Center).Children(func() {
+					message := a.Route.Err
+					if message == "" {
+						message = nsLabel("请至少选择或添加一个目标网段", "Select a network or add one above.")
+					}
+					longNameText(c, message, "", hintSize, colTextMuted).Grow(1)
+				})
+			}
+		})
+
+		ui.Box(c).Height(1).Background(colBorderSoft).MarginY(unit)
+		toolFormRow(c, nsLabel("下一跳网关：", "Next hop:"), func() {
+			if monoField(c, &a.Route.Gateway, 0).Grow(1).MinWidth(0).Placeholder("192.168.1.1").Label(nsLabel("分流网关", "Route gateway")).Changed() {
+				a.computeRoute()
+			}
+		})
+		toolFormRow(c, nsLabel("路由选项：", "Options:"), func() {
+			if ui.Checkbox(c, &a.Route.KeepDefault, nsLabel("保留默认路由", "Keep default route")).FontSize(bodySize).Changed() {
+				a.computeRoute()
+			}
+			nsHelp(c, nsLabel("保留默认路由", "Keep default route"), nsLabel("默认保留现有出口。取消勾选后，先添加并核对目标路由，再移除所选网卡的匹配默认路由。", "Keeps the current default route. If unchecked, verifies new routes before removing the matching default route."))
+			ui.Box(c).Width(colGap)
+			if ui.Checkbox(c, &a.Route.Persist, nsLabel("重启后保留", "Persistent")).FontSize(bodySize).Changed() {
+				a.computeRoute()
+			}
+			nsHelp(c, nsLabel("重启后保留", "Persistent"), nsLabel("重启后保留这些静态路由（route add … -p）。", "Keep added static routes after restarting Windows."))
+		})
+		if a.hasRouteInput() {
+			if !a.Route.KeepDefault {
+				routeRemovalWarning(c)
+			}
+			note(c, a.Route.Err)
 		}
-
-		formRow(c, "下一跳网关:", func() {
-			if monoField(c, &a.Route.Gateway, 220).Placeholder("192.168.1.1").Changed() {
-				a.computeRoute()
-			}
-		})
-		ui.Column(c).Gap(unit).Children(func() {
-			if ui.Checkbox(c, &a.Route.KeepDefault, "保留默认路由（不执行 route delete 0.0.0.0）").FontSize(bodySize).Changed() {
-				a.computeRoute()
-			}
-			if ui.Checkbox(c, &a.Route.Persist, "重启后保留这些静态路由（route add … -p）").FontSize(bodySize).Changed() {
-				a.computeRoute()
-			}
-		})
-		hint(c, "默认保留现有出口。取消勾选后，先添加并核对目标路由，再移除所选网卡的匹配默认路由。")
-		note(c, a.Route.Err)
 	})
 }
 
@@ -335,51 +334,66 @@ func (a *App) routeTablePanel(c *ui.Context) {
 	}
 	nsSection(c, "layers", "IPv4 路由表管理", nsLabel("查看、筛选路由表并删除单条静态或永久路由；删除时会按网卡接口定位并回读确认。", "View and filter the route table and delete a single static or persistent route; deletion targets the adapter interface and reads back to verify."), headerRight, func() {
 		if a.Route.ShowRawOutput {
+			if strings.TrimSpace(a.Route.Output) == "" {
+				toolEmpty(c, "layers", nsLabel("暂无路由表原文", "No raw output"), nsLabel("选择「刷新路由表」读取当前数据", "Refresh the routing table to load data"))
+				return
+			}
 			ui.Scroll(c).Grow(1).Background(colCodeBg).Radius(ctrlRadius).Padding(10).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
 					for _, line := range strings.Split(a.Route.Output, "\n") {
-						ui.Text(c, line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).SingleLine()
+						ui.Text(c, line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).Wrap()
 					}
 				})
 			})
 			return
 		}
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			searchField(c, &a.Route.Filter, "按目标网段、掩码、网关或接口筛选").Grow(1)
+			searchField(c, &a.Route.Filter, "按目标网段、掩码、网关或接口筛选").Grow(1).MinWidth(0)
 			ui.Checkbox(c, &a.Route.OnlyPersistent, "仅看永久路由").FontSize(bodySize)
-		})
-		ui.Row(c).Height(24).PaddingX(7).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "目标网段").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "子网掩码").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "网关").Width(130).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "网卡 / 接口").Grow(1).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "类型 / 跃点").Width(100).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Box(c).Width(60)
-		})
-		ui.Scroll(c).Grow(1).Children(func() {
-			if len(filtered) == 0 {
-				hint(c, "尚未加载路由表或没有匹配条目，请点击左下角「刷新路由表」。")
-				return
+			if strings.TrimSpace(a.Route.Filter) != "" || a.Route.OnlyPersistent {
+				quickChip(c, nsLabel("清除筛选", "Clear filters"), false, func() {
+					a.Route.Filter, a.Route.OnlyPersistent = "", false
+				})
 			}
-			ui.Column(c).Gap(4).Children(func() {
+		})
+		if len(filtered) == 0 {
+			switch {
+			case len(a.Route.Entries) > 0:
+				toolEmpty(c, "search", nsLabel("没有匹配的路由", "No matching routes"), nsLabel("修改条件或清除筛选", "Edit or clear the filters"))
+			case a.Route.TableAt.IsZero():
+				toolEmpty(c, "layers", nsLabel("尚未读取路由表", "Routing table not loaded"), nsLabel("选择「刷新路由表」读取 IPv4 路由", "Refresh the routing table to load IPv4 routes"))
+			default:
+				toolEmpty(c, "layers", nsLabel("未读取到 IPv4 路由条目", "No IPv4 routes found"), nsLabel("查看原始输出或重新刷新路由表", "Check raw output or refresh the table"))
+			}
+			return
+		}
+		ipW := max(float32(112), 9*hintSize)
+		const kindW, actionW = 100, 60
+		toolHead(c).Children(func() {
+			toolHeading(c, "目标网段", ipW)
+			toolHeading(c, "子网掩码", ipW)
+			toolHeading(c, "网关", ipW)
+			toolHeading(c, "网卡 / 接口", 0)
+			toolHeading(c, "类型 / 跃点", kindW)
+			toolHeading(c, "操作", actionW).TextAlign(ui.Center)
+		})
+		ui.Scroll(c).Grow(1).MarginEnd(-panelPad).Children(func() {
+			ui.Column(c).PaddingEnd(panelPad).Children(func() {
 				for i, entry := range filtered {
-					entry := entry
 					key := fmt.Sprintf("rt-%d-%s-%s-%v", i, entry.Dest, entry.Gateway, entry.Persistent)
-					ui.Row(c.Key(key)).Height(rowH).PaddingX(6).Gap(rowGap).AlignItems(ui.Center).
-						Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-						ui.Text(c, entry.Dest).Width(120).FontSize(hintSize).TextColor(colText).SingleLine()
-						ui.Text(c, entry.Mask).Width(120).FontSize(hintSize).TextColor(colText).SingleLine()
-						ui.Text(c, entry.Gateway).Width(130).FontSize(hintSize).TextColor(colLabel).SingleLine()
-						iface := a.routeInterfaceLabel(entry)
-						ui.Text(c, iface).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(iface)
-						ui.Box(c).Width(100).Children(func() {
+					toolDataRow(c.Key(key)).Children(func() {
+						longNameText(c, entry.Dest, monoFont, hintSize, colText).Width(ipW).Shrink(0)
+						longNameText(c, entry.Mask, monoFont, hintSize, colText).Width(ipW).Shrink(0)
+						longNameText(c, entry.Gateway, monoFont, hintSize, colLabel).Width(ipW).Shrink(0)
+						longNameText(c, a.routeInterfaceLabel(entry), "", hintSize, colTextMuted).Grow(1)
+						ui.Box(c).Width(kindW).Shrink(0).Children(func() {
 							if entry.Persistent {
 								pill(c, "永久  "+entry.Metric, colInfo, colInfoBg, colInfoBorder)
 							} else {
 								ui.Text(c, "活动  "+entry.Metric).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 							}
 						})
-						ui.Button(c, "删除").Size(60, rowH-6).FontSize(hintSize).TextColor(colDanger).
+						ui.Button(c, "删除").Size(actionW, rowH-4).FontSize(hintSize).TextColor(colDanger).
 							Disabled(a.busyNow()).OnClick(func() {
 							a.deleteRouteEntry(entry)
 						})

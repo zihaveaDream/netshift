@@ -410,6 +410,7 @@ type DHCPHistoryState struct {
 	// Display and edit state of the enhanced history (schema 2).
 	MergeSameConfig bool   // 合并同配置展示: one row per adapter identity + lease configuration
 	FavoritesOnly   bool   // 只看收藏
+	detailKey       string // 展开的租约详情跟随记录，不随筛选后的行号移动。
 	NoteEditKey     string // Key of the record whose note is being edited
 	NoteText        string // the note editor's draft
 	PendingExport   string // the chosen export file waiting for overwrite confirmation

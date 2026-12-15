@@ -168,7 +168,9 @@ func (a *App) snapshotPageView(c *ui.Context, embedded bool) {
 				button(c, tr("snapshot.keep_all"), 96, func() { a.keepAllSnapshots() }).Disabled(a.busyNow())
 			}
 			ui.Spacer(c).Grow(1)
-			if embedded {
+			if embedded && a.work.toolHistory {
+				button(c, nsLabel("返回工具箱", "Back to toolbox"), 0, a.openToolbox)
+			} else if embedded {
 				button(c, nsLabel("返回网络配置", "Back to network"), 0, a.showNetworkPage)
 			} else {
 				button(c, tr("common.close"), 84, func() { a.closeWindow("snapshots") })
@@ -379,20 +381,15 @@ func (a *App) snapshotTimelinePanel(c *ui.Context, histories []*model.AdapterHis
 			pill(c, fmt.Sprintf(nsLabel("筛选出 %d 条", "%d matched"), len(rows)), colInfo, colInfoBg, colInfoBorder)
 			quickChip(c, nsLabel("清除筛选", "Clear filters"), false, func() {
 				a.Snap.Query, a.Snap.Adapter, a.Snap.Location = "", snapshotFilterAllAdapters, snapshotFilterAllLocations
+				a.Snap.Page = 0
 			})
-		}
-		if pages > 1 {
-			quickChip(c, nsLabel("‹ 上一页", "‹ Prev"), a.Snap.Page == 0, func() { a.Snap.Page-- })
-			pill(c, fmt.Sprintf(nsLabel("第 %d / %d 页", "Page %d / %d"), a.Snap.Page+1, pages), colTextMuted, colSurfaceSubtle, colBorderSoft)
-			quickChip(c, nsLabel("下一页 ›", "Next ›"), a.Snap.Page >= pages-1, func() { a.Snap.Page++ })
-			quickChip(c, nsLabel("末页", "Last"), a.Snap.Page >= pages-1, func() { a.Snap.Page = pages - 1 })
 		}
 	}
 	var right func()
-	if !narrow {
+	if filtered {
 		right = headerRight
 	}
-	filterLabel := nsLabel("筛选记录:", "Filter:")
+	filterLabel := nsLabel("筛选记录：", "Filter:")
 	searchHint := nsLabel("搜索网卡、地址或备注", "Search adapters, addresses or notes")
 	nsSection(c, "history", tr("snapshot.history.title"), help, right, func() {
 		if narrow {
@@ -406,9 +403,9 @@ func (a *App) snapshotTimelinePanel(c *ui.Context, histories []*model.AdapterHis
 				ui.Select(c, &a.Snap.Location, a.snapshotLocationOptions(histories)).Grow(1).Height(rowH - 2).FontSize(bodySize)
 			})
 		} else {
-			formRow(c, filterLabel, func() {
+			toolFormRow(c, filterLabel, func() {
 				c.Key("snapshot-search")
-				searchField(c, &a.Snap.Query, searchHint).Grow(1)
+				searchField(c, &a.Snap.Query, searchHint).Grow(1).MinWidth(0)
 				c.Key("snapshot-adapter-filter")
 				ui.Select(c, &a.Snap.Adapter, a.snapshotAdapterOptions(histories)).Width(localeWidth(188, 200)).Height(rowH - 2).FontSize(bodySize)
 				c.Key("snapshot-location-filter")
@@ -418,29 +415,26 @@ func (a *App) snapshotTimelinePanel(c *ui.Context, histories []*model.AdapterHis
 		if err := a.SnapshotErr(); err != "" {
 			note(c, err)
 		}
-		if narrow && (filtered || pages > 1) {
-			ui.ScrollHorizontal(c).Key("snapshot-header-controls").Gap(6).AlignItems(ui.Center).Children(headerRight)
-		}
+		toolPager(c, &a.Snap.Page, pages)
 		table := func() {
-			ui.Row(c).Height(30).PaddingX(9).Gap(8).AlignItems(ui.Center).Background(colSurfaceSubtle).Radius(ctrlRadius).Children(func() {
-				headerCell := func(label string, width float32) {
-					ui.Text(c, label).Width(width).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine().Ellipsis("…")
-				}
-				headerCell(nsLabel("时间", "Time"), colTime)
-				headerCell(nsLabel("网卡", "Adapter"), colIf)
-				ui.Text(c, nsLabel("变更前 → 变更后", "Before → After")).MinWidth(0).Grow(1).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
-				ui.Text(c, nsLabel("结果", "Result")).Width(colResult).TextAlign(ui.Center).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
+			toolHead(c).PaddingX(9).Gap(8).Children(func() {
+				toolHeading(c, nsLabel("时间", "Time"), colTime)
+				toolHeading(c, nsLabel("网卡", "Adapter"), colIf)
+				toolHeading(c, nsLabel("变更前 → 变更后", "Before → After"), 0)
+				toolHeading(c, nsLabel("结果", "Result"), colResult).TextAlign(ui.Center)
 				if !stackActions {
-					headerCell(nsLabel("操作", "Actions"), colAction)
+					toolHeading(c, nsLabel("操作", "Actions"), colAction).TextAlign(ui.Center)
 				}
 			})
 			switch {
-			case len(rows) == 0 && len(histories) == 0:
-				ui.Column(c).PaddingY(14).Gap(4).Children(func() {
-					hint(c, nsLabel("暂无配置历史", "No configuration history yet"))
-				})
+			case len(rows) == 0 && a.SnapshotErr() != "":
+				// 读取失败时保留上方的具体原因，避免误报空历史。
+			case len(rows) == 0 && (len(histories) == 0 || !filtered):
+				toolEmpty(c, "history", nsLabel("暂无配置历史", "No configuration history yet"),
+					nsLabel("修改网络配置前，当前设置会自动保存到这里", "Current settings are saved here before configuration changes"))
 			case len(rows) == 0:
-				hint(c, nsLabel("没有匹配当前筛选条件的记录。", "No records match the current filters."))
+				toolEmpty(c, "search", nsLabel("没有匹配当前筛选条件的记录。", "No records match the current filters."),
+					nsLabel("修改条件或清除筛选", "Edit or clear the filters"))
 			default:
 				ui.Column(c).Gap(6).Children(func() {
 					for _, row := range rows[start:end] {
@@ -472,18 +466,21 @@ func (a *App) snapshotAdapterOptions(histories []*model.AdapterHistory) []string
 func (a *App) snapshotRowView(c *ui.Context, row snapshotRow, colTime, colIf, colResult, colAction float32, stackActions bool) {
 	rec := row.rec
 	now := a.clock()
-	bg := colSurfaceSubtle
+	bg := colSurface
 	bdr := colBorderSoft
 	if rec.Important() {
 		bg = colSurface.Mix(colWarnBg, 0.44)
 	}
 	if a.Snap.Selected == rec.ID {
+		if !rec.Important() {
+			bg = colAccentSoft
+		}
 		bdr = colAccent
 	}
 	info := func() {
 		ui.Column(c).Width(colTime).MinWidth(0).Gap(2).Children(func() {
 			at := rec.At.Format("2006-01-02 15:04:05")
-			ui.Text(c, at).FontSize(hintSize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(at)
+			longNameText(c, at, monoFont, hintSize, colText)
 			longNameText(c, emptyDash(rec.Source), "", hintSize, colTextMuted)
 		})
 		ui.Column(c).Width(colIf).MinWidth(0).Gap(2).Children(func() {
@@ -533,11 +530,11 @@ func (a *App) snapshotRowView(c *ui.Context, row snapshotRow, colTime, colIf, co
 		ui.Row(c).MinHeight(48).Gap(8).AlignItems(ui.Center).Children(func() {
 			info()
 			if !stackActions {
-				ui.Row(c).Width(colAction).Gap(5).AlignItems(ui.Center).Children(actions)
+				ui.Row(c).Width(colAction).Gap(5).Center().Children(actions)
 			}
 		})
 		if stackActions {
-			ui.ScrollHorizontal(c.Key("snap-actions:" + rec.ID)).Height(32).Gap(4).AlignItems(ui.Center).Children(actions)
+			ui.Row(c.Key("snap-actions:" + rec.ID)).MinHeight(32).Wrap().Gap(4).AlignItems(ui.Center).Justify(ui.End).Children(actions)
 		}
 	})
 	if rec.ID == a.Snap.PlanID {

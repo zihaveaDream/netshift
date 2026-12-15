@@ -4,12 +4,121 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netshift/internal/hostsys"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 )
+
+// 用空窗口句柄记录关闭请求，离线验证快捷键，不启动系统窗口或网络任务。
+func TestToolWindowEscape(t *testing.T) {
+	for _, key := range []string{"advanced", "quickfill", "about", "ping", "diag", "overview", "subnet", "route", "route-wizard", "dhcp-history", "environments", "transfer", "sysnet", "ipv6", "appearance", "log"} {
+		t.Run(key, func(t *testing.T) {
+			app := newLayoutApp(t)
+			app.wins = map[string]*mygo.Window{key: nil, "other": nil}
+			cancelled := false
+			app.Ping.cancel = func() { cancelled = true }
+			draft := "draft"
+			view := func(c *ui.Context) {
+				ui.TextInput(c, &draft).AutoFocus()
+			}
+			switch key {
+			case "advanced":
+				view = app.AdvancedView
+			case "quickfill":
+				view = app.QuickFillView
+			case "about":
+				view = app.AboutView
+			}
+			tt := ui.NewTester(app.childWindowContent(key, view), 760, 720)
+			tt.Key(ui.Shift, ui.KeyEscape)
+			if _, ok := app.wins[key]; !ok {
+				t.Fatal("带修饰键的 Esc 误关工具")
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if _, ok := app.wins[key]; ok {
+				t.Fatal("Esc 未关闭当前工具")
+			}
+			if _, ok := app.wins["other"]; !ok || draft != "draft" || cancelled != (key == "ping") {
+				t.Fatal("关闭流程影响其他窗口、输入内容或任务")
+			}
+		})
+	}
+}
+
+func TestToolWindowEscapePriority(t *testing.T) {
+	app := newLayoutApp(t)
+	app.wins = map[string]*mygo.Window{"log": nil, "route": nil}
+	app.Log.ConfirmRotation = true
+	tt := ui.NewTester(app.childWindowContent("log", app.LogView), 740, 540)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["log"]; !ok || app.Log.ConfirmRotation {
+		t.Fatal("第一次 Esc 应只取消确认框")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["log"]; ok {
+		t.Fatal("第二次 Esc 未关闭日志窗口")
+	}
+	query := "adapter"
+	tt = ui.NewTester(app.childWindowContent("route", func(c *ui.Context) {
+		ui.SearchField(c, &query).AutoFocus()
+	}), 480, 260)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["route"]; !ok || query != "" {
+		t.Fatal("第一次 Esc 应只清空聚焦的搜索框")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["route"]; ok {
+		t.Fatal("第二次 Esc 未关闭工具窗口")
+	}
+}
+
+func TestToolWindowEscapeOverlay(t *testing.T) {
+	resetLocaleForTest(t)
+	app := newLayoutApp(t)
+	app.wins = map[string]*mygo.Window{"sysnet": nil}
+	choice := "选项一"
+	tt := ui.NewTester(app.childWindowContent("sysnet", func(c *ui.Context) {
+		useTheme(c)
+		ui.Column(c).Padding(24).Gap(16).Children(func() {
+			ui.Select(c, &choice, []string{"选项一", "选项二"})
+			nsHelp(c, "工具", "工具提示正文")
+		})
+	}), 480, 300)
+	if err := tt.Click(choice); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("选项二") {
+		t.Fatal("下拉列表未展开")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["sysnet"]; !ok || tt.HasText("选项二") || choice != "选项一" {
+		t.Fatal("Esc 应只收起下拉列表并保留原选择")
+	}
+	hoverHelp(t, tt, "工具说明")
+	if !tt.HasText("工具提示正文") {
+		t.Fatal("帮助提示未显示")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["sysnet"]; !ok || tt.HasText("工具提示正文") {
+		t.Fatal("Esc 应只关闭帮助提示")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := app.wins["sysnet"]; ok {
+		t.Fatal("关闭提示后再次按 Esc 未退出工具")
+	}
+}
 
 func keyboardTestProfiles() []model.Profile {
 	return []model.Profile{

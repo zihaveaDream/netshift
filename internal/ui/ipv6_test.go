@@ -267,6 +267,14 @@ func TestIPv6PreviewConfirmApplyVerifyAndRecord(t *testing.T) {
 		}
 	}
 
+	beforeDNS := app.IPv6.DNSServers
+	app.IPv6.DNSServers = "2001:db8::88"
+	tt.Frame()
+	if !tt.HasText("上次预览已失效") || tt.HasText("4 项待确认") {
+		t.Error("DNS 草稿修改后仍显示旧计划")
+	}
+	app.IPv6.DNSServers = beforeDNS
+	tt.Frame()
 	// Confirm asks in a dialog; cancelling writes nothing.
 	if err := tt.Click("确认并应用"); err != nil {
 		t.Fatal(err)

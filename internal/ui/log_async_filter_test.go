@@ -34,7 +34,7 @@ func TestLogFilterViewAndCopyShown(t *testing.T) {
 	app.Log.FilterDate = "2026-12-15"
 	app.Log.FilterAdapter = "以太网"
 	tt := ui.NewTester(app.LogView, 740, 540)
-	for _, want := range []string{"2026-12-15 12:00:00", "现场分流", "筛选出 1 / 3 条", "筛选:"} {
+	for _, want := range []string{"2026-12-15 12:00:00", "现场分流", "筛选出 1 / 3 条", "筛选：", "导出全部匹配记录"} {
 		if !tt.HasText(want) {
 			t.Errorf("filtered view missing %q: %v", want, tt.Texts()[:6])
 		}
@@ -63,7 +63,7 @@ func TestLogFilterViewAndCopyShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("2026-12-14 10:00:00") || !tt.HasText("WLAN") || !tt.HasText("现场分流") {
+	if !tt.HasText("2026-12-14 10:00:00") || !tt.HasText("WLAN") || !tt.HasText("现场分流") || !tt.HasText("导出完整日志") {
 		t.Errorf("clear filter did not restore all entries")
 	}
 	// No match yields an explicit empty note instead of copying stale data.

@@ -26,9 +26,7 @@ func blockDHCPHistoryTmp(t *testing.T, app *App) string {
 	return tmp
 }
 
-// TestDHCPHistoryRowShowsLeaseSummaryAndUnknown checks the enhanced row: the
-// acquisition summary, DHCP server and expiry (未知 shown explicitly when
-// the record does not carry them), GUID, note, favorite and all actions.
+// 摘要行保留高频操作。展开后显示完整的获取时间、租约与网卡信息。
 func TestDHCPHistoryRowShowsLeaseSummaryAndUnknown(t *testing.T) {
 	app := newTestApp(t)
 	base := time.Date(2026, 12, 14, 8, 0, 0, 0, time.Local)
@@ -41,12 +39,7 @@ func TestDHCPHistoryRowShowsLeaseSummaryAndUnknown(t *testing.T) {
 	}
 	tt := ui.NewTester(app.DHCPHistoryView, 920, 700)
 	for _, want := range []string{
-		"首次 2026-12-14 08:00:00  最近 2026-12-14 10:00:00  共 3 次",
-		"DHCP 服务器: 192.168.1.254  租约到期: 2026-12-15 08:00:00",
-		"GUID: G-1  备注: 会议室临时",
-		"GUID: 未记录（旧记录按网卡名关联）  备注: -",
-		"DHCP 服务器: 未知  租约到期: 未知",
-		"首次 2026-12-14 08:00:00  最近 2026-12-14 08:00:00  共 1 次",
+		"2026-12-14", "10:00:00", "共 3 次", "备注：会议室临时", "DNS +1",
 		"收藏 1 条（不参与裁剪）", "取消收藏", "备注", "存为方案", "填入静态", "复制", "删除",
 	} {
 		if !tt.HasText(want) {
@@ -56,6 +49,32 @@ func TestDHCPHistoryRowShowsLeaseSummaryAndUnknown(t *testing.T) {
 	// The favorite row offers 取消收藏 and the other row 收藏.
 	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "\n收藏\n"); got == 0 && !tt.HasText("收藏") {
 		t.Error("the non-favorite row has no 收藏 action")
+	}
+	if tt.HasText("GUID：") || tt.HasText("租约到期") || tt.HasText("未知") {
+		t.Fatal("收起时不应重复显示租约和缺失字段")
+	}
+	toggle := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	toggle("展开租约详情 192.168.1.33")
+	for _, value := range []string{"首次获取", "2026-12-14 08:00:00", "最近获取", "2026-12-14 10:00:00", "获取次数", "3",
+		"DHCP 服务器", "192.168.1.254", "租约到期", "2026-12-15 08:00:00", "GUID：G-1", "备注：会议室临时", "DNS：223.5.5.5, 114.114.114.114, 1.1.1.1"} {
+		if _, ok := tt.Find(value); !ok {
+			t.Errorf("展开后缺少 %q", value)
+		}
+	}
+	toggle("展开租约详情 10.20.30.40")
+	if tt.HasText("GUID：G-1") || !tt.HasText("GUID：未记录（旧记录按网卡名关联）") ||
+		strings.Count(strings.Join(tt.Texts(), "\n"), "未知") != 2 || !tt.HasText("2026-12-14 08:00:00") {
+		t.Fatalf("切换详情后未正确显示旧记录：%v", tt.Texts())
+	}
+	toggle("收起租约详情 10.20.30.40")
+	if tt.HasText("租约到期") || app.DHCPHist.detailKey != "" {
+		t.Error("收起详情后仍显示租约数据")
 	}
 }
 
@@ -167,7 +186,7 @@ func TestDHCPHistoryNoteEditPersistsAndRollsBack(t *testing.T) {
 		t.Errorf("note not persisted: %+v", loaded.Entries)
 	}
 	tt.Frame()
-	if !tt.HasText("备注: 新备注") {
+	if !tt.HasText("备注：新备注") {
 		t.Errorf("the row does not show the saved note: %v", tt.Texts())
 	}
 	// Cancel: the draft is dropped and nothing changes.
@@ -234,11 +253,13 @@ func TestDHCPHistoryMergeAndFilters(t *testing.T) {
 	if !tt.HasText("筛选出 5 条，合并为 3 组") {
 		t.Errorf("merged header = %v", tt.Texts())
 	}
-	if !tt.HasText("首次 2026-12-14 08:00:00  最近 2026-12-14 08:04:00  共 3 次") {
+	if !tt.HasText("共 3 次") {
 		t.Errorf("merged summary missing: %v", tt.Texts())
 	}
-	if !tt.HasText("首次 2026-12-14 08:03:00  最近 2026-12-14 08:03:00  共 1 次") {
-		t.Errorf("same-name replacement merged with the old adapter: %v", tt.Texts())
+	groups := app.filteredDHCPHistory()
+	if len(groups) != 3 || dhcpSummaryText(groups[0]) != "首次 2026-12-14 08:00:00  最近 2026-12-14 08:04:00  共 3 次" ||
+		dhcpSummaryText(groups[1]) != "首次 2026-12-14 08:03:00  最近 2026-12-14 08:03:00  共 1 次" {
+		t.Errorf("same-name replacement merged with the old adapter: %v", groups)
 	}
 	// Search still covers the new fields; the filter narrows to the renamed
 	// adapter's GUID identity, including its old name.

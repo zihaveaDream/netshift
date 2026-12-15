@@ -29,7 +29,7 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 		"The data directory stores profiles, settings, lease history, environments and snapshots. Migration copies on next launch and switches only after verification; original files are kept.")
 	nsSection(c, "box", tr("data.title"), help, nil, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, mode).FontSize(hintSize).FontWeight(weightMedium).TextColor(colLabel).Shrink(0)
+			pill(c, mode, colInfo, colInfoBg, colInfoBorder).Shrink(0)
 			longNameText(c, loc.Dir, monoFont, hintSize, colText).Grow(1)
 		})
 		if loc.Problem != "" {
@@ -42,7 +42,7 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 			hint(c, "下次启动时迁移至："+loc.UserDir)
 		}
 		ui.Row(c).Wrap().Gap(rowGap).Children(func() {
-			button(c, tr("data.open"), localeWidth(136, 170), func() {
+			button(c, tr("data.open"), localeWidth(166, 204), func() {
 				st, err := os.Stat(a.store.Dir)
 				if os.IsNotExist(err) {
 					a.setStatus("数据目录将在首次保存时创建")
@@ -62,7 +62,7 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 			})
 			if loc.UserDir != "" && strings.EqualFold(loc.Dir, a.store.Dir) && !strings.EqualFold(loc.UserDir, loc.Dir) {
 				if loc.Pending {
-					button(c, tr("data.cancel"), localeWidth(150, 170), func() { a.changeMigration(false) }).Disabled(a.busyNow())
+					button(c, tr("data.cancel"), localeWidth(166, 204), func() { a.changeMigration(false) }).Disabled(a.busyNow())
 				} else {
 					button(c, tr("data.move"), localeWidth(166, 204), func() { a.confirmDataMove = true }).Disabled(a.busyNow())
 				}

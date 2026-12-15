@@ -460,6 +460,10 @@ func applyAppearanceTokens(settings model.AppearanceSettings, systemDark, system
 	applyLayoutTokens(settings)
 	applyWeightTokens(settings, p)
 	activeFontFamily = appFontFamily(settings)
+	activeAddressFont = activeFontFamily
+	if settings.EffectiveFont() == model.AppearanceFontSystem {
+		activeAddressFont = monoFont
+	}
 	cachedTheme = buildAppTheme()
 	return p
 }
@@ -515,6 +519,7 @@ func applyPalette(p appearancePalette) {
 // initial values are the default light standard appearance.
 var activePalette = lightAppearancePalette()
 var activeFontFamily = appFontFamily(model.AppearanceSettings{})
+var activeAddressFont = monoFont
 
 func init() {
 	applyPalette(activePalette)

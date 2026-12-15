@@ -267,6 +267,23 @@ func TestTransferImportPreviewApplyProtectionAndConsistency(t *testing.T) {
 			t.Errorf("preview UI missing %q: %v", want, tt.Texts())
 		}
 	}
+	// 预览只属于当时的文件与身份选项。还原输入后保留用户的逐项选择。
+	app.Transfer.ImportPath = backupPath + ".other"
+	tt.Frame()
+	if tt.HasText("确认写入方案库") || !tt.HasText("请重新预览") {
+		t.Error("更换备份路径后仍可确认旧预览")
+	}
+	app.Transfer.ImportPath = backupPath
+	app.Transfer.IncludeImportIdentity = !app.Transfer.IncludeImportIdentity
+	tt.Frame()
+	if tt.HasText("确认写入方案库") || !tt.HasText("请重新预览") {
+		t.Error("更换身份选项后仍可确认旧预览")
+	}
+	app.Transfer.IncludeImportIdentity = app.Transfer.ImportOptions.IncludeIdentity
+	tt.Frame()
+	if !tt.HasText("确认写入方案库") {
+		t.Error("还原输入后预览未恢复")
+	}
 	// Defaults: conflict skipped, identity stripped, GUID mapped only when chosen.
 	preview := app.Transfer.ImportPreview
 	if len(preview.Items) != 2 || preview.Items[0].Action != store.ImportActionSkip || preview.Items[0].ExistingName != "办公室" {

@@ -295,7 +295,7 @@ func TestSubnetLayoutSmallWindowAndLargeFont(t *testing.T) {
 	for _, width := range []int{460, 620, 680} {
 		tt := ui.NewTester(app.SubnetView, width, 1000)
 		for _, label := range []string{
-			"IP / CIDR:", "子网掩码:", "计算结果", "拆分网段", "转换为 CIDR", "记录当前计算",
+			"IP / CIDR：", "子网掩码：", "计算结果", "拆分网段", "转换为 CIDR", "记录当前计算",
 			"填入主界面掩码", "复制主机范围", "退出到主界面",
 		} {
 			r := bounds(t, tt, label)

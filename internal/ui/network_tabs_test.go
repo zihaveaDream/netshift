@@ -116,6 +116,18 @@ func TestWorkspaceInlineNavigationPaths(t *testing.T) {
 	}
 	click("工具箱", pageToolbox)
 	click(tr("toolbox.snapshots.title"), pageSnapshots)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.work.page != pageToolbox {
+		t.Fatal("从工具箱打开历史后，Esc 应返回工具箱")
+	}
+	click("配置历史", pageSnapshots)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.work.page != pageNetwork {
+		t.Fatal("从导航栏切换到历史后，Esc 应返回网络配置")
+	}
+	click("工具箱", pageToolbox)
 	click("网络配置", pageNetwork)
 	tt.Key(ui.Cmd, ui.KeyS)
 	tt.Frame()
@@ -248,13 +260,13 @@ func TestNetworkTabsSwitchWithinMainWindow(t *testing.T) {
 	}
 
 	networkPresent := []string{"当前配置", tr("main.ipv4.title"), "IP 地址分配"}
-	networkAbsent := []string{tr("presets.list.title"), tr("presets.editor.title"), "筛选记录:", tr("toolbox.ping.title")}
+	networkAbsent := []string{tr("presets.list.title"), tr("presets.editor.title"), "筛选记录：", tr("toolbox.ping.title")}
 	presetsPresent := []string{tr("presets.list.title"), tr("presets.editor.title")}
-	presetsAbsent := []string{tr("main.ipv4.title"), "筛选记录:", tr("toolbox.ping.title")}
-	snapshotsPresent := []string{tr("snapshot.history.title"), "筛选记录:", "变更前 → 变更后", "筛选保留", "192.168.1.77"}
+	presetsAbsent := []string{tr("main.ipv4.title"), "筛选记录：", tr("toolbox.ping.title")}
+	snapshotsPresent := []string{tr("snapshot.history.title"), "筛选记录：", "变更前 → 变更后", "筛选保留", "192.168.1.77"}
 	snapshotsAbsent := []string{tr("main.ipv4.title"), tr("presets.list.title"), tr("toolbox.ping.title"), "不应显示", "10.9.9.9"}
 	toolboxPresent := []string{tr("toolbox.ping.title"), tr("toolbox.overview.title"), tr("toolbox.diag.title")}
-	toolboxAbsent := []string{tr("main.ipv4.title"), tr("presets.list.title"), "筛选记录:"}
+	toolboxAbsent := []string{tr("main.ipv4.title"), tr("presets.list.title"), "筛选记录："}
 
 	tabsAssertPage(t, app, tt, width, pageNetwork, networkPresent, networkAbsent)
 	if tt.HasText("筛选保留") || tt.HasText("不应显示") {
@@ -439,7 +451,7 @@ func TestNetworkTabsSmallWidthReachable(t *testing.T) {
 	}{
 		{"network", nsLabel("网络配置", "Network"), pageNetwork, []string{tr("main.ipv4.title"), "预览变更"}},
 		{"presets", nsLabel("预设方案", "Profiles"), pagePresets, []string{tr("presets.list.title"), tr("presets.editor.title")}},
-		{"snapshots", nsLabel("配置历史", "History"), pageSnapshots, []string{"筛选记录:", "变更前 → 变更后", "另存预设"}},
+		{"snapshots", nsLabel("配置历史", "History"), pageSnapshots, []string{"筛选记录：", "变更前 → 变更后", "另存预设"}},
 		{"toolbox", nsLabel("工具箱", "Toolbox"), pageToolbox, []string{tr("toolbox.overview.title"), tr("toolbox.diag.title")}},
 	}
 	for _, tc := range cases {

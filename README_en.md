@@ -34,7 +34,7 @@
 - **Physical-First Sorting & One-Click Virtual/VPN Filter**: Combines registry driver `Characteristics` (`NCF_PHYSICAL`/`NCF_VIRTUAL`), `IfType`, and driver/name rules to accurately classify physical Wi-Fi, physical Ethernet, VPN/tunnel, and virtual adapters. Hides virtual/VPN adapters by default and prioritizes connected Wi-Fi and physical Ethernet first, with a one-click toggle and confirmation dialog to include or re-hide virtual/VPN adapters on demand.
 - **Preflight and rollback**: Check for static IP conflicts using ARP and ICMP. NetShift snapshots the adapter before writing. Compare the current and proposed values before confirming a rollback.
 - **Multi-Site Presets, DHCP History & Multi-Subnet Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS; automatically tracks **DHCP Lease History** per NIC (defaults to 50 entries, configurable to any higher limit or unlimited, with one-click fill to static IP); built-in **Split Routing** supports selecting **multiple target subnets at once** (e.g. `10.0.0.0/8` + `172.16.0.0/12`) plus custom CIDR additions, direct-subnet detection, live command preview, and structured IPv4 route filtering & deletion.
-- **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (click any free host to fill it directly into the main static IP form), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
+- **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (fill the selected address into the main draft), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
 - **System tray**: View the active adapter, choose a pinned, matching, recent or frequently used preset, preview an environment switch, or restore DHCP.
 - **Appearance**: The default is a system sans-serif font with monospaced address fields. Choose a theme, accent color, weight, font size and layout density.
 - **Legacy Migration & Mojibake-Free Encoding**: Built-in unified text decoder (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE BOM`, `GBK/CP936`, and mixed-encoding lines) keeps Chinese text clean across `ip.dat` (saved with UTF-8 BOM for older Win10 Notepad safety), `ip_history.txt`, `network_config.log`, and system `hosts`.
@@ -91,7 +91,7 @@ The [empty profile list](docs/images/presets-empty-ui7-v0.2.0.png) shows a cente
 
 ### Network Diagnostics, C-Class Ping & Subnet Calculator
 
-| Connectivity Diagnostics (Gateway / DNS / Internet / TCP) | C-Class Ping Scanner (Fill Free IP to Main Form) |
+| Connectivity Diagnostics (Gateway / DNS / Internet / TCP) | C-Class Ping Scanner (Fill Selected Address into Draft) |
 | :---: | :---: |
 | <img src="docs/images/diag.png" alt="Connectivity Diagnostics" width="430" /> | <img src="docs/images/ping.png" alt="C-Class Ping Scanner" width="430" /> |
 
@@ -141,22 +141,26 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 
 ### Toolbox
 
+An **Open** label marks a tool with an existing window. Select Proxy & Hosts, Network environments, Appearance & windows or Subnet calculator again to resume editing in that window.
+
+Press `Esc` to close any NetShift child window, including Advanced, Quick Fill and About. Dialogs, drop-downs, tooltips and focused search fields with text handle `Esc` first. If you opened Configuration history from Toolbox, `Esc` returns to Toolbox. Windows Network Connections uses the system’s own shortcuts.
+
 | Utility | Highlights |
 |---|---|
 | **Adapter overview** | Inspect addresses, gateways, DNS, metrics and the default route. Favorite, compare, or double-click to edit an adapter. The split-routing wizard is available in the routing window. |
 | **Network environments** | Open Toolbox to coordinate adapters, split routes and proxy settings. Environments are saved independently of single-adapter profiles. On quit, keep a loaded active environment or restore the original values. |
 | **Configuration history and recovery** | Snapshots in `snapshots/` are grouped by adapter GUID. Compare changes, annotate or lock records, save a preset, and set timed or session-only changes. Keep, extend or restore while the app is running. After a restart, unfinished plans await your decision. |
-| **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / offline / pending), hover RTT tooltip, click-to-reprobe single host, one-click **Set as Static IP**, and copy all online IPs |
+| **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / no response / pending), hover RTT tooltip, single-host retest and copying online addresses. **Fill static IP** updates the main draft. No response leaves address occupancy unknown. |
 | **Connectivity Diagnostics** | Concurrent checks for Default Gateway (ICMP), DNS resolution, and Public Internet (ICMP with automatic TCP:53 fallback); custom host + TCP port tester with quick chips for `22 / 80 / 443 / 445 / 3306 / 3389` |
-| **Subnet Mask Calculator** | Link IP, CIDR and mask inputs, check address membership and subnet relationships, merge adjacent siblings or convert a range to CIDRs. Split into up to 256 subnets, 32 per page. Keep 12 recent entries. Filling the main form changes only its mask. |
-| **Intranet Split Routing** | Keeps the default route by default. Select multiple subnets or enter custom CIDRs, optionally persist routes, and review the plan. NetShift checks the adapter and routing table, skips existing and directly connected routes, and verifies additions before any requested removal of the selected adapter’s matching default route. Undo the last split, filter and remove individual routes, or view and copy the raw table. |
-| **DHCP Lease History** | Automatically records valid DHCP IP/mask/gateway/DNS leases per NIC into `dhcp_history.json` (defaults to 50 entries; configurable to any positive number or unlimited); supports search, per-adapter filtering, manual capture, one-click fill into the static IP form, single/all copy, and confirmed clear |
-| **Proxy & Hosts Manager** | Review per-user WinINet and machine-wide WinHTTP separately. Manage schemes, exceptions, user PAC and account-bound restore points. Preview Hosts edits, toggle project groups and identify duplicates. File changes and DNS cache refresh are reported separately. |
+| **Subnet Mask Calculator** | Link IP, CIDR and mask inputs, check address membership and subnet relationships, merge adjacent siblings or convert a range to CIDRs. Split into up to 256 subnets, 32 per page. Keep 12 recent entries. Click a result to copy its value. Filling the main form changes only its mask. |
+| **Intranet Split Routing** | Select networks or add a custom CIDR. Hover to see the mask. Scroll within the selection list when it contains more than three networks. Enter the next hop and choose whether to keep routes after restarting. NetShift keeps the default route unless you clear that option, checks the adapter and routing table, skips existing and directly connected routes, and verifies additions before removing the matching default route. Undo the last split, filter and remove individual routes, or view and copy the raw table. |
+| **DHCP Lease History** | Review the adapter, IPv4 address, mask, gateway and DNS for each lease. Expand a row to see acquisition times and count, DHCP server, expiration and adapter identity. Search, filter, capture, fill, copy, favorite, annotate or save as a profile. Records are stored in `dhcp_history.json` with a default limit of 50, adjustable to any positive integer or unlimited. |
+| **Proxy & Hosts Manager** | Review per-user WinINet and machine-wide WinHTTP separately. Manage schemes, exceptions, user PAC and account-bound restore points. Preview Hosts edits, toggle project groups and identify duplicates. Group actions include mappings hidden by the search filter. File changes and DNS cache refresh are reported separately. |
 | **Backup and import** | Export profiles or sites to local JSON, optionally archiving preferences, DHCP history and named environments. Verify the checksum, preview conflicts, choose skip, overwrite or rename, and rebind source GUIDs to local adapters. Only the profile library is imported. Hostname, workgroup and MAC are excluded by default. |
 | **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, accent colors, weights, fonts, text size and layout density. Saved positions adapt to the available displays. |
 | **Local network status** | The diagnostics window separates the selected adapter’s IPv4 addresses, APIPA, DNS source and last configuration record from the system default route. Refresh the route reading on demand. |
 | **IPv6 addresses and DNS** | Read the selected adapter’s addresses, prefixes, origins, scopes, gateways and DNS. Preview manual address and DNS changes, save a recovery record in `ipv6_restore/` and verify changes. Recovery leaves unrelated changes intact. |
-| **Operation Log** | Starts with the last 300 lines of `network_config.log`. File export streams the entire log using the current filters. Clear filters to export all entries. Copying the whole log to the clipboard has a 64 MiB limit. Optional rotation applies to the current session and is off by default. |
+| **Operation Log** | Starts with the last 300 lines of `network_config.log`. Copy shown uses the loaded results. Export all matches searches the entire log. Clear filters to export all entries. Copying the whole log to the clipboard has a 64 MiB limit. Optional rotation applies to the current session and is off by default. |
 
 ---
 

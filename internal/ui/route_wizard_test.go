@@ -437,14 +437,14 @@ func TestRouteWizardRoleSelectionAndNarrowLayout(t *testing.T) {
 	app.Wizard.Err = ""
 	app.Wizard.Targets = []routing.Target{{Net: "10.0.0.0", Mask: "255.0.0.0"}}
 	tt := ui.NewTester(app.RouteWizardView, 760, 620)
-	for _, want := range []string{"内网分流向导", "1 选择网卡与网段", "下一步：核对精确计划"} {
+	for _, want := range []string{"内网分流向导", "① 选择网卡与网段", "② 核对精确计划", "③ 执行结果", "① 选择互联网卡与业务卡", "② 选择内网业务网段", "③ 命名组合", "下一步：核对精确计划"} {
 		if !tt.HasText(want) {
 			t.Errorf("narrow wizard step 0 missing %q", want)
 		}
 	}
 	app.wizardPreparePlan()
 	tt.Frame()
-	for _, want := range []string{"2 核对精确计划", "返回修改", "确认执行"} {
+	for _, want := range []string{"② 核对精确计划", "返回修改", "确认执行"} {
 		if !tt.HasText(want) {
 			t.Errorf("narrow wizard step 1 missing %q", want)
 		}

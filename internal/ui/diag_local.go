@@ -87,20 +87,28 @@ func localEgressSummary(info EgressInfo, selected netcfg.Adapter) string {
 func (a *App) localDiagnosticPanel(c *ui.Context) {
 	ad, ok := a.currentAdapterOK()
 	nsSection(c, "monitor", "本机网络状态", nsLabel("仅解释本机读数：所选网卡地址、接口 DNS、最近配置记录与系统默认出口；不会用尚未提交的表单推断接口状态。", "Explains local readings only: selected adapter addresses, interface DNS, latest configuration record and system default egress; unapplied form drafts are not used to infer interface state."), func() {
-		quickChip(c, "刷新默认出口", a.busyNow(), func() { a.overviewRefreshFor("diag") })
+		quickChip(c, nsLabel("刷新默认出口", "Refresh egress"), a.busyNow(), func() { a.overviewRefreshFor("diag") })
 	}, func() {
 		if a.adaptersErr != "" {
 			note(c, "网卡读取失败，以下为上次读数："+a.adaptersErr)
 		}
-		if ok {
-			hint(c, "所选网卡："+ad.Name+"  "+ad.Status()+"  "+localAddressSummary(ad))
-			source, servers, _ := adapterDNSLines(ad)
-			hint(c, "接口 DNS："+source+"  "+servers)
-			hint(c, "最近配置记录："+a.localChangeSummary(ad.GUID))
-		} else {
-			hint(c, "未选择网卡")
-		}
-		hint(c, localEgressSummary(a.overviewEgress(), ad))
+		ui.Column(c).Gap(unit).Children(func() {
+			line := func(label, value, font string) {
+				ui.Row(c).Gap(rowGap).MinHeight(rowH - 4).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, label).Width(toolLabelWidth()).Shrink(0).FontSize(hintSize).TextColor(colTextMuted)
+					longNameText(c, value, font, bodySize, colText).Grow(1)
+				})
+			}
+			if ok {
+				line(nsLabel("所选网卡", "Adapter"), ad.Name+"  "+ad.Status()+"  "+localAddressSummary(ad), "")
+				source, servers, _ := adapterDNSLines(ad)
+				line(nsLabel("接口 DNS", "DNS"), source+"  "+servers, monoFont)
+				line(nsLabel("最近配置记录", "Last change"), a.localChangeSummary(ad.GUID), "")
+			} else {
+				hint(c, nsLabel("未选择网卡", "No adapter selected"))
+			}
+			line(nsLabel("默认出口", "Egress"), localEgressSummary(a.overviewEgress(), ad), "")
+		})
 	})
 }
 

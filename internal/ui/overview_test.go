@@ -374,7 +374,7 @@ func TestOverviewTwoAdapterCompareAndLayout(t *testing.T) {
 	app.Overview.CompareOpen = true
 	tt := ui.NewTester(app.OverviewView, 1020, 1000)
 	for _, want := range []string{"两卡对比", "网卡与身份", "全部 IP/掩码", "DNS 来源与地址", "接口跃点", "默认出口角色",
-		"10.1.1.5（掩码缺失）", "未知（来源缺失）", "有缺失", "不同", "网卡 A:", "网卡 B:"} {
+		"10.1.1.5（掩码缺失）", "未知（来源缺失）", "有缺失", "不同", "网卡 A：", "网卡 B："} {
 		if !tt.HasText(want) {
 			t.Errorf("compare view missing %q: %v", want, tt.Texts())
 		}

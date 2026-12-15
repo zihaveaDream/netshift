@@ -32,16 +32,41 @@ func fitToWorkArea(wantW, wantH, minW, minH int) (w, h, outMinW, outMinH int) {
 	return w, h, outMinW, outMinH
 }
 
+// 在重新初始化表单之前唤回已有窗口，保留未提交的输入与当前页签。
+func (a *App) focusWindow(key string) *mygo.Window {
+	if w := a.wins[key]; w != nil && !w.IsDestroyed() {
+		w.Show()
+		w.Focus()
+		w.Invalidate()
+		return w
+	}
+	return nil
+}
+
+func (a *App) refreshToolboxWindows() {
+	if a.work.page == pageToolbox && a.main != nil && !a.main.IsDestroyed() {
+		a.main.Invalidate()
+	}
+}
+
+func (a *App) childWindowContent(key string, view func(*ui.Context)) func(*ui.Context) {
+	return func(c *ui.Context) {
+		view(c)
+		a.windowNotices(c, key)
+		// mygo 优先分发给焦点控件和最上层弹窗，窗口只处理剩余的 Esc。
+		if c.Shortcut(0, ui.KeyEscape) {
+			a.closeWindow(key)
+		}
+	}
+}
+
 // openWindow shows a window of the app, creating it the first time, sized to
 // fit both its content and the screen's work area.
 func (a *App) openWindow(key, title string, wantW, wantH, minW, minH int, view func(*ui.Context)) *mygo.Window {
 	a.localeEnsureLoaded()
 	a.localeRememberWindowTitle(key, title)
 	title = a.localeWindowTitle(key, title)
-	if w, ok := a.wins[key]; ok && w != nil && !w.IsDestroyed() {
-		w.Show()
-		w.Focus()
-		w.Invalidate()
+	if w := a.focusWindow(key); w != nil {
 		return w
 	}
 	a.appearanceEnsureLoaded()
@@ -57,16 +82,13 @@ func (a *App) openWindow(key, title string, wantW, wantH, minW, minH int, view f
 		Parent:    a.main,
 		MinWidth:  geom.MinWidth,
 		MinHeight: geom.MinHeight,
-		Content: ui.View(func(c *ui.Context) {
-			view(c)
-			a.windowNotices(c, key)
-		}),
+		Content:   ui.View(a.childWindowContent(key, view)),
 	})
 	_ = w.SetIcon(assets.IconPNG)
 	a.wins[key] = w
 	a.hookWindow(key, w)
+	a.refreshToolboxWindows()
 	w.OnClosed(func() {
-
 		if key == "ping" {
 			a.stopPing()
 		}
@@ -76,6 +98,7 @@ func (a *App) openWindow(key, title string, wantW, wantH, minW, minH int, view f
 			a.mu.Unlock()
 			delete(a.wins, key)
 		}
+		a.refreshToolboxWindows()
 	})
 	return w
 }
@@ -162,12 +185,18 @@ func (a *App) openDiag() {
 
 // openSysNet shows the Windows system proxy & hosts file manager window.
 func (a *App) openSysNet() {
+	if a.focusWindow("sysnet") != nil {
+		return
+	}
 	a.loadSysNet()
 	a.openWindow("sysnet", "代理与 Hosts 管理 - NetShift", 760, 580, 660, 480, a.SysNetView)
 }
 
 // openSubnet shows the subnet calculator.
 func (a *App) openSubnet() {
+	if a.focusWindow("subnet") != nil {
+		return
+	}
 	a.recalcSubnet()
 	a.ensureSubnetRecent()
 	a.openWindow("subnet", "子网掩码计算器 - NetShift", 760, 760, 620, 500, a.SubnetView)
@@ -183,7 +212,7 @@ func (a *App) openPing() {
 			a.Ping.Prefix = "192.168.1"
 		}
 	}
-	a.openWindow("ping", "C网群Ping器 - NetShift", 772, 712, 720, 580, a.PingView)
+	a.openWindow("ping", "C 网群 Ping 器 - NetShift", 772, 712, 720, 580, a.PingView)
 }
 
 // openRoute shows the split-routing screen. The first time, with nothing

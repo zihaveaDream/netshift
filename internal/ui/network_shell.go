@@ -35,6 +35,7 @@ func (a *App) switchNetworkPage(page networkPage) {
 			a.work.historyAdapter = id
 		}
 	}
+	a.work.toolHistory = false
 	a.work.page = page
 	a.invalidateWindows("main")
 }
@@ -43,6 +44,11 @@ func (a *App) showNetworkPage()     { a.switchNetworkPage(pageNetwork) }
 func (a *App) openPresets()         { a.switchNetworkPage(pagePresets) }
 func (a *App) openSnapshotHistory() { a.switchNetworkPage(pageSnapshots) }
 func (a *App) openToolbox()         { a.switchNetworkPage(pageToolbox) }
+
+func (a *App) openToolHistory() {
+	a.openSnapshotHistory()
+	a.work.toolHistory = a.work.page == pageSnapshots
+}
 
 func networkSideInset(width float32) float32 { return max(float32(0), (width-1320)/2) }
 
@@ -197,6 +203,7 @@ func (a *App) networkAuxDialogs(c *ui.Context) {
 					{"Ctrl + S", "存为方案", "Save profile"}, {"Ctrl + Z", "撤销表单编辑", "Undo edit"},
 					{"Ctrl + Enter", "预览变更", "Preview changes"}, {"Ctrl + H", "配置历史", "History"},
 					{"Ctrl + D", "DHCP 历史", "DHCP history"}, {"Ctrl + L", "操作日志", "Log"},
+					{"Esc", "关闭当前弹层或子窗口", "Dismiss the overlay or child window"},
 				} {
 					ui.Row(c).Gap(12).Children(func() {
 						ui.Text(c, nsLabel(r[1], r[2])).Grow(1)

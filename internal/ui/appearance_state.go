@@ -211,6 +211,9 @@ func (a *App) appearanceRestoreDefaults() error {
 
 // openAppearance shows the appearance & window settings window.
 func (a *App) openAppearance() {
+	if a.focusWindow("appearance") != nil {
+		return
+	}
 	a.appearanceEnsureLoaded()
 	a.applyNativeThemeSource(a.Appearance.Applied)
 	a.refreshSystemAppearance()

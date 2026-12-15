@@ -51,7 +51,7 @@ func (a *App) MainView(c *ui.Context) {
 			case pageSnapshots:
 				a.snapshotPageView(c, true)
 			case pageToolbox:
-				a.toolboxPage(c, true)
+				a.toolboxPage(c, bodyW, bodyH, true)
 			default:
 				a.networkPageBody(c, bodyW, bodyH, m)
 			}

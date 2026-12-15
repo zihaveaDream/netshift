@@ -29,7 +29,7 @@ func (a *App) SysNetView(c *ui.Context) {
 		})
 		if a.SysNet.Tab == 0 {
 			footerBar(c, func() {
-				button(c, tr("sysnet.refresh"), 100, func() {
+				button(c, tr("sysnet.refresh"), 128, func() {
 					a.loadSysNetProxy()
 					if a.SysNet.ProxyErr != "" {
 						a.setStatus("⚠ " + a.SysNet.ProxyErr + "（Hosts 草稿未改动）")
@@ -37,7 +37,7 @@ func (a *App) SysNetView(c *ui.Context) {
 					}
 					a.setStatus("✓ 已重新读取系统代理状态（Hosts 草稿未改动）")
 				}).Disabled(a.busyNow())
-				dangerButton(c, tr("sysnet.proxy_off"), 122, func() {
+				dangerButton(c, tr("sysnet.proxy_off"), 128, func() {
 					cfg := a.SysNet.Proxy
 					cfg.Enabled = false
 					cfg.PAC = ""
@@ -106,7 +106,7 @@ func (a *App) hostsDetailsDialog(c *ui.Context, duplicates []sysnet.HostDuplicat
 	}
 	title := fmt.Sprintf("重复域名（%d 组）", len(duplicates))
 	if showDiff {
-		title = fmt.Sprintf("差异预览（%d 处，尚未保存）：", len(diffs))
+		title = fmt.Sprintf("差异预览（%d 处，尚未保存）", len(diffs))
 	}
 	width, height := c.Size()
 	closeDetails := func() { state.hostsDetailsOpen = false }
@@ -117,8 +117,8 @@ func (a *App) hostsDetailsDialog(c *ui.Context, duplicates []sysnet.HostDuplicat
 				ui.Column(c).Gap(5).PaddingEnd(15).Children(func() {
 					if showDiff {
 						for _, d := range diffs {
-							ui.Row(c).Padding(7, 10).Background(colCodeBg).Radius(ctrlRadius).Children(func() {
-								ui.Text(c, hostsDiffText(d)).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).MinWidth(0).Grow(1).Wrap()
+							toolDataRow(c).PaddingY(6).Children(func() {
+								ui.Text(c, hostsDiffText(d)).Font(monoFont).FontSize(bodySize).TextColor(colText).MinWidth(0).Grow(1).Wrap()
 							})
 						}
 						return
@@ -183,31 +183,39 @@ func (a *App) hostsPanel(c *ui.Context, diffs []sysnet.HostDiff) {
 		}
 	}
 	nsSection(c, "server", "系统 Hosts 管理", nsLabel("保留原注释，首次保存前自动备份。点击「重复域名」查看明细，点击待保存的差异数量核对修改。保存前会检查文件是否已被外部修改。", "Original comments are preserved and the first save backs up automatically; diff preview and external-change detection protect the file, and versioned backups can be restored below."), headerRight, func() {
-		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		toolFormRow(c, nsLabel("搜索映射：", "Search:"), func() {
 			searchField(c, &a.SysNet.HostsQuery, "按 IP、域名或备注搜索").Grow(1).MinWidth(180)
-			longNameText(c, a.hostsPath(), "", hintSize, colTextMuted).Shrink(1)
+			if strings.TrimSpace(a.SysNet.HostsQuery) != "" {
+				quickChip(c, nsLabel("清除筛选", "Clear filters"), false, func() { a.SysNet.HostsQuery = "" })
+			}
+			nsTip(c, "info", nsLabel("Hosts 文件路径", "Hosts file path"), a.hostsPath())
 		})
 		a.hostsMessages(c)
-		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "版本化备份：").FontSize(hintSize).TextColor(colLabel)
+		toolFormRow(c, nsLabel("版本化备份：", "Backup:"), func() {
 			if len(backupOptions) == 0 {
-				hint(c, "尚无备份（首次保存前会自动备份原文件）")
+				hint(c, "尚无备份")
 			} else {
-				ui.Select(c, &a.SysNet.HostsBackupChoice, backupOptions).Width(240).Height(rowH - 2).FontSize(hintSize)
-				button(c, "恢复所选备份", 112, a.requestRestoreSelectedHostsBackup).Disabled(locked)
+				ui.Select(c, &a.SysNet.HostsBackupChoice, backupOptions).MinWidth(0).Grow(1).Height(rowH - 2).FontSize(bodySize)
+				button(c, "恢复所选备份", 132, a.requestRestoreSelectedHostsBackup).Disabled(locked)
 			}
 		})
-		ui.Row(c).Height(24).Padding(0, 7, 0, 5).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "启用").Width(42).TextAlign(ui.Center).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "IP 地址").Width(142).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "域名").Grow(1).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Text(c, "备注").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
-			ui.Box(c).Width(60)
+		const toggleW, noteW, actionW = 42, 120, 60
+		ipW := max(float32(142), 9*hintSize+18)
+		toolHead(c).Height(24).Padding(0, 7, 0, 5).Children(func() {
+			toolHeading(c, "启用", toggleW).TextAlign(ui.Center)
+			toolHeading(c, "IP 地址", ipW)
+			toolHeading(c, "域名", 0)
+			toolHeading(c, "备注", noteW)
+			toolHeading(c, "操作", actionW).TextAlign(ui.Center)
 		})
 		// 把滚动条放在卡片内边距里，避免覆盖每一行的删除按钮。
 		ui.Scroll(c).Label("Hosts 映射列表").Grow(1).MinHeight(0).MarginEnd(-panelPad).Children(func() {
-			if hf == nil || len(hf.Entries) == 0 {
-				hint(c, "当前 hosts 文件没有可切换的映射条目，可在下方直接新增。")
+			if hf == nil {
+				toolEmpty(c, "alert", nsLabel("尚未读取 Hosts", "Hosts not loaded"), nsLabel("选择「重新读取」加载文件", "Reload to read the file"))
+				return
+			}
+			if len(hf.Entries) == 0 {
+				toolEmpty(c, "server", nsLabel("暂无 Hosts 映射", "No Hosts mappings"), nsLabel("在下方填写 IP 地址和域名，然后添加", "Enter an IP address and domain below, then add them"))
 				return
 			}
 			q := strings.ToLower(strings.TrimSpace(a.SysNet.HostsQuery))
@@ -217,15 +225,17 @@ func (a *App) hostsPanel(c *ui.Context, diffs []sysnet.HostDiff) {
 			}
 			var views []groupView
 			pos := map[string]int{}
+			groupSizes := map[string]int{}
 			for i := range hf.Entries {
 				e := &hf.Entries[i]
+				name := sysnet.ProjectOf(*e)
+				groupSizes[name]++
 				if q != "" &&
 					!strings.Contains(strings.ToLower(e.IP), q) &&
 					!strings.Contains(strings.ToLower(e.Host), q) &&
 					!strings.Contains(strings.ToLower(e.Comment), q) {
 					continue
 				}
-				name := sysnet.ProjectOf(*e)
 				if k, ok := pos[name]; ok {
 					views[k].idx = append(views[k].idx, i)
 				} else {
@@ -234,15 +244,18 @@ func (a *App) hostsPanel(c *ui.Context, diffs []sysnet.HostDiff) {
 				}
 			}
 			if len(views) == 0 {
-				hint(c, "没有匹配当前搜索条件的 hosts 条目。")
+				toolEmpty(c, "search", nsLabel("没有匹配的 Hosts 映射", "No matching Hosts mappings"), nsLabel("修改条件或清除筛选", "Edit or clear the filters"))
 				return
 			}
-			ui.Column(c).Gap(4).PaddingEnd(panelPad + 2).Children(func() {
+			ui.Column(c).Gap(unit).PaddingEnd(panelPad + 2).Children(func() {
 				for _, g := range views {
 					g := g
-					ui.Row(c).Height(24).PaddingX(4).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Height(rowH).PaddingX(4).Gap(6).AlignItems(ui.Center).Children(func() {
 						groupTitle := fmt.Sprintf("项目分组：%s（%d 条）", g.name, len(g.idx))
 						longNameText(c, groupTitle, "", hintSize, colLabel).FontWeight(weightHeading).Grow(1)
+						if count := groupSizes[g.name]; count > len(g.idx) {
+							pill(c, fmt.Sprintf("整组操作影响 %d 条", count), colWarn, colWarnBg, colWarnBorder)
+						}
 						quickChip(c, "启用本组", locked, func() {
 							n := hf.SetGroupEnabled(g.name, true)
 							a.setStatus(fmt.Sprintf("已启用项目「%s」的 %d 条映射，点击「保存并刷新 DNS」生效", g.name, n))
@@ -255,15 +268,14 @@ func (a *App) hostsPanel(c *ui.Context, diffs []sysnet.HostDiff) {
 					for _, i := range g.idx {
 						i := i
 						e := &hf.Entries[i]
-						ui.Row(c.Key(fmt.Sprintf("host-%d", i))).Height(rowH).PaddingX(4).Gap(rowGap).
-							AlignItems(ui.Center).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-							ui.Box(c).Width(42).Center().Children(func() {
+						toolDataRow(c.Key(fmt.Sprintf("host-%d", i))).MinHeight(rowH + 2).PaddingX(5).Children(func() {
+							ui.Box(c).Width(toggleW).Center().Children(func() {
 								ui.Checkbox(c, &e.Enabled, "").Disabled(locked)
 							})
-							inlineField(c, &e.IP, 142, rowH-6, hintSize).Disabled(locked)
-							inlineField(c, &e.Host, 0, rowH-6, hintSize).Grow(1).MinWidth(0).Disabled(locked)
-							inlineField(c, &e.Comment, 120, rowH-6, hintSize).Placeholder("备注").Disabled(locked)
-							ui.Button(c, "删除").Size(60, rowH-6).FontSize(hintSize).TextColor(colDanger).Disabled(locked).OnClick(func() {
+							addressInputStyle(inlineField(c, &e.IP, ipW, rowH-3, hintSize)).Disabled(locked)
+							inlineField(c, &e.Host, 0, rowH-3, hintSize).Grow(1).MinWidth(0).Disabled(locked)
+							inlineField(c, &e.Comment, noteW, rowH-3, hintSize).Placeholder("备注").Disabled(locked)
+							ui.Button(c, "删除").Size(actionW, rowH-3).FontSize(hintSize).TextColor(colDanger).Disabled(locked).OnClick(func() {
 								a.SysNet.Hosts.Delete(i)
 								a.setStatus("已移除条目，点击「保存并刷新 DNS」生效")
 							})
@@ -274,10 +286,10 @@ func (a *App) hostsPanel(c *ui.Context, diffs []sysnet.HostDiff) {
 		})
 		ui.Divider(c)
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-			textField(c, &a.SysNet.NewHostIP, 148).Placeholder("新增 IP，如 127.0.0.1").Disabled(locked)
-			textField(c, &a.SysNet.NewHostDomain, 0).Grow(1).Placeholder("域名，如 api.local").Disabled(locked)
-			textField(c, &a.SysNet.NewHostNote, 120).Placeholder("备注（可选）").Disabled(locked)
-			button(c, "添加", 76, a.addHostEntry).Disabled(locked || hf == nil)
+			monoField(c, &a.SysNet.NewHostIP, ipW+toggleW+rowGap+5).Placeholder("新增 IP，如 127.0.0.1").Disabled(locked)
+			textField(c, &a.SysNet.NewHostDomain, 0).Grow(1).MinWidth(0).Placeholder("域名，如 api.local").Disabled(locked)
+			textField(c, &a.SysNet.NewHostNote, noteW).Placeholder("备注（选填）").Disabled(locked)
+			button(c, "添加", actionW+7, a.addHostEntry).Disabled(locked || hf == nil)
 		})
 	}).Grow(1).MinHeight(0)
 	if a.SysNet.hostsDetailsOpen && !a.SysNet.HostsRestoreConfirm {

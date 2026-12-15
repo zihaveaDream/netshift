@@ -116,8 +116,8 @@ func TestProxyPageReadsBothScopesAndRefreshKeepsHostsDraft(t *testing.T) {
 	assertHoverHelp(t, tt, "PAC 文本说明", "WinHTTP 不支持 PAC")
 	for _, want := range []string{
 		"操作账户：DOM\\alice（管理员权限）", "登录会话 DOM\\alice",
-		"用户 WinINet 状态：启用 127.0.0.1:7890", "WinHTTP 状态：启用 corp:3128",
-		"本地代理方案:", "例外列表:", "PAC 文本:", "预览（只读，不写入）",
+		"用户 WinINet 状态", "启用 127.0.0.1:7890", "WinHTTP 状态", "启用 corp:3128",
+		"本地方案：", "例外列表：", "PAC 文本：", "变更预览",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("proxy page missing %q: %v", want, tt.Texts())
@@ -341,7 +341,7 @@ func TestProxySchemeApplyRecentOriginalFailureAndRestore(t *testing.T) {
 		t.Errorf("ProxyErr = %q", app.SysNet.ProxyErr)
 	}
 	tt.Frame()
-	if !tt.HasText("WinHTTP 状态：读取失败：模拟 WinHTTP 读取失败") {
+	if !tt.HasText("WinHTTP 状态") || !tt.HasText("读取失败：模拟 WinHTTP 读取失败") {
 		t.Errorf("read error not shown: %v", tt.Texts())
 	}
 	app.SysNet.ProxyScopeLabel = proxyScopeLabels[2]

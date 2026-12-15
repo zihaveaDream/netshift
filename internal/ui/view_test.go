@@ -290,7 +290,7 @@ func TestToolboxView(t *testing.T) {
 	app := newTestApp(t)
 	tt := ui.NewTester(app.ToolboxView, 480, 560)
 	for _, want := range []string{
-		"C网群Ping器", "网络连通性诊断", "网卡总览", "子网掩码计算器", "打开网络连接",
+		"C 网群 Ping 器", "网络连通性诊断", "网卡总览", "子网掩码计算器", "打开网络连接",
 		"内网分流路由", "DHCP 历史记录", "网络环境", "配置历史与恢复", "备份与导入",
 		"代理与 Hosts 管理", "IPv6 地址与 DNS", "外观与窗口", "操作日志",
 	} {
@@ -366,6 +366,19 @@ func TestRouteViewStructuredFilter(t *testing.T) {
 	got := app.filteredRoutes()
 	if len(got) != 1 || got[0].Dest != "10.0.0.0" {
 		t.Errorf("filteredRoutes = %+v", got)
+	}
+	app.Route.Tab = 1
+	app.Route.Filter = "no-match"
+	tt := ui.NewTester(app.RouteView, 720, 580)
+	if !tt.HasText("没有匹配的路由") || tt.HasText("尚未读取路由表") {
+		t.Fatal("已有路由时错误显示为未读取")
+	}
+	if err := tt.Click("清除筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.Route.OnlyPersistent || app.Route.Filter != "" || !tt.HasText("10.0.0.0") || !tt.HasText("0.0.0.0") {
+		t.Fatal("清除筛选后未恢复全部路由")
 	}
 }
 
@@ -457,7 +470,7 @@ func TestPingViewBuilds(t *testing.T) {
 	app := newTestApp(t)
 	app.Ping.Prefix = "192.168.1"
 	tt := ui.NewTester(app.PingView, 740, 740)
-	for _, want := range []string{"网段:", "开始探测", "按当前网卡填入", "1", "254", "进度"} {
+	for _, want := range []string{"网段：", "开始探测", "按当前网卡填入", "1", "254", "进度"} {
 		if !tt.HasText(want) {
 			t.Errorf("ping view is missing %q", want)
 		}
@@ -835,7 +848,7 @@ func useDHCPAdapters(app *App, list []netcfg.Adapter) {
 func TestDHCPHistoryViewBuilds(t *testing.T) {
 	app := newTestApp(t)
 	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
-	for _, want := range []string{"记录上限与筛选", "保留上限:", "无限制", "50", "200", "500", "保存上限", "筛选记录:",
+	for _, want := range []string{"记录上限与筛选", "保留上限：", "无限制", "50", "200", "500", "保存上限", "筛选记录：",
 		"DHCP 自动获取记录", "时间", "网卡", "IPv4 / 掩码", "默认网关", "DNS", "立即采集当前", "复制全部", "清空历史", "关闭", "已记录 0 / 50 条", "暂无 DHCP 自动获取记录"} {
 		if !tt.HasText(want) {
 			t.Errorf("history window is missing %q", want)
@@ -855,12 +868,19 @@ func TestDHCPHistoryViewShowsEntries(t *testing.T) {
 		{At: at.Add(-time.Hour), Adapter: "WLAN", AdapterType: "Wi-Fi", IP: "192.168.10.25", Mask: "255.255.0.0", Source: "自动检测"},
 	}
 	tt := ui.NewTester(app.DHCPHistoryView, 900, 620)
-	for _, want := range []string{"2026-12-02 10:20:01", "恢复DHCP", "以太网", "192.168.1.33", "255.255.255.0 (/24)", "192.168.1.1",
-		"223.5.5.5, 114.114.114.114", "WLAN", "Wi-Fi", "192.168.10.25", "255.255.0.0 (/16)", "自动检测",
+	for _, want := range []string{"2026-12-02", "10:20:01", "恢复DHCP", "以太网", "192.168.1.33", "255.255.255.0 (/24)", "192.168.1.1",
+		"223.5.5.5", "114.114.114.114", "WLAN", "192.168.10.25", "255.255.0.0 (/16)", "自动检测",
 		"填入静态", "复制", "删除", "已记录 2 / 50 条"} {
 		if !tt.HasText(want) {
 			t.Errorf("history window is missing %q: %v", want, tt.Texts())
 		}
+	}
+	if err := tt.Click("展开租约详情 192.168.10.25"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Wi-Fi") {
+		t.Error("展开租约详情缺少网卡类型")
 	}
 }
 
@@ -1491,10 +1511,11 @@ func TestRouteViewMultiTargetRenders(t *testing.T) {
 	app.computeRoute()
 	tt := ui.NewTester(app.RouteView, 900, 760)
 	assertHoverHelp(t, tt, "分流设置说明", "勾选需要走内网的网段", "支持同时多选", "自动跳过当前网卡直连的网段")
+	assertHoverHelp(t, tt, "重启后保留说明", "重启后保留这些静态路由（route add … -p）")
 	for _, want := range []string{"已选 3 个网段", "清空已选",
 		"10.0.0.0/8 (255.0.0.0)", "172.16.0.0/12 (255.240.0.0)", "192.168.0.0/16 (255.255.0.0)", "192.168.1.0/24 (255.255.255.0)",
-		"添加网段:", "+ 添加", "下一跳网关:", "#1", "#2", "#3", "10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24",
-		"直连，跳过添加", "移除", "重启后保留这些静态路由（route add … -p）",
+		"添加网段：", "+ 添加", "下一跳网关：", "#1", "#2", "#3", "10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24",
+		"直连，跳过添加", "移除", "保留默认路由", "重启后保留", "可能改变上网出口",
 		"> route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1",
 		"> route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12",
 		"> route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12",
@@ -1525,7 +1546,7 @@ func TestRouteViewMultiTargetRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(app.Route.Targets) != 0 || !tt.HasText("请从上方勾选或手动添加至少一个目标网段。") || !tt.HasText("已选 0 个网段") {
+	if len(app.Route.Targets) != 0 || !tt.HasText("请至少选择或添加一个目标网段") || !tt.HasText("已选 0 个网段") || tt.HasText("将执行的路由命令") {
 		t.Errorf("after 清空已选: targets %+v, texts %v", app.Route.Targets, tt.Texts())
 	}
 }

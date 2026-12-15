@@ -292,9 +292,13 @@ func searchField(c *ui.Context, query *string, placeholder string) ui.Element {
 	return ui.SearchField(c, query).Height(rowH-2).Padding(0, 8).FontSize(bodySize).FontWeight(weightInput).Placeholder(placeholder)
 }
 
-// monoField 使用等宽字体显示 IP/MAC 等地址输入，与普通输入框保持同样高度与字重。
+// 地址类输入默认等宽。指定字体后在该字体内优先使用等宽数字，不覆盖字母字形。
+func addressInputStyle(in ui.Element) ui.Element {
+	return in.Font(activeAddressFont).FontFeatures("tnum")
+}
+
 func monoField(c *ui.Context, value *string, width float32) ui.Element {
-	return textField(c, value, width).Font(monoFont)
+	return addressInputStyle(textField(c, value, width))
 }
 
 // hint is the readable secondary line under a group.
@@ -316,7 +320,7 @@ func note(c *ui.Context, text string) {
 // footerBar is the unified action bar placed directly above statusBar on all
 // secondary windows, giving every dialog an identical bottom rhythm.
 func footerBar(c *ui.Context, fn func()) {
-	ui.Row(c).Height(buttonH+12).PaddingX(windowPad).Gap(rowGap).AlignItems(ui.Center).
+	ui.Row(c).MinHeight(buttonH+12).Shrink(0).Padding(6, windowPad).Wrap().Gap(rowGap).AlignItems(ui.Center).
 		Background(colSurface).BorderWidth(1, 0, 0, 0).BorderColor(colBorderSoft).Children(fn)
 }
 
@@ -328,16 +332,18 @@ func statusBar(c *ui.Context, text, version string, busy bool) {
 		fg = colDanger
 	case strings.HasPrefix(text, "✓"):
 		fg = colSuccess
+	case strings.HasPrefix(text, "⚠"):
+		fg = colWarn
 	case busy:
 		fg = colAccent
 	}
-	ui.Row(c).Height(statusH).PaddingX(windowPad).Gap(8).AlignItems(ui.Center).
+	ui.Row(c).Height(statusH).Shrink(0).PaddingX(windowPad).Gap(8).AlignItems(ui.Center).
 		Background(colStatusBar).
 		BorderWidth(1, 0, 0, 0).BorderColor(colBorder).Children(func() {
 		if busy {
 			ui.Spinner(c).Size(13, 13)
 		}
-		ui.Text(c, text).SingleLine().Grow(1).FontSize(hintSize).FontWeight(weightRegular).TextColor(fg)
+		longNameText(c, text, "", hintSize, fg).Grow(1).FontWeight(weightRegular)
 		if version != "" {
 			v := strings.TrimPrefix(version, "v")
 			ui.Text(c, "Crafted By OAyy").FontSize(hintSize).TextColor(colTextMuted).SingleLine()

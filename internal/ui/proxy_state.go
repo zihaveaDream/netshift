@@ -413,19 +413,21 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 	nsSection(c, "shield", nsLabel("Windows 系统代理", "Windows proxy"), nsLabel(
 		"WinINet 作用于当前用户，WinHTTP 作用于本机。应用前会按账户保存原值快照。方案只保存配置文本，不保存口令或带凭据的 URL。",
 		"WinINet is per user and WinHTTP is system-wide. Original settings are saved per account before changes. Profiles store settings without passwords or URLs containing credentials."), headerRight, func() {
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Gap(rowGap).Children(func() {
+		ui.Scroll(c).Grow(1).MinHeight(0).MarginEnd(-panelPad).Children(func() {
+			ui.Column(c).Gap(rowGap).PaddingEnd(panelPad).Children(func() {
 				// Account and independent WinINet/WinHTTP status.
 				if a.SysNet.ProxySnapshotLoaded {
-					ui.Text(c, "操作账户："+a.SysNet.ProxySnapshot.Account.Display()).
-						FontSize(hintSize).TextColor(colLabel)
+					longNameText(c, "操作账户："+a.SysNet.ProxySnapshot.Account.Display(), "", hintSize, colLabel)
 					statusLine := func(label string, st sysnet.ProxyScopeStatus) {
-						text := label + "：" + st.SummaryText()
-						color := colTextMuted
-						if !st.OK {
-							color = colDanger
-						}
-						ui.Text(c, text).FontSize(hintSize).TextColor(color)
+						ui.Row(c).MinHeight(rowH - 4).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, label).Width(11 * hintSize).Shrink(0).FontSize(hintSize).FontWeight(weightMedium).TextColor(colLabel)
+							value := st.SummaryText()
+							if !st.OK {
+								ui.Text(c, value).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colDanger).Wrap()
+							} else {
+								longNameText(c, value, monoFont, bodySize, colText).Grow(1)
+							}
+						})
 					}
 					statusLine("用户 WinINet 状态", a.SysNet.ProxySnapshot.WinINet)
 					statusLine("WinHTTP 状态", a.SysNet.ProxySnapshot.WinHTTP)
@@ -435,93 +437,98 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 				note(c, a.SysNet.ProxyErr)
 				ui.Divider(c)
 
-				// Local schemes and recent use.
-				ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "本地代理方案:").Width(96).FontSize(bodySize).TextColor(colLabel).SingleLine()
-					textField(c, &a.SysNet.ProxySchemeName, 160).Placeholder("方案名，如 公司代理")
-					button(c, "保存方案", 100, a.saveProxyScheme).Disabled(a.busyNow())
-					button(c, "记录原值快照", 136, a.captureProxyOriginal).Disabled(a.busyNow())
-					button(c, "恢复原值快照", 136, a.restoreProxyOriginal).Disabled(a.busyNow())
+				toolFormRow(c, nsLabel("本地方案：", "Profile:"), func() {
+					textField(c, &a.SysNet.ProxySchemeName, 0).Grow(1).MinWidth(0).Placeholder("方案名，如公司代理")
+					button(c, "保存方案", 128, a.saveProxyScheme).Disabled(a.busyNow())
 				})
 				ordered := a.SysNet.ProxyPrefs.OrderedSchemes()
-				if len(ordered) == 0 {
-					hint(c, "暂无本地代理方案")
-				} else {
-					for _, s := range ordered {
-						s := s
-						ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, s.Name+"："+a.proxySchemeSummary(s)).FontSize(hintSize).TextColor(colTextMuted).
-								Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
-							quickChip(c, "载入方案", a.busyNow(), func() { a.loadProxyScheme(s.Name) })
-							dangerChip(c, "删除代理方案", a.busyNow(), func() { a.deleteProxyScheme(s.Name) })
-						})
+				if len(ordered) > 0 {
+					toolList(c, nsLabel("代理方案列表", "Proxy profiles"), len(ordered), 3, rowH+6, func() {
+						for _, s := range ordered {
+							toolDataRow(c.Key(s.Name)).Children(func() {
+								longNameText(c, s.Name, "", bodySize, colText).Width(9 * bodySize).FontWeight(weightMedium)
+								longNameText(c, a.proxySchemeSummary(s), "", hintSize, colTextMuted).Grow(1)
+								quickChip(c, "载入方案", a.busyNow(), func() { a.loadProxyScheme(s.Name) })
+								dangerChip(c, "删除代理方案", a.busyNow(), func() { a.deleteProxyScheme(s.Name) })
+							})
+						}
+					})
+				}
+				toolFormRow(c, nsLabel("原值快照：", "Original:"), func() {
+					if o := a.SysNet.ProxyPrefs.Original; o != nil {
+						summary := fmt.Sprintf("已记录原值快照：账户 %s；范围 %s；时间 %s",
+							o.Account.Display(), sysnet.NormalizeProxyScope(o.Scope).Label(), o.At.Format("2006-01-02 15:04"))
+						longNameText(c, summary, "", hintSize, colLabel).Grow(1)
+					} else {
+						longNameText(c, "尚未记录原值快照", "", hintSize, colTextMuted).Grow(1)
 					}
-				}
-				if a.SysNet.ProxyPrefs.Original != nil {
-					o := *a.SysNet.ProxyPrefs.Original
-					hint(c, fmt.Sprintf("已记录原值快照：账户 %s；范围 %s；时间 %s",
-						o.Account.Display(), sysnet.NormalizeProxyScope(o.Scope).Label(), o.At.Format("2006-01-02 15:04")))
-				} else {
-					hint(c, "尚未记录原值快照")
-				}
+					button(c, "记录原值快照", 128, a.captureProxyOriginal).Disabled(a.busyNow())
+					button(c, "恢复原值快照", 128, a.restoreProxyOriginal).Disabled(a.busyNow() || a.SysNet.ProxyPrefs.Original == nil)
+				})
 				note(c, a.SysNet.ProxyPrefsErr)
 				ui.Divider(c)
 
-				formRow(c, "作用范围:", func() {
-					sel := ui.Select(c, &a.SysNet.ProxyScopeLabel, proxyScopeLabels).Width(196).Height(rowH - 2).FontSize(hintSize)
+				toolFormRow(c, "作用范围：", func() {
+					sel := ui.Select(c, &a.SysNet.ProxyScopeLabel, proxyScopeLabels).Grow(1).MinWidth(0).Height(rowH - 2).FontSize(bodySize)
 					if sel.Changed() {
 						a.syncProxyDraftScope()
 					}
+					ui.Checkbox(c, &a.SysNet.Proxy.Enabled, "启用手动代理服务器").FontSize(bodySize)
 				})
-				ui.Checkbox(c, &a.SysNet.Proxy.Enabled, "启用手动代理服务器").FontSize(bodySize)
-				ui.Divider(c)
-				formRow(c, "代理地址:", func() {
-					textField(c, &a.SysNet.Proxy.Server, 0).Grow(1).Placeholder("127.0.0.1:7890")
+				toolFormRow(c, "代理地址：", func() {
+					monoField(c, &a.SysNet.Proxy.Server, 0).Grow(1).MinWidth(0).Placeholder("127.0.0.1:7890")
 				})
-				formRow(c, "例外列表:", func() {
-					textField(c, &a.SysNet.Proxy.Override, 0).Grow(1).Placeholder("localhost;127.*;10.*;192.168.*;<local>")
-					nsHelp(c, "例外列表", "地址之间用分号分隔。保存时会统一格式并去重。")
+				toolFormRow(c, "例外列表：", func() {
+					monoField(c, &a.SysNet.Proxy.Override, 0).Grow(1).MinWidth(0).Placeholder("localhost;127.*;10.*;192.168.*;<local>")
+					help := "地址之间用分号分隔。保存时会统一格式并去重。"
+					if overrides := sysnet.SplitOverrideList(a.SysNet.Proxy.Override); len(overrides) > 0 {
+						help += fmt.Sprintf("共 %d 项。", len(overrides))
+					}
+					nsHelp(c, "例外列表", help)
 				})
-				formRow(c, "PAC 文本:", func() {
-					textField(c, &a.SysNet.Proxy.PAC, 0).Grow(1).Placeholder("http://wpad/wpad.dat")
+				toolFormRow(c, "PAC 文本：", func() {
+					monoField(c, &a.SysNet.Proxy.PAC, 0).Grow(1).MinWidth(0).Placeholder("http://wpad/wpad.dat")
 					nsHelp(c, "PAC 文本", "只保存配置文本，不下载或执行脚本。WinHTTP 不支持 PAC。")
 				})
-				if overrides := sysnet.SplitOverrideList(a.SysNet.Proxy.Override); len(overrides) > 0 {
-					hint(c, fmt.Sprintf("例外列表共 %d 项：%s", len(overrides), strings.Join(overrides, "；")))
-				}
-				ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "快捷填值:").FontSize(hintSize).TextColor(colLabel).SingleLine()
-					quickChip(c, "本地 :7890", false, func() {
-						a.SysNet.Proxy.Enabled = true
-						a.SysNet.Proxy.Server = "127.0.0.1:7890"
-						if a.SysNet.Proxy.Override == "" {
+				toolField(c, nsLabel("快捷填值：", "Presets:"), func() {
+					toolChoiceGrid(c, 3, 3, 8*bodySize, func() {
+						quickChip(c, "本地 :7890", false, func() {
+							a.SysNet.Proxy.Enabled = true
+							a.SysNet.Proxy.Server = "127.0.0.1:7890"
+							if a.SysNet.Proxy.Override == "" {
+								a.SysNet.Proxy.Override = "localhost;127.*;10.*;172.16.*;192.168.*;<local>"
+							}
+						}).Height(rowH - 2)
+						quickChip(c, "本地 :10809", false, func() {
+							a.SysNet.Proxy.Enabled = true
+							a.SysNet.Proxy.Server = "127.0.0.1:10809"
+						}).Height(rowH - 2)
+						quickChip(c, "补全内网忽略", false, func() {
 							a.SysNet.Proxy.Override = "localhost;127.*;10.*;172.16.*;192.168.*;<local>"
-						}
-					})
-					quickChip(c, "本地 :10809", false, func() {
-						a.SysNet.Proxy.Enabled = true
-						a.SysNet.Proxy.Server = "127.0.0.1:10809"
-					})
-					quickChip(c, "补全内网忽略", false, func() {
-						a.SysNet.Proxy.Override = "localhost;127.*;10.*;172.16.*;192.168.*;<local>"
+						}).Height(rowH - 2)
 					})
 				})
 				ui.Divider(c)
 
 				// Read-only preview from the in-memory snapshot.
 				if preview, ok := a.proxyPreview(); ok {
-					hint(c, "预览（只读，不写入）：作用范围 "+sysnet.NormalizeProxyScope(preview.Target.Scope).Label()+"；操作账户 "+preview.Account.Display())
+					ui.Row(c).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, nsLabel("变更预览", "Change preview")).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText)
+						longNameText(c, sysnet.NormalizeProxyScope(preview.Target.Scope).Label()+"  "+preview.Account.Display(), "", hintSize, colTextMuted).Grow(1)
+					})
 					for _, b := range preview.Blockers {
 						note(c, "✗ "+b)
 					}
 					for _, ch := range preview.Changes {
-						state := "无需变更"
-						color := colTextMuted
-						if ch.Changed {
-							state = "将改变"
-							color = colWarn
-						}
-						ui.Text(c, ch.Label+"："+state+" — "+ch.Detail).FontSize(hintSize).TextColor(color)
+						toolDataRow(c).PaddingY(5).Children(func() {
+							ui.Text(c, ch.Label).Width(112).FontSize(hintSize).TextColor(colLabel).Wrap()
+							if ch.Changed {
+								pill(c, "待变更", colWarn, colWarnBg, colWarnBorder)
+							} else {
+								pill(c, "无变化", colTextMuted, colSurfaceSubtle, colBorderSoft)
+							}
+							ui.Text(c, ch.Detail).Grow(1).MinWidth(0).Font(monoFont).FontSize(hintSize).TextColor(colText).Wrap()
+						})
 					}
 				}
 				if rep := a.SysNet.ProxyReport; rep != nil {

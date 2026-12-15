@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -28,6 +29,32 @@ func newAppearanceTestApp(t *testing.T, dir string) *App {
 	app.Appearance.setNativeSource = func(string) {}
 	t.Cleanup(func() { delete(mainWindowFitStates, app) })
 	return app
+}
+
+// 只用英文和数字，避免中文回退字体掩盖输入框仍在使用 Consolas 的问题。
+func TestAddressInputFollowsFontChoice(t *testing.T) {
+	resetAppearanceForTest(t)
+	value := "WiFi-ABCxyz 0123456789"
+	view := func(c *ui.Context) {
+		useTheme(c)
+		monoField(c, &value, 280)
+	}
+	tt := ui.NewTester(view, 280, 36)
+	for _, choice := range []string{model.AppearanceFontYaHei, model.AppearanceFontMono, model.AppearanceFontYaHei, model.AppearanceFontSystem} {
+		applyAppearanceTokens(model.AppearanceSettings{Font: choice}, false, false)
+		tt.Frame()
+		want := monoFont
+		if choice == model.AppearanceFontYaHei {
+			want = activeFontFamily
+		}
+		ref := ui.NewTester(func(c *ui.Context) {
+			useTheme(c)
+			textField(c, &value, 280).Font(want).FontFeatures("tnum")
+		}, 280, 36)
+		if !bytes.Equal(tt.Image().Pix, ref.Image().Pix) {
+			t.Errorf("字体选项 %s：输入框中的字母和数字未按 %s 绘制", choice, want)
+		}
+	}
 }
 
 func TestAppearanceTokensModesAndRepeatedSwitching(t *testing.T) {

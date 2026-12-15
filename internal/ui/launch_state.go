@@ -541,30 +541,29 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 	help := nsLabel(
 		"普通用户默认直接打开查看。只有主动点击并确认后，才会弹出标准 Windows UAC 请求管理员权限并重启；重启不会自动重放任何写入，UAC 取消或提权失败时本窗口保留并继续可用。",
 		"Standard users can open and view directly. Windows UAC appears only after you click and confirm; the restart never replays writes, and cancelling or a failed elevation keeps this window open.")
-	nsSection(c, "power", tr("launch.title"), help, nil, func() {
+	nsSection(c, "power", tr("launch.title"), help, func() {
 		if admin {
-			hint(c, "当前进程：管理员模式（可修改网络配置；无需再次请求提权）")
+			pill(c, nsLabel("当前进程：管理员模式", "Administrator"), colInfo, colInfoBg, colInfoBorder)
 		} else {
-			hint(c, "当前进程：普通用户（默认打开并可查看配置；仅在需要修改系统配置时由你主动请求管理员模式）")
+			pill(c, nsLabel("当前进程：普通用户", "Standard user"), colTextMuted, colSurfaceSubtle, colBorderSoft)
 		}
+	}, func() {
 		if a.Launch.Elevating {
 			note(c, "正在请求管理员权限并准备重启…")
 		}
 		if a.Launch.Err != "" {
 			note(c, a.Launch.Err)
 		}
-		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		toolField(c, nsLabel("权限：", "Privileges:"), func() {
 			elevateDisabled := admin || a.Launch.Elevating || a.Launch.ConfirmElevate || a.busyNow() || a.isLoading() || a.launchElevationDisabled()
-			button(c, tr("launch.admin"), localeWidth(196, 226), a.requestElevation).Disabled(elevateDisabled)
+			button(c, tr("launch.admin"), localeWidth(216, 258), a.requestElevation).AlignSelf(ui.Start).Disabled(elevateDisabled)
 			if a.launchElevationDisabled() {
 				hint(c, "已设置 NETSHIFT_NO_ELEVATE：不会发起 UAC 请求")
 			}
+			hint(c, nsLabel("重启后未保存草稿将丢失，系统不会自动重放写入。", "Restarting discards unsaved drafts and never replays writes."))
 		})
-		hint(c, nsLabel(
-			"重启会关闭当前窗口：未保存草稿、未提交修改不会带入新实例，也不会自动重放任何写入。",
-			"Restart closes this window: unsaved drafts and uncommitted edits are not carried over, and no writes are replayed."))
 		ui.Divider(c)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		toolFormRow(c, nsLabel("关闭行为：", "On close:"), func() {
 			closeToTray := a.Launch.CloseToTray
 			if ui.Checkbox(c, &closeToTray, tr("launch.tray")).FontSize(bodySize).Changed() {
 				a.setCloseToTray(closeToTray)
@@ -574,9 +573,9 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 				"Close to tray applies only while the tray is available; the tray Exit command still uses exit protection for pending restores."))
 		})
 		if !a.Launch.TrayUsable {
-			hint(c, "当前托盘不可用：关闭主窗口仍将退出程序，无法启用关闭到托盘。")
+			ui.Text(c, "当前托盘不可用：关闭主窗口仍将退出程序。").MarginStart(toolLabelWidth() + rowGap).FontSize(hintSize).TextColor(colWarn).Wrap()
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		toolFormRow(c, nsLabel("登录启动：", "Sign-in:"), func() {
 			login := a.Launch.OpenAtLogin
 			if ui.Checkbox(c, &login, tr("launch.login")).FontSize(bodySize).Changed() {
 				a.setOpenAtLogin(login)
@@ -585,9 +584,9 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 				"登录启动通过当前账户启动项管理；可在此取消，或在任务管理器启动项关闭，撤销后移除。",
 				"Launch at login uses the current user's startup entry; disable it here or in Task Manager, and removing it clears the entry."))
 		})
-		hint(c, nsLabel(
-			"仅当前用户，普通权限（不以管理员权限自启动）；不创建服务或计划任务，不修改安全策略。",
-			"Current user only with standard privileges (never auto-starts elevated); creates no service or scheduled task and does not change security policy."))
+		ui.Text(c, nsLabel("仅当前用户，不以管理员权限自启动，不创建服务或计划任务，不修改安全策略。",
+			"Current user only. Runs without elevation, services, scheduled tasks or security policy changes.")).
+			MarginStart(toolLabelWidth() + rowGap).FontSize(hintSize).TextColor(colTextMuted).Wrap()
 		if a.Launch.Notice != "" {
 			hint(c, a.Launch.Notice)
 		}

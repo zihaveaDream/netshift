@@ -176,7 +176,11 @@ func (a *App) mainShortcuts(c *ui.Context) {
 	if a.work.page != pageNetwork {
 		// 非网络页中不要让 Ctrl+S、Ctrl+Enter 或撤销操作碰到隐藏的配置表单。
 		if c.Shortcut(0, ui.KeyEscape) {
-			a.showNetworkPage()
+			if a.work.page == pageSnapshots && a.work.toolHistory {
+				a.openToolbox()
+			} else {
+				a.showNetworkPage()
+			}
 		}
 		return
 	}

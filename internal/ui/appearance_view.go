@@ -31,51 +31,50 @@ func (a *App) AppearanceView(c *ui.Context) {
 						if ui.Radio(c, &theme, model.AppearanceThemeHighContrast, tr("theme.contrast")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Theme = model.AppearanceThemeHighContrast
 						}
-					}).Row().Gap(colGap)
+					}).Row().Wrap().Gap(colGap)
+					a.appearanceAccentRow(c)
 				})
 				nsSection(c, "sliders", tr("theme.fonts"), tr("theme.explain2"), nil, func() {
-					a.appearanceAccentRow(c)
 					a.appearanceWeightRow(c)
 					density := a.Appearance.Draft.EffectiveDensity()
-					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tr("theme.density")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+					toolFormRow(c, tr("theme.density"), func() {
 						ui.RadioGroup(c, func() {
-							if ui.Radio(c, &density, model.AppearanceDensityStandard, tr("theme.normal")).FontSize(bodySize).Changed() {
+							if ui.Radio(c, &density, model.AppearanceDensityStandard, tr("theme.normal")).FontSize(bodySize).Width(localeWidth(126, 162)).Changed() {
 								a.Appearance.Draft.Density = ""
 							}
-							if ui.Radio(c, &density, model.AppearanceDensityCompact, tr("theme.compact")).FontSize(bodySize).Changed() {
+							if ui.Radio(c, &density, model.AppearanceDensityCompact, tr("theme.compact")).FontSize(bodySize).Width(localeWidth(126, 162)).Changed() {
 								a.Appearance.Draft.Density = model.AppearanceDensityCompact
 							}
-						}).Row().Gap(colGap)
+						}).Row().Wrap().Gap(colGap)
 					})
 					scale := a.Appearance.Draft.EffectiveFontScale()
-					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tr("theme.size")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+					toolFormRow(c, tr("theme.size"), func() {
 						ui.RadioGroup(c, func() {
-							if ui.Radio(c, &scale, model.AppearanceFontScaleStandard, tr("theme.normal")).FontSize(bodySize).Changed() {
+							if ui.Radio(c, &scale, model.AppearanceFontScaleStandard, tr("theme.normal")).FontSize(bodySize).Width(localeWidth(126, 162)).Changed() {
 								a.Appearance.Draft.FontScale = ""
 							}
-							if ui.Radio(c, &scale, model.AppearanceFontScaleLarge, tr("theme.large")).FontSize(bodySize).Changed() {
+							if ui.Radio(c, &scale, model.AppearanceFontScaleLarge, tr("theme.large")).FontSize(bodySize).Width(localeWidth(126, 162)).Changed() {
 								a.Appearance.Draft.FontScale = model.AppearanceFontScaleLarge
 							}
-						}).Row().Gap(colGap)
+						}).Row().Wrap().Gap(colGap)
 					})
 					font := a.Appearance.Draft.EffectiveFont()
-					ui.RadioGroup(c, func() {
-						ui.Text(c, tr("theme.font")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
-						if ui.Radio(c, &font, model.AppearanceFontSerif, tr("theme.serif")).FontSize(bodySize).Changed() {
-							a.Appearance.Draft.Font = model.AppearanceFontSerif
-						}
-						if ui.Radio(c, &font, model.AppearanceFontYaHei, tr("theme.yahei")).FontSize(bodySize).Changed() {
-							a.Appearance.Draft.Font = model.AppearanceFontYaHei
-						}
-						if ui.Radio(c, &font, model.AppearanceFontSystem, tr("theme.default")).FontSize(bodySize).Changed() {
-							a.Appearance.Draft.Font = ""
-						}
-						if ui.Radio(c, &font, model.AppearanceFontMono, tr("theme.mono")).FontSize(bodySize).Changed() {
-							a.Appearance.Draft.Font = model.AppearanceFontMono
-						}
-					}).Row().Gap(colGap)
+					toolField(c, tr("theme.font"), func() {
+						ui.RadioGroup(c, func() {
+							if ui.Radio(c, &font, model.AppearanceFontSerif, tr("theme.serif")).FontSize(bodySize).Height(rowH).Changed() {
+								a.Appearance.Draft.Font = model.AppearanceFontSerif
+							}
+							if ui.Radio(c, &font, model.AppearanceFontYaHei, tr("theme.yahei")).FontSize(bodySize).Height(rowH).Changed() {
+								a.Appearance.Draft.Font = model.AppearanceFontYaHei
+							}
+							if ui.Radio(c, &font, model.AppearanceFontSystem, tr("theme.default")).FontSize(bodySize).Height(rowH).Changed() {
+								a.Appearance.Draft.Font = ""
+							}
+							if ui.Radio(c, &font, model.AppearanceFontMono, tr("theme.mono")).FontSize(bodySize).Height(rowH).Changed() {
+								a.Appearance.Draft.Font = model.AppearanceFontMono
+							}
+						}).Row().Wrap().Gap(colGap)
+					})
 				})
 				a.appearancePreviewPanel(c)
 				a.launchSettingsPanel(c)
@@ -87,7 +86,7 @@ func (a *App) AppearanceView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			primaryButton(c, tr("theme.apply"), localeWidth(132, 156), func() { _ = a.appearanceApplyDraft() }).Disabled(a.busyNow())
-			button(c, tr("theme.reset"), 112, func() { _ = a.appearanceRestoreDefaults() }).Disabled(a.busyNow())
+			button(c, tr("theme.reset"), localeWidth(132, 156), func() { _ = a.appearanceRestoreDefaults() }).Disabled(a.busyNow())
 			ui.Spacer(c).Grow(1)
 			button(c, tr("common.close"), 84, func() { a.closeWindow("appearance") })
 		})
@@ -111,8 +110,7 @@ func (a *App) appearanceAccentDisabled() bool {
 func (a *App) appearanceAccentRow(c *ui.Context) {
 	current := a.Appearance.Draft.EffectiveAccent()
 	disabled := a.appearanceAccentDisabled()
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, nsLabel("强调色", "Accent")).Width(labelWNarrow).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
+	toolFormRow(c, nsLabel("强调色：", "Accent:"), func() {
 		choices := []struct {
 			value, zh, en string
 		}{
@@ -127,13 +125,13 @@ func (a *App) appearanceAccentRow(c *ui.Context) {
 			if active && !disabled {
 				bg, bdr, fg = colAccentSoft, colAccent, colAccentSoftText
 			}
-			b := ui.ButtonBase(c).Height(buttonH-2).PaddingX(10).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(buttonH).PaddingX(6).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
 				Background(bg).Border(1, bdr).Radius(ctrlRadius).Disabled(disabled)
-			if !disabled && b.Hovered() {
+			if !disabled && (b.Hovered() || b.FocusVisible()) {
 				b = b.Background(colAccentSoft).Border(1, colAccent)
 				fg = colAccentSoftText
 			}
-			b.OnClick(func() {
+			b.Label(nsLabel(choice.zh, choice.en)).OnClick(func() {
 				if disabled {
 					return
 				}
@@ -144,7 +142,16 @@ func (a *App) appearanceAccentRow(c *ui.Context) {
 				}
 			}).Children(func() {
 				ui.Box(c).Size(12, 12).Background(accentSwatchColor(choice.value)).Radius(6)
-				ui.Text(c, nsLabel(choice.zh, choice.en)).FontSize(hintSize).FontWeight(weightMedium).TextColor(fg).SingleLine()
+				weight := weightMedium
+				if active && !disabled {
+					weight = weightHeading
+				}
+				ui.Text(c, nsLabel(choice.zh, choice.en)).FontSize(bodySize).FontWeight(weight).TextColor(fg).SingleLine()
+				ui.Box(c).Size(14, 14).Shrink(0).Center().Children(func() {
+					if active && !disabled {
+						nsIcon(c, "check", 14, fg)
+					}
+				})
 			})
 		}
 	})
@@ -153,16 +160,15 @@ func (a *App) appearanceAccentRow(c *ui.Context) {
 // appearanceWeightRow 绘制字重选项（重点加粗 / 整体加粗）。
 func (a *App) appearanceWeightRow(c *ui.Context) {
 	weight := a.Appearance.Draft.EffectiveWeight()
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, nsLabel("字重", "Weight")).Width(labelWNarrow).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
+	toolFormRow(c, nsLabel("字重：", "Weight:"), func() {
 		ui.RadioGroup(c, func() {
-			if ui.Radio(c, &weight, model.AppearanceWeightNormal, nsLabel("重点加粗", "Bold accents")).FontSize(bodySize).Changed() {
+			if ui.Radio(c, &weight, model.AppearanceWeightNormal, nsLabel("重点加粗", "Bold accents")).FontSize(bodySize).Width(localeWidth(126, 162)).Changed() {
 				a.Appearance.Draft.Weight = ""
 			}
-			if ui.Radio(c, &weight, model.AppearanceWeightStrong, nsLabel("整体加粗", "Bold text")).FontSize(bodySize).Changed() {
+			if ui.Radio(c, &weight, model.AppearanceWeightStrong, nsLabel("整体加粗", "Bold text")).FontSize(bodySize).Width(localeWidth(126, 162)).Changed() {
 				a.Appearance.Draft.Weight = model.AppearanceWeightStrong
 			}
-		}).Row().Gap(colGap)
+		}).Row().Wrap().Gap(colGap)
 	})
 }
 
@@ -171,22 +177,20 @@ func (a *App) appearanceWeightRow(c *ui.Context) {
 func (a *App) appearancePreviewPanel(c *ui.Context) {
 	p, l, font := a.appearancePreview()
 	w := appearanceWeightsFor(a.Appearance.Draft, p)
-	ui.Column(c).Background(p.Background).Border(1, p.Border).Radius(l.cardRadius).
-		Padding(l.panelPad).Gap(l.rowGap).Children(func() {
+	ui.Column(c).Background(p.Surface).Border(1, p.BorderSoft).Radius(l.cardRadius).Clip().Children(func() {
 		ui.Row(c).MinHeight(l.panelHeaderH).Gap(7).PaddingX(l.panelPad).AlignItems(ui.Center).
-			Background(p.PanelHeader).Border(1, p.BorderSoft).Radius(l.ctrlRadius).Children(func() {
+			Background(p.PanelHeader).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSoft).Children(func() {
 			ui.Box(c).Size(3.5, 14).Background(p.Accent).Radius(2)
 			title := nsLabel("外观预览", "Appearance preview")
 			ui.Text(c, title).Font(font).FontSize(l.titleSize).FontWeight(w.Heading).TextColor(p.Text).SingleLine()
 			nsHelp(c, title, nsLabel("选择后立即更新预览。点击「应用并保存」后，所有窗口使用新的外观。", "The preview updates immediately. Apply and save to use the new appearance in all windows."))
 		})
-		ui.Column(c).Background(p.Surface).Border(1, p.Border).Radius(l.cardRadius).
-			Padding(l.panelPad).Gap(l.rowGap).Children(func() {
+		ui.Column(c).Padding(l.panelPad).Gap(l.rowGap).Children(func() {
 			ui.Text(c, "正文示例：网卡配置与分流路由").Font(font).FontSize(l.bodySize).
 				FontWeight(w.Regular).TextColor(p.Text).SingleLine()
 			longNameText(c, "提示示例：改动会在应用前预览差异，失败时保留原配置。", font, l.hintSize, p.TextMuted).FontWeight(w.Regular)
 			ui.Row(c).Height(l.rowH).Gap(l.rowGap).AlignItems(ui.Center).Children(func() {
-				b := ui.ButtonBase(c).Height(l.buttonH).PaddingX(l.panelPad*0.8).AlignItems(ui.Center).Justify(ui.Center).
+				b := ui.Row(c).Height(l.buttonH).PaddingX(l.panelPad*0.8).AlignItems(ui.Center).Justify(ui.Center).
 					Background(p.Primary).Border(1, p.PrimaryPressed).Radius(l.ctrlRadius)
 				b.Children(func() {
 					ui.Text(c, "主要操作").Font(font).FontSize(l.bodySize).FontWeight(w.Heading).TextColor(p.PrimaryText).SingleLine()

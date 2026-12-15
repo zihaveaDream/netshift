@@ -292,7 +292,7 @@ func TestEnglishToolboxFitsWindowWidth(t *testing.T) {
 			t.Errorf("toolbox description %q overflows: %+v", want, r)
 		}
 	}
-	if tt.HasText("工具箱") || tt.HasText("C网群Ping器") {
+	if tt.HasText("工具箱") || tt.HasText("C 网群 Ping 器") {
 		t.Errorf("English toolbox still shows Chinese labels")
 	}
 }

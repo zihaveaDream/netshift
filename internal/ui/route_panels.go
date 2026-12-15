@@ -45,7 +45,7 @@ func (a *App) routePlanPanel(c *ui.Context) {
 				ui.Text(c, "# 勾选或添加目标网段后将自动预览待执行的 route 命令").Font(monoFont).FontSize(hintSize).TextColor(colCodeMuted)
 			} else {
 				for _, line := range a.Route.Preview {
-					ui.Text(c, "> "+line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).SingleLine()
+					ui.Text(c, "> "+line).Font(monoFont).FontSize(hintSize).TextColor(colCodeText).Wrap()
 				}
 			}
 		})
@@ -58,29 +58,27 @@ func (a *App) routePlanPanel(c *ui.Context) {
 // Checked plans use the panel surface, unlike the dark raw preview.
 func (a *App) routeStepRow(c *ui.Context, s routing.Step, state string) {
 	runs := s.Kind.Runs()
-	ui.Row(c).Height(24).PaddingX(6).Gap(8).AlignItems(ui.Center).Children(func() {
+	toolDataRow(c).PaddingY(5).Children(func() {
 		text := s.Command
-		if !runs {
-			text = routeStepName(s)
-		}
+		ink := colText
 		if runs {
-			ui.Text(c, "> "+text).Font(monoFont).FontSize(hintSize).TextColor(colText).SingleLine()
+			text = "> " + text
 		} else {
-			ui.Text(c, text).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+			text = routeStepName(s)
+			ink = colTextMuted
 		}
+		ui.Column(c).Grow(1).MinWidth(0).Gap(unit).Children(func() {
+			ui.Text(c, text).Font(monoFont).FontSize(hintSize).TextColor(ink).Wrap()
+			if s.Note != "" {
+				hint(c, s.Note)
+			}
+		})
 		fg, bg, border := routeStepColors(s.Kind, state)
 		label := s.Kind.String()
 		if state != "" {
 			label = s.Kind.String() + "  " + state
 		}
 		pill(c, label, fg, bg, border)
-		note := s.Note
-		if note != "" {
-			ui.Text(c, note).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
-		}
-		if runs {
-			ui.Spacer(c).Grow(1)
-		}
 	})
 }
 
@@ -123,7 +121,7 @@ func (a *App) routePendingPanel(c *ui.Context) {
 	ui.Row(c).PaddingX(9).PaddingY(6).Gap(rowGap).AlignItems(ui.Center).
 		Background(colWarnBg).Border(1, colWarnBorder).Radius(ctrlRadius).Children(func() {
 		pill(c, "需重新确认", colWarn, colWarnBg, colWarnBorder)
-		ui.Text(c, "路由表与预览时不一致，已按当前路由表重新生成上方计划；请核对后点击「确认执行」，或点「刷新预览」重新读取。").
+		ui.Text(c, "路由表与预览时不一致，已更新下方计划。请核对后点击「确认执行」，或点「刷新预览」重新读取。").
 			FontSize(hintSize).TextColor(colWarn).Grow(1)
 		quickChip(c, "放弃变更", false, a.cancelRouteConfirm)
 	})
@@ -249,22 +247,23 @@ func (a *App) routeUndoResultPanel(c *ui.Context) {
 // routeResultRow is one step of the result: the command, the kind and state
 // badge, and what the readback found, then how it was undone.
 func (a *App) routeResultRow(c *ui.Context, s routing.StepRun) {
-	ui.Row(c).Height(24).PaddingX(6).Gap(8).AlignItems(ui.Center).Children(func() {
+	toolDataRow(c).PaddingY(5).Children(func() {
 		text := s.Step.Command
 		if text == "" {
 			text = routeStepName(s.Step)
 		}
-		ui.Text(c, "> "+text).Font(monoFont).FontSize(hintSize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(unit).Children(func() {
+			ui.Text(c, "> "+text).Font(monoFont).FontSize(hintSize).TextColor(colText).Wrap()
+			if detail := routeResultDetail(s); detail != "" {
+				hint(c, detail)
+			}
+		})
 		fg, bg, border := routeStepColors(s.Step.Kind, s.State.String())
 		pill(c, s.Step.Kind.String()+"  "+s.State.String(), fg, bg, border)
-		detail := routeResultDetail(s)
-		if detail != "" {
-			ui.Text(c, detail).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
-		}
 	})
 	if s.Undo != nil && s.Undo.Command != "" {
-		ui.Row(c).Height(22).PaddingX(6).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "撤销 > "+s.Undo.Command).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+		ui.Row(c).MinHeight(24).PaddingX(7).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "撤销 > "+s.Undo.Command).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).Grow(1).MinWidth(0).Wrap()
 			pill(c, "撤销"+map[bool]string{true: "已回读确认", false: "未确认"}[s.Undo.Verified], colWarn, colWarnBg, colWarnBorder)
 		})
 	}

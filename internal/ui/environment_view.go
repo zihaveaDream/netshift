@@ -13,6 +13,9 @@ import (
 // combinations of several adapters by GUID, each with its role and complete
 // preset, optional split routes and the system proxy.
 func (a *App) openEnvironments() {
+	if a.focusWindow("environments") != nil {
+		return
+	}
 	a.loadEnvironments()
 	a.openWindow("environments", "网络环境 - NetShift", 1020, 720, 820, 540, a.EnvironmentsView)
 }
@@ -43,9 +46,9 @@ func (a *App) EnvironmentsView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			if a.Env.Draft == nil {
-				button(c, tr("environment.new"), 96, a.envStartNew).Disabled(a.busyNow() || a.ApplyBusy())
+				primaryButton(c, tr("environment.new"), localeWidth(104, 152), a.envStartNew).Disabled(a.busyNow() || a.ApplyBusy())
 			}
-			button(c, tr("common.refresh"), 80, a.envRefresh).Disabled(a.busyNow() || a.ApplyBusy())
+			button(c, tr("common.refresh"), localeWidth(104, 152), a.envRefresh).Disabled(a.busyNow() || a.ApplyBusy())
 			ui.Spacer(c).Grow(1)
 			button(c, tr("common.close"), 84, func() { a.closeWindow("environments") })
 		})
@@ -65,8 +68,8 @@ func (a *App) envActivePanel(c *ui.Context) {
 		for _, rec := range a.Env.Active {
 			rec := rec
 			ui.Row(c).Height(rowH).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, rec.EnvironmentName).Width(180).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
-				ui.Text(c, rec.Summary()).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+				longNameText(c, rec.EnvironmentName, "", bodySize, colText).Width(180).FontWeight(weightHeading)
+				longNameText(c, rec.Summary(), "", hintSize, colTextMuted).Grow(1)
 				if len(rec.Pending) > 0 {
 					pill(c, fmt.Sprintf("待重试 %d 项", len(rec.Pending)), colWarn, colWarnBg, colWarnBorder)
 				}
@@ -90,41 +93,48 @@ func (a *App) envListPanel(c *ui.Context) {
 			note(c, a.Env.LoadErr)
 		}
 		if len(a.Env.Envs) == 0 {
-			hint(c, nsLabel("暂无网络环境", "No environments yet"))
+			if a.Env.LoadErr == "" {
+				toolEmpty(c, "network", nsLabel("暂无网络环境", "No environments yet"),
+					nsLabel("选择「新建环境」组合网卡、路由和代理", "Choose New environment to group adapters, routes and proxy settings"))
+			}
 			return
 		}
-		ui.Column(c).Gap(4).Children(func() {
+		toolList(c, nsLabel("网络环境列表", "Environments"), len(a.Env.Envs), 5, rowH+26, func() {
 			for _, env := range a.Env.Envs {
 				env := env
 				selected := a.Env.Selected == env.ID
 				active := a.envActiveOf(env.ID) != nil
-				row := ui.Row(c).Height(rowH).PaddingX(6).Gap(6).AlignItems(ui.Center)
+				row := toolDataRow(c.Key("env-" + env.ID)).MinHeight(rowH + 26).Gap(6)
 				if selected {
-					row = row.Background(colSurfaceSubtle).Radius(ctrlRadius)
+					row.Background(colAccentSoft)
 				}
 				row.Children(func() {
-					ui.Text(c, env.Name).Width(180).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
-					if selected {
-						pill(c, "已选", colInfo, colInfoBg, colInfoBorder)
-					}
-					if active {
-						pill(c, "活动中", colSuccess, colSuccessBg, colSuccessBorder)
-					}
-					ui.Text(c, env.Summary()).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
-					button(c, tr("environment.select"), 56, func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(unit).Children(func() {
+						ui.Row(c).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+							longNameText(c, env.Name, "", bodySize, colText).FontWeight(weightHeading).Shrink(1)
+							if selected {
+								pill(c, nsLabel("已选", "Selected"), colInfo, colInfoBg, colInfoBorder).Shrink(0)
+							}
+							if active {
+								pill(c, nsLabel("活动中", "Active"), colSuccess, colSuccessBg, colSuccessBorder).Shrink(0)
+							}
+						})
+						longNameText(c, env.Summary(), "", hintSize, colTextMuted)
+					})
+					button(c, tr("environment.select"), localeWidth(64, 74), func() {
 						a.Env.Selected = env.ID
 						a.Env.DeleteArmed = ""
 					})
-					button(c, tr("environment.load"), 60, func() {
+					button(c, tr("environment.load"), localeWidth(64, 74), func() {
 						a.Env.Selected = env.ID
 						a.Env.DeleteArmed = ""
 						a.envPreviewByID(env.ID)
 					}).Disabled(a.busyNow() || a.ApplyBusy())
-					button(c, tr("environment.edit"), 60, func() {
+					button(c, tr("environment.edit"), localeWidth(64, 74), func() {
 						a.Env.Selected = env.ID
 						a.envEditSelected()
 					}).Disabled(a.busyNow() || a.ApplyBusy())
-					button(c, tr("environment.copy"), 60, func() {
+					button(c, tr("environment.copy"), localeWidth(64, 74), func() {
 						a.Env.Selected = env.ID
 						a.envCopySelected()
 					}).Disabled(a.busyNow() || a.ApplyBusy())
@@ -156,10 +166,10 @@ func (a *App) envEditorPanel(c *ui.Context) {
 	nsSection(c, "sliders", title, nsLabel(
 		"保持：不改动此项，退出环境时也不恢复。应用：使用环境中的配置，退出时恢复原值。恢复原值：还原首次使用前记录的配置。",
 		"Keep: leave this field unchanged, including on exit. Apply: use the environment setting and restore the original on exit. Restore: revert to the value recorded before first use."), headerRight, func() {
-		formRow(c, "名称:", func() {
-			textField(c, &d.Name, 240).Placeholder("如 客户现场")
-			ui.Text(c, "备注:").Width(42).FontSize(bodySize).TextColor(colLabel).SingleLine()
-			textField(c, &d.Note, 0).Grow(1).Placeholder("地点、用途等说明")
+		toolFormRow(c, "名称：", func() {
+			textField(c, &d.Name, 0).Grow(1).MinWidth(0).Placeholder("如 客户现场")
+			ui.Text(c, "备注：").Width(4 * bodySize).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			textField(c, &d.Note, 0).Grow(1).MinWidth(0).Placeholder("地点、用途等（选填）")
 		})
 		if d.Err != "" {
 			note(c, "✗ "+d.Err)
@@ -172,11 +182,11 @@ func (a *App) envEditorPanel(c *ui.Context) {
 		ui.Divider(c)
 		a.envDraftProxyRow(c, d)
 		ui.Row(c).Height(rowH + 6).Gap(8).AlignItems(ui.Center).Children(func() {
-			primaryButton(c, tr("environment.save"), 104, a.envSaveDraft).Disabled(a.busyNow())
+			primaryButton(c, tr("environment.save"), localeWidth(124, 170), a.envSaveDraft).Disabled(a.busyNow())
 			nsHelp(c, tr("environment.save"), nsLabel(
 				"保存只写入 environments.json，不修改任何系统设置。",
 				"Saving writes only environments.json and does not change any system settings."))
-			button(c, tr("environment.discard"), 96, a.envCancelEdit)
+			button(c, tr("environment.discard"), localeWidth(124, 170), a.envCancelEdit)
 			ui.Spacer(c).Grow(1)
 		})
 	})
@@ -185,7 +195,8 @@ func (a *App) envEditorPanel(c *ui.Context) {
 // envDraftAdapterRow draws one adapter's role and preset fields.
 func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 	da := &a.Env.Draft.Adapters[i]
-	ui.Column(c).Gap(4).Padding(8).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+	modeWidth := max(float32(192), 13*bodySize)
+	ui.Column(c).Gap(2*unit).Padding(panelPad).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 		ui.Row(c).Height(rowH).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, da.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine().MinWidth(0).Ellipsis("…").Tooltip(da.Name)
 			if da.GUID != "" {
@@ -195,35 +206,48 @@ func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 				pill(c, "当前系统未找到该 GUID", colWarn, colWarnBg, colWarnBorder)
 			}
 			ui.Spacer(c).Grow(1)
-			ui.Text(c, "角色:").Width(38).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			ui.Text(c, "角色：").Width(4 * bodySize).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			textField(c, &da.Role, 130).Placeholder("如 业务网卡").Tooltip("可填写业务网卡、互联网出口或备用等角色")
 		})
-		formRow(c, "地址:", func() {
+		static := false
+		toolFormRow(c, "地址：", func() {
 			ui.Select(c, &da.AddressAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
 			if envActionOfLabel(da.AddressAction) == environment.ActionApply {
-				ui.Select(c, &da.AddressMode, envAddrLabels).Width(140).Height(rowH - 2).FontSize(bodySize)
-				if envOptionKey(envAddrLabels, envAddrModes, da.AddressMode) == environment.ModeStatic {
-					textField(c, &da.AddressIP, 150).Placeholder("IP，多个用逗号分隔")
-					textField(c, &da.AddressMask, 150).Placeholder("掩码，多个用逗号分隔")
-					textField(c, &da.AddressGW, 0).Grow(1).Placeholder("网关，多个用逗号分隔，可写 网关:跃点")
+				ui.Select(c, &da.AddressMode, envAddrLabels).Width(modeWidth).Height(rowH - 2).FontSize(bodySize)
+				static = envOptionKey(envAddrLabels, envAddrModes, da.AddressMode) == environment.ModeStatic
+				if static {
+					nsHelp(c, "静态地址", "多个地址、掩码或网关按顺序用逗号分隔。网关可填写为「网关:跃点」。")
 				}
 			}
 		})
-		formRow(c, "DNS:", func() {
+		if static {
+			ui.Grid(c).Columns(3).Gap(rowGap).MarginStart(toolLabelWidth() + rowGap).Children(func() {
+				for _, field := range []struct {
+					name  string
+					value *string
+				}{{"IP 地址", &da.AddressIP}, {"子网掩码", &da.AddressMask}, {"默认网关", &da.AddressGW}} {
+					ui.Column(c).MinWidth(0).Gap(unit).Children(func() {
+						hint(c, field.name)
+						monoField(c, field.value, 0).MinWidth(0).Label("静态地址：" + field.name)
+					})
+				}
+			})
+		}
+		toolFormRow(c, "DNS：", func() {
 			ui.Select(c, &da.DNSAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
 			if envActionOfLabel(da.DNSAction) == environment.ActionApply {
-				ui.Select(c, &da.DNSMode, envDNSLabels).Width(110).Height(rowH - 2).FontSize(bodySize)
+				ui.Select(c, &da.DNSMode, envDNSLabels).Width(modeWidth).Height(rowH - 2).FontSize(bodySize)
 				if envOptionKey(envDNSLabels, envDNSModes, da.DNSMode) == environment.ModeManual {
-					textField(c, &da.DNSServers, 0).Grow(1).Placeholder("DNS 服务器，多个用逗号分隔")
+					monoField(c, &da.DNSServers, 0).Grow(1).Placeholder("DNS 服务器，多个用逗号分隔")
 				}
 			}
 		})
-		formRow(c, "跃点:", func() {
+		toolFormRow(c, "跃点：", func() {
 			ui.Select(c, &da.MetricAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
 			if envActionOfLabel(da.MetricAction) == environment.ActionApply {
-				ui.Select(c, &da.MetricMode, envMetricLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
+				ui.Select(c, &da.MetricMode, envMetricLabels).Width(modeWidth).Height(rowH - 2).FontSize(bodySize)
 				if envOptionKey(envMetricLabels, envMetricModes, da.MetricMode) == environment.ModeManual {
-					textField(c, &da.MetricValue, 80).Placeholder("1..9999")
+					monoField(c, &da.MetricValue, 80).Placeholder("1..9999")
 				}
 			}
 		})
@@ -232,43 +256,60 @@ func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 
 // envDraftRoutesRow draws the optional split routing fields.
 func (a *App) envDraftRoutesRow(c *ui.Context, d *envDraft) {
-	formRow(c, "分流路由:", func() {
-		ui.Select(c, &d.RoutesAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
-		if envActionOfLabel(d.RoutesAction) == environment.ActionKeep {
+	toolFormRow(c, "分流路由：", func() {
+		ui.Select(c, &d.RoutesAction, envActionLabels).Width(140).Height(rowH - 2).FontSize(bodySize)
+		switch envActionOfLabel(d.RoutesAction) {
+		case environment.ActionKeep:
 			hint(c, "保持当前路由表，不改动也不在退出时恢复")
-			return
-		}
-		if envActionOfLabel(d.RoutesAction) == environment.ActionApply {
-			options := make([]string, 0, len(d.Adapters))
-			for _, da := range d.Adapters {
-				if da.GUID != "" {
-					options = append(options, da.GUID)
-				}
-			}
-			if len(options) == 0 {
-				options = []string{"（无网卡）"}
-			}
-			ui.Text(c, "经网卡 GUID:").FontSize(hintSize).TextColor(colLabel).SingleLine()
-			ui.Select(c, &d.RoutesAdapter, options).Width(300).Height(rowH - 2).FontSize(hintSize)
-			textField(c, &d.RoutesGateway, 150).Placeholder("下一跳网关")
-			ui.Checkbox(c, &d.RoutesPersist, "永久路由").FontSize(hintSize)
-			ui.Checkbox(c, &d.RoutesDelete, "删除该网关默认路由").FontSize(hintSize)
-		} else {
+		case environment.ActionRestore:
 			hint(c, "恢复原值：撤销本环境此前添加的分流路由")
 		}
 	})
-	if envActionOfLabel(d.RoutesAction) == environment.ActionApply {
-		formRow(c, "路由目标:", func() {
-			monoField(c, &d.RoutesTargets, 0).Grow(1).Placeholder("每行一个：172.16.0.0/12 或 172.16.0.0 255.240.0.0，可加 直连")
-		})
+	if envActionOfLabel(d.RoutesAction) != environment.ActionApply {
+		return
 	}
+	options := make([]string, 0, len(d.Adapters))
+	for _, da := range d.Adapters {
+		if da.GUID != "" {
+			options = append(options, da.GUID)
+		}
+	}
+	if len(options) == 0 {
+		options = []string{"（无网卡）"}
+	}
+	toolFormRow(c, "出口网卡：", func() {
+		ui.Select(c, &d.RoutesAdapter, options).Grow(1).MinWidth(0).Height(rowH - 2).FontSize(bodySize).Label("出口网卡 GUID")
+		for _, da := range d.Adapters {
+			if da.GUID != "" && da.GUID == d.RoutesAdapter && da.Name != "" {
+				longNameText(c, da.Name, "", bodySize, colLabel).MaxWidth(180)
+				break
+			}
+		}
+	})
+	toolFormRow(c, "下一跳网关：", func() {
+		monoField(c, &d.RoutesGateway, 0).Grow(1).MinWidth(0).Placeholder("下一跳网关").Label("分流网关")
+	})
+	toolFormRow(c, "路由选项：", func() {
+		ui.Checkbox(c, &d.RoutesPersist, "重启后保留").FontSize(bodySize)
+		ui.Box(c).Width(colGap)
+		ui.Checkbox(c, &d.RoutesDelete, "删除该网关默认路由").FontSize(bodySize)
+	})
+	if d.RoutesDelete {
+		routeRemovalWarning(c)
+	}
+	ui.Row(c).Gap(rowGap).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, "路由目标：").Width(toolLabelWidth()).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel)
+		addressInputStyle(ui.TextArea(c, &d.RoutesTargets)).Grow(1).MinWidth(0).MinHeight(0).Height(3*rowH).Padding(7, 10).
+			FontSize(bodySize).FontWeight(weightInput).Label("路由目标网段").
+			Placeholder("每行一个网段，如 172.16.0.0/12")
+		nsHelp(c, "路由目标", "每行一个网段，支持 CIDR 或网段加点分掩码，如 172.16.0.0 255.240.0.0。行末可加「直连」。")
+	})
 }
 
-// envDraftProxyRow draws the optional system proxy fields. Scope selects
-// user WinINet, machine WinHTTP or both; PAC is configuration text only.
+// 将代理值与设置范围分行，窄窗口也能完整编辑地址与例外。
 func (a *App) envDraftProxyRow(c *ui.Context, d *envDraft) {
-	formRow(c, "系统代理:", func() {
-		ui.Select(c, &d.ProxyAction, envActionLabels).Width(96).Height(rowH - 2).FontSize(bodySize)
+	toolFormRow(c, "系统代理：", func() {
+		ui.Select(c, &d.ProxyAction, envActionLabels).Width(140).Height(rowH - 2).FontSize(bodySize)
 		switch envActionOfLabel(d.ProxyAction) {
 		case environment.ActionKeep:
 			hint(c, "保持当前系统代理，不改动也不在退出时恢复")
@@ -278,19 +319,24 @@ func (a *App) envDraftProxyRow(c *ui.Context, d *envDraft) {
 			if d.ProxyScope == "" || !stringInSlice(d.ProxyScope, envProxyScopeLabels) {
 				d.ProxyScope = envProxyScopeLabels[0]
 			}
-			ui.Select(c, &d.ProxyScope, envProxyScopeLabels).Width(190).Height(rowH - 2).FontSize(hintSize)
-			ui.Checkbox(c, &d.ProxyEnabled, "启用").FontSize(hintSize)
-			if d.ProxyEnabled {
-				textField(c, &d.ProxyServer, 190).Placeholder("代理服务器，如 127.0.0.1:7890（不含口令）")
-				textField(c, &d.ProxyOverride, 0).Grow(1).Placeholder("例外列表，如 localhost;127.*;<local>")
-			}
+			ui.Select(c, &d.ProxyScope, envProxyScopeLabels).Grow(1).MinWidth(0).Height(rowH - 2).FontSize(bodySize)
+			ui.Checkbox(c, &d.ProxyEnabled, "启用").FontSize(bodySize)
 		}
 	})
-	if envActionOfLabel(d.ProxyAction) == environment.ActionApply {
-		formRow(c, "代理 PAC:", func() {
-			textField(c, &d.ProxyPAC, 0).Grow(1).Placeholder("仅配置文本，不下载执行；WinHTTP 不支持 PAC，不能含口令或带凭据 URL")
+	if envActionOfLabel(d.ProxyAction) != environment.ActionApply {
+		return
+	}
+	if d.ProxyEnabled {
+		toolFormRow(c, "代理地址：", func() {
+			monoField(c, &d.ProxyServer, 0).Grow(1).MinWidth(0).Placeholder("如 127.0.0.1:7890（不含口令）")
+		})
+		toolFormRow(c, "例外列表：", func() {
+			monoField(c, &d.ProxyOverride, 0).Grow(1).MinWidth(0).Placeholder("如 localhost;127.*;<local>")
 		})
 	}
+	toolFormRow(c, "代理 PAC：", func() {
+		monoField(c, &d.ProxyPAC, 0).Grow(1).MinWidth(0).Placeholder("仅配置文本，不下载执行；WinHTTP 不支持 PAC，请勿填写凭据")
+	})
 }
 
 func stringInSlice(s string, list []string) bool {
@@ -331,11 +377,11 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 		"Confirming writes adapter settings, split routes and the system proxy in environment order; a full combined snapshot and exit-restore record are saved first. If a step fails, only items changed by this run are compensated and external changes are preserved."), headerRight, func() {
 		ui.Column(c).Gap(3).Children(func() {
 			for _, it := range p.Items {
-				ui.Row(c).MinHeight(22).Gap(6).AlignItems(ui.Center).Children(func() {
+				toolDataRow(c).PaddingY(5).Children(func() {
 					envItemStatePill(c, it.State)
-					ui.Text(c, it.Label).Width(170).FontSize(hintSize).TextColor(colText).SingleLine()
-					ui.Text(c, it.Field).Width(64).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
-					ui.Text(c, it.Action).Width(60).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+					longNameText(c, it.Label, "", bodySize, colText).Width(156)
+					longNameText(c, it.Field, "", hintSize, colLabel).Width(78).FontWeight(weightHeading)
+					longNameText(c, it.Action, "", hintSize, colTextMuted).Width(74)
 					text := it.Have
 					if it.Want != "" {
 						text += " → " + it.Want
@@ -343,7 +389,7 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 					if it.Detail != "" {
 						text += "（" + it.Detail + "）"
 					}
-					ui.Text(c, emptyDash(text)).Grow(1).FontSize(hintSize).TextColor(colText).SingleLine()
+					ui.Text(c, emptyDash(text)).Grow(1).MinWidth(0).Font(monoFont).FontSize(hintSize).TextColor(colText).Wrap()
 				})
 			}
 		})
@@ -365,28 +411,36 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 func (a *App) envReportPanel(c *ui.Context) {
 	r := a.Env.Report
 	headerRight := func() {
-		pill(c, string(r.Status), colInfo, colInfoBg, colInfoBorder)
+		switch r.Status {
+		case environment.StatusVerified, environment.StatusExitVerified:
+			pill(c, string(r.Status), colSuccess, colSuccessBg, colSuccessBorder)
+		case environment.StatusPartial, environment.StatusExitPartial, environment.StatusDrift:
+			pill(c, string(r.Status), colWarn, colWarnBg, colWarnBorder)
+		case environment.StatusBlocked, environment.StatusCompensated:
+			pill(c, string(r.Status), colDanger, colDangerBg, colDangerBorder)
+		default:
+			pill(c, string(r.Status), colInfo, colInfoBg, colInfoBorder)
+		}
 		quickChip(c, tr("environment.close_report"), false, func() { a.Env.ReportOpen = false })
 	}
-	title := "执行报告"
-	if r.Err != nil {
-		title = "执行报告 — " + r.Err.Error()
-	}
-	nsSection(c, "history", title, "", headerRight, func() {
+	nsSection(c, "history", nsLabel("执行报告", "Execution report"), "", headerRight, func() {
+		if r.Err != nil {
+			note(c, r.Err.Error())
+		}
 		if len(r.Items) == 0 {
 			hint(c, "没有逐项结果。")
 		}
 		ui.Column(c).Gap(3).Children(func() {
 			for _, it := range r.Items {
-				ui.Row(c).MinHeight(22).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, it.Label).Width(170).FontSize(hintSize).TextColor(colText).SingleLine()
-					ui.Text(c, it.Field).Width(64).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
-					ui.Text(c, it.Action).Width(60).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+				toolDataRow(c).PaddingY(5).Children(func() {
+					longNameText(c, it.Label, "", bodySize, colText).Width(156)
+					longNameText(c, it.Field, "", hintSize, colLabel).Width(78).FontWeight(weightHeading)
+					longNameText(c, it.Action, "", hintSize, colTextMuted).Width(74)
 					outcome := emptyDash(it.Outcome)
 					if it.Detail != "" {
 						outcome += "（" + it.Detail + "）"
 					}
-					ui.Text(c, outcome).Grow(1).FontSize(hintSize).TextColor(colText).SingleLine()
+					ui.Text(c, outcome).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colText).Wrap()
 				})
 			}
 		})

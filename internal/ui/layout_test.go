@@ -274,6 +274,39 @@ func TestMainViewSmallScreenScrollReachesFoldedSections(t *testing.T) {
 	}
 }
 
+// 问号两侧都应保留卡片底色；点击问号不得触发旁边的「配置历史与恢复」。
+func TestToolboxHelpInsideTile(t *testing.T) {
+	resetAppearanceForTest(t)
+	for _, width := range []int{1020, 680} {
+		app := newNetworkTabsApp(t)
+		app.openToolbox()
+		tt := ui.NewTester(app.MainView, width, 1000)
+		title := tr("toolbox.snapshots.title")
+		help := bounds(t, tt, title+"说明")
+		open := bounds(t, tt, title)
+		if open.X+open.W > help.X || !nearly(centerY(open), centerY(help)) {
+			t.Errorf("宽度 %d：入口与问号错位或重叠：%v %v", width, open, help)
+		}
+		frame := tt.Image()
+		if frame == nil {
+			t.Fatal("未生成工具箱画面")
+		}
+		want := color.RGBA{R: colSurfaceSubtle.R, G: colSurfaceSubtle.G, B: colSurfaceSubtle.B, A: 255}
+		for _, x := range []float32{help.X - 2, help.X + help.W + 2} {
+			if got := frame.RGBAAt(int(x), int(centerY(help))); got != want {
+				t.Errorf("宽度 %d：问号边缘 x=%.1f 的底色 %v，期望卡片底色 %v", width, x, got, want)
+			}
+		}
+		if err := tt.Click(title + "说明"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if app.work.page != pageToolbox || len(app.wins) != 0 {
+			t.Fatal("点击问号误开工具")
+		}
+	}
+}
+
 // TestWindowBackgroundIsTheSheet checks the palette reached the frame: the
 // navigation bar is the white surface, the sheet outside the cards is the
 // grey background, and the editor card face is white.
@@ -389,7 +422,7 @@ func TestDHCPHistoryLayoutOnTheGrid(t *testing.T) {
 		limit := float32(width)
 
 		// The limit row: label, field, box, chips, button, left to right on one line.
-		row := []string{"保留上限:", "无限制", "50", "200", "500", "保存上限"}
+		row := []string{"保留上限：", "无限制", "50", "200", "500", "保存上限"}
 		prev := bounds(t, tt, row[0])
 		for _, label := range row[1:] {
 			r := bounds(t, tt, label)
@@ -402,7 +435,7 @@ func TestDHCPHistoryLayoutOnTheGrid(t *testing.T) {
 			prev = r
 		}
 		// The filter row: search field then the adapter select, on one line.
-		search := bounds(t, tt, "筛选记录:")
+		search := bounds(t, tt, "筛选记录：")
 		selectAll := bounds(t, tt, "全部网卡")
 		if !nearly(centerY(search), centerY(selectAll)) || selectAll.X <= search.X {
 			t.Errorf("w%d: the filter row is not on one line: %v %v", width, search, selectAll)
@@ -417,7 +450,11 @@ func TestDHCPHistoryLayoutOnTheGrid(t *testing.T) {
 			}
 			hprev = r
 		}
-		stamp := bounds(t, tt, "2026-12-02 10:20:01")
+		stamp := bounds(t, tt, "2026-12-02")
+		clock := bounds(t, tt, "10:20:01")
+		if !nearly(stamp.X, clock.X) || clock.Y <= stamp.Y {
+			t.Errorf("w%d: 日期与时间应上下对齐：%v %v", width, stamp, clock)
+		}
 		ip := bounds(t, tt, "192.168.1.33")
 		gw := bounds(t, tt, "192.168.1.1")
 		source := bounds(t, tt, "恢复DHCP")
@@ -477,8 +514,61 @@ func TestDHCPHistoryLayoutOnTheGrid(t *testing.T) {
 	}
 }
 
+func TestRouteSelectionScrollAndOptions(t *testing.T) {
+	resetLocaleForTest(t)
+	resetAppearanceForTest(t)
+	app, _ := routeTestApp(t)
+	app.Route.KeepDefault = true
+	app.Route.Targets = append(app.Route.Targets,
+		routing.Target{Net: "192.168.1.0", Mask: "255.255.255.0"},
+		routing.Target{Net: "192.168.3.0", Mask: "255.255.255.0"},
+		routing.Target{Net: "192.168.4.0", Mask: "255.255.255.0"})
+	app.computeRoute()
+	tt := ui.NewTester(app.RouteView, 800, 840)
+	list := bounds(t, tt, "已选网段列表")
+	gateway := bounds(t, tt, "分流网关")
+	if list.H > 3*(rowH+4)+1 || gateway.Y <= list.Y+list.H || tt.HasText("可能改变上网出口") {
+		t.Fatalf("已选清单与网关布局异常：%v %v", list, gateway)
+	}
+	tt.Scroll(list.X+40, centerY(list), 0, 300)
+	tt.Frame()
+	last := bounds(t, tt, "#5")
+	if last.Y < list.Y || last.Y+last.H > list.Y+list.H+1 || !nearly(bounds(t, tt, "分流网关").Y, gateway.Y) {
+		t.Fatalf("清单未独立滚动：%v %v", list, last)
+	}
+	if err := tt.Click("保留默认路由"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.Route.KeepDefault || !tt.HasText("可能改变上网出口") {
+		t.Fatal("取消保留默认路由后未提示出口变化")
+	}
+}
+
+func TestEnvironmentRouteFieldsFit(t *testing.T) {
+	resetLocaleForTest(t)
+	resetAppearanceForTest(t)
+	app, _ := newEnvTestApp(t)
+	app.envStartNew()
+	fillSampleEnvDraft(app, "布局检查")
+	d := app.Env.Draft
+	d.RoutesAction, d.RoutesAdapter = "应用", envGUIDEth
+	d.RoutesTargets = "10.0.0.0/8\n172.16.0.0/12"
+	applyAppearanceTokens(model.AppearanceSettings{FontScale: model.AppearanceFontScaleLarge}, false, false)
+	tt := ui.NewTester(app.EnvironmentsView, 820, 1500)
+	for _, label := range []string{"静态地址：IP 地址", "静态地址：子网掩码", "静态地址：默认网关", "出口网卡 GUID", "分流网关", "删除该网关默认路由", "路由目标网段", "代理地址：", "例外列表："} {
+		r := bounds(t, tt, label)
+		if r.W <= 0 || r.X < windowPad || r.X+r.W > 820-windowPad {
+			t.Errorf("%s 超出编辑区域：%+v", label, r)
+		}
+	}
+	if r := bounds(t, tt, "路由目标网段"); r.H < 2*rowH {
+		t.Errorf("路由目标无法显示多行：%+v", r)
+	}
+}
+
 // TestRouteViewLayoutOnTheGrid checks the split-routing screen's geometry: the
-// candidate networks in two columns, the selected rows stacked, the commands
+// responsive candidate grid, the selected rows stacked, the commands
 // in order, and nothing past the right edge at the minimum width.
 func TestRouteViewLayoutOnTheGrid(t *testing.T) {
 	for _, width := range []int{900, 720} {
@@ -492,24 +582,25 @@ func TestRouteViewLayoutOnTheGrid(t *testing.T) {
 		app.computeRoute()
 		tt := ui.NewTester(app.RouteView, width, 760)
 
-		// The candidate grid fills row by row: the adapter's own /16 and /24
-		// share the first line, then its /8 and 172.16.0.0/12, then 10.0.0.0/8
-		// alone at the bottom left, under the first.
+		// 窄窗两列、宽窗三列。始终按原候选顺序填充，列线与间距保持一致。
 		own16 := bounds(t, tt, "192.168.0.0/16 (255.255.0.0)")
 		own24 := bounds(t, tt, "192.168.1.0/24 (255.255.255.0)")
+		own8 := bounds(t, tt, "192.0.0.0/8 (255.0.0.0)")
 		twelve := bounds(t, tt, "172.16.0.0/12 (255.240.0.0)")
 		ten := bounds(t, tt, "10.0.0.0/8 (255.0.0.0)")
-		if !nearly(centerY(own16), centerY(own24)) || own24.X <= own16.X {
-			t.Errorf("w%d: the first two candidates are not side by side: %v %v", width, own16, own24)
+		cols := 2
+		if width == 900 {
+			cols = 3
 		}
-		if !(centerY(twelve) > centerY(own24)) || !nearly(twelve.X, own24.X) {
-			t.Errorf("w%d: 172.16.0.0/12 is not under the right column: %v vs %v", width, twelve, own24)
-		}
-		if !(centerY(ten) > centerY(twelve)) || !nearly(ten.X, own16.X) {
-			t.Errorf("w%d: 10.0.0.0/8 is not under the left column: %v vs %v", width, ten, own16)
+		for i, r := range []ui.Rect{own16, own24, own8, twelve, ten} {
+			x := own16.X + float32(i%cols)*(own16.W+2*unit)
+			y := own16.Y + float32(i/cols)*(own16.H+2*unit)
+			if !nearly(r.X, x) || !nearly(r.Y, y) || !nearly(r.W, own16.W) || r.X+r.W > float32(width)-windowPad {
+				t.Errorf("w%d: 候选 %d 应位于 %.1f, %.1f，实际 %+v", width, i, x, y, r)
+			}
 		}
 		// The add row: label, field, mask select, button, in order on one line.
-		aprev := bounds(t, tt, "添加网段:")
+		aprev := bounds(t, tt, "添加网段：")
 		for _, label := range []string{"/24（约 254 台主机）", "+ 添加"} {
 			r := bounds(t, tt, label)
 			if !nearly(centerY(r), centerY(aprev)) || r.X <= aprev.X {
@@ -520,8 +611,8 @@ func TestRouteViewLayoutOnTheGrid(t *testing.T) {
 		// The selected rows: #1 above #2, their networks on the same column.
 		one := bounds(t, tt, "#1")
 		two := bounds(t, tt, "#2")
-		net1 := bounds(t, tt, "10.0.0.0/8")
-		net2 := bounds(t, tt, "172.16.0.0/12")
+		net1 := bounds(t, tt, "已选网段 10.0.0.0/8")
+		net2 := bounds(t, tt, "已选网段 172.16.0.0/12")
 		if two.Y <= one.Y || !nearly(net1.X, net2.X) || !nearly(centerY(net1), centerY(one)) {
 			t.Errorf("w%d: the selected rows are not stacked on one column: %v %v %v %v", width, one, two, net1, net2)
 		}

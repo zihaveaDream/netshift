@@ -16,6 +16,7 @@ import (
 // uncommitted edits to another.
 type workspaceState struct {
 	page           networkPage
+	toolHistory    bool // 从工具箱卡片进入配置历史时，Esc 返回工具箱。
 	historyVisited bool
 	historyAdapter string
 	drafts         map[string]*adapterDraft

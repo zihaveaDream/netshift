@@ -15,6 +15,11 @@ var helpBreaks = strings.NewReplacer(
 
 // 帮助锚点可用 Tab 聚焦。悬浮气泡由原生界面绘制，不占布局高度。
 func nsHelp(c *ui.Context, label, text string) ui.Element {
+	return nsTip(c, "help", label, text)
+}
+
+// 规则用问号，数据来源与统计口径用信息图标，键盘和鼠标共用同一套提示。
+func nsTip(c *ui.Context, glyph, label, text string) ui.Element {
 	name := strings.TrimSuffix(label, nsLabel("说明", " help")) + nsLabel("说明", " help")
 	anchor := ui.Box(c).Size(20, 20).Shrink(0).Radius(10).AlignItems(ui.Center).Justify(ui.Center).
 		Focusable().Label(name).Description(text)
@@ -23,7 +28,7 @@ func nsHelp(c *ui.Context, label, text string) ui.Element {
 		anchor = anchor.Background(colAccentSoft)
 		ink = colAccentSoftText
 	}
-	anchor.Children(func() { nsIcon(c, "help", 16, ink) })
+	anchor.Children(func() { nsIcon(c, glyph, 16, ink) })
 	ui.TooltipBase(c, anchor, func(tip ui.Element) {
 		width, _ := c.Size()
 		bg, fg := ui.Hex("#162237"), ui.Hex("#f9fbff")

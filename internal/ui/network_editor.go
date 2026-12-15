@@ -209,8 +209,8 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 			padR = inputPadX + 24 + 4
 		}
 		wrap := ui.Row(c).Grow(1).MinWidth(minInputW).Height(inputH).AlignItems(ui.Center).Children(func() {
-			in = ui.TextInput(c, value).Label(networkFieldName(fieldID)).Grow(1).MinWidth(0).Height(inputH).
-				Padding(0, padR, 0, inputPadX).FontSize(inputFont).FontWeight(weightInput).Font(monoFont).
+			in = addressInputStyle(ui.TextInput(c, value)).Label(networkFieldName(fieldID)).Grow(1).MinWidth(0).Height(inputH).
+				Padding(0, padR, 0, inputPadX).FontSize(inputFont).FontWeight(weightInput).
 				Placeholder(placeholder)
 			if changed {
 				in = in.Border(1, colAccent)

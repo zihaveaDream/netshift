@@ -29,15 +29,15 @@ func (a *App) OverviewView(c *ui.Context) {
 	}
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(windowPad).Gap(rowGap).Children(func() {
+			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				a.overviewSummaryPanel(c, egress, total, favCount)
 				if a.Overview.CompareOpen {
 					a.overviewComparePanel(c, egress)
 				}
 				if total == 0 {
 					nsSection(c, "network", tr("overview.list.title"), "", nil, func() {
-						hint(c, nsLabel("没有可显示的网卡。请刷新数据，或在主界面开启显示虚拟/VPN 网卡。",
-							"No adapters to show. Refresh data or enable virtual/VPN adapters in the main window."))
+						toolEmpty(c, "network", nsLabel("没有可显示的网卡", "No adapters to show"),
+							nsLabel("在主窗口刷新网卡，或开启显示虚拟和 VPN 网卡", "Refresh in the main window or show virtual and VPN adapters"))
 					})
 					return
 				}
@@ -48,7 +48,7 @@ func (a *App) OverviewView(c *ui.Context) {
 		})
 		footerBar(c, func() {
 			fbtn := func(label string, fn func()) ui.Element {
-				return button(c, label, 0, fn).PaddingX(8).Shrink(0)
+				return button(c, label, localeWidth(140, 182), fn).PaddingX(8).Shrink(0)
 			}
 			fbtn(tr("overview.refresh_egress"), func() { a.overviewRefreshFor("overview") }).Disabled(a.busyNow())
 			fbtn(tr("overview.reload_prefs"), func() {
@@ -62,7 +62,7 @@ func (a *App) OverviewView(c *ui.Context) {
 			fbtn(tr("overview.wizard"), a.openRouteWizard)
 			fbtn(tr("overview.pro_route"), a.openRoute)
 			ui.Spacer(c).Grow(1)
-			fbtn(tr("common.close"), func() { a.closeWindow("overview") })
+			button(c, tr("common.close"), 84, func() { a.closeWindow("overview") })
 		})
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
@@ -90,7 +90,7 @@ func (a *App) overviewSummaryPanel(c *ui.Context, egress EgressInfo, total, favC
 		fg, bg, border, label := overviewEgressBadge(egress)
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			pill(c, label, fg, bg, border)
-			ui.Text(c, overviewEgressHeadline(egress)).FontSize(bodySize).TextColor(colText).Grow(1).MinWidth(0)
+			ui.Text(c, overviewEgressHeadline(egress)).Font(monoFont).FontSize(bodySize).FontWeight(weightMedium).TextColor(colText).Grow(1).MinWidth(0).Wrap()
 		})
 		meta := make([]string, 0, 5)
 		if egress.Read && !egress.TableAt.IsZero() {
@@ -257,9 +257,9 @@ func (a *App) overviewCard(c *ui.Context, ad netcfg.Adapter, egress EgressInfo) 
 	selected := a.Overview.Selected == key
 	card := nsCard(c).Key("ov-card-" + key).OnClick(func() { a.overviewSelect(ad) })
 	if selected {
-		card = card.Border(1, colAccent)
+		card = card.Border(1, colAccent).Background(colSurface.Mix(colAccentSoft, 0.25))
 	}
-	card = card.PaddingX(16).PaddingY(14).Gap(11).Children(func() {
+	card = card.PaddingX(16).PaddingY(panelPad).Gap(rowGap).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Height(26).Width(26).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
 				Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(8).Children(func() {
@@ -271,14 +271,14 @@ func (a *App) overviewCard(c *ui.Context, ad netcfg.Adapter, egress EgressInfo) 
 			}
 			ui.Text(c, name).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).
 				SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(name)
-			nsHelp(c, name+nsLabel("详情", " details"), overviewCardHelp(fields))
+			nsTip(c, "info", name+nsLabel("详情", " details"), overviewCardHelp(fields))
 			ui.Spacer(c).Grow(1)
 			overviewStatusChip(c, ad)
 			if rlabel, fg, bg, border := overviewRoleBadge(role); rlabel != "" {
 				pill(c, rlabel, fg, bg, border)
 			}
 			favLabel := nsLabel("收藏", "Favorite")
-			favGlyph := "pin"
+			favGlyph := "star"
 			favColor := colLabel
 			if fav {
 				favLabel = nsLabel("已收藏", "Favorited")
@@ -287,11 +287,11 @@ func (a *App) overviewCard(c *ui.Context, ad netcfg.Adapter, egress EgressInfo) 
 			}
 			nsAction(c, favGlyph, favLabel, func() {
 				a.overviewToggleFavorite(ad)
-			}).TextColor(favColor).Tooltip(nsLabel("按网卡 GUID 收藏，网卡改名后仍保留", "Favorited by adapter GUID, kept after renaming"))
+			}).Width(localeWidth(84, 106)).TextColor(favColor).Tooltip(nsLabel("按网卡 GUID 收藏，网卡改名后仍保留", "Favorited by adapter GUID, kept after renaming"))
 			nsAction(c, "copy", nsLabel("复制", "Copy"), func() {
 				copyWithNotice(c, overviewCopyText(ad, a.profiles, a.Overview.TableEntries, a.Overview.TableRead, egress), ad.Name)
 				a.setStatus("✓ " + nsLabel("已复制网卡 [", "Copied overview of [") + ad.Name + nsLabel("] 的概览信息", "]"))
-			}).Tooltip(nsLabel("复制完整概览信息，含 GUID 身份、全部地址与判定依据", "Copy the complete overview including GUID identity, all addresses and basis"))
+			}).Width(localeWidth(84, 106)).Tooltip(nsLabel("复制完整概览信息，含 GUID 身份、全部地址与判定依据", "Copy the complete overview including GUID identity, all addresses and basis"))
 		})
 		ui.Box(c).Height(1).Background(colBorderSoft)
 		// 网关只放地址。完整跃点分解留在网卡详情中；读数异常直接在卡片显示。
@@ -313,7 +313,7 @@ func (a *App) overviewCard(c *ui.Context, ad netcfg.Adapter, egress EgressInfo) 
 			{label: nsLabel("DNS", "DNS"), field: fields[4]},
 			{label: nsLabel("接口跃点", "Interface metric"), field: fields[6]},
 		})
-		overviewFieldCell(c, nsLabel("匹配预设", "Matching presets"), fields[8], overviewCardInnerWidth(c))
+		overviewFieldCell(c, nsLabel("匹配预设", "Matching presets"), fields[8], overviewCardInnerWidth(c), "")
 	})
 	// The card itself is clickable: one click selects, a double click edits.
 	if card.DoubleClicked() {
@@ -339,23 +339,21 @@ func overviewCardInnerWidth(c *ui.Context) float32 {
 
 func overviewFieldGrid(c *ui.Context, cells []overviewCell) {
 	inner := overviewCardInnerWidth(c)
-	gap := float32(12)
-	colW := (inner - gap) / 2
-	if colW < 140 {
-		colW = 140
+	columns := 2
+	if inner >= 4*19*bodySize+3*colGap {
+		columns = 4
 	}
-	for i := 0; i < len(cells); i += 2 {
-		ui.Row(c).Gap(gap).AlignItems(ui.Start).Children(func() {
-			for j := i; j < len(cells) && j < i+2; j++ {
-				overviewFieldCell(c, cells[j].label, cells[j].field, colW)
-			}
-		})
-	}
+	colW := (inner - float32(columns-1)*colGap) / float32(columns)
+	ui.Grid(c).Columns(columns).Gap(colGap).Children(func() {
+		for _, cell := range cells {
+			overviewFieldCell(c, cell.label, cell.field, colW, monoFont)
+		}
+	})
 }
 
 // overviewFieldCell draws a small label above its value so long addresses and
 // gateway metrics wrap inside a fixed column without pushing the grid apart.
-func overviewFieldCell(c *ui.Context, label string, field compareField, width float32) {
+func overviewFieldCell(c *ui.Context, label string, field compareField, width float32, font string) {
 	labelText := label
 	fg := colText
 	if field.Missing {
@@ -373,7 +371,10 @@ func overviewFieldCell(c *ui.Context, label string, field compareField, width fl
 			if line == "" {
 				continue
 			}
-			ui.Text(c, line).FontSize(bodySize).TextColor(fg).MinWidth(0)
+			text := ui.Text(c, line).FontSize(bodySize).TextColor(fg).MinWidth(0).Wrap()
+			if font != "" {
+				text.Font(font)
+			}
 		}
 	})
 }
@@ -470,28 +471,24 @@ func (a *App) overviewComparePanel(c *ui.Context, egress EgressInfo) {
 			curA := overviewChoiceFor(a.adapters, a.Overview.CompareA)
 			curB := overviewChoiceFor(a.adapters, a.Overview.CompareB)
 			innerW := overviewCompareInnerWidth(c)
-			selW := innerW - labelW - rowGap
-			if selW > 320 {
-				selW = 320
+			columns := 2
+			if innerW < 50*bodySize {
+				columns = 1
 			}
-			if selW < 120 {
-				selW = 120
-			}
-			formRow(c, nsLabel("网卡 A:", "Adapter A:"), func() {
-				sel := ui.Select(c, &curA, choices).Width(selW).Height(rowH - 2).FontSize(bodySize)
-				if sel.Changed() {
-					if k := overviewKeyForChoice(a.adapters, curA); k != "" {
-						a.Overview.CompareA = k
-					}
+			ui.Grid(c).Columns(columns).Gap(colGap).Children(func() {
+				pick := func(label string, value, key *string) {
+					ui.Column(c).MinWidth(0).Gap(unit).Children(func() {
+						ui.Text(c, label).FontSize(hintSize).TextColor(colLabel).FontWeight(weightMedium)
+						sel := ui.Select(c, value, choices).MinWidth(0).Height(rowH).FontSize(bodySize).Tooltip(*value)
+						if sel.Changed() {
+							if k := overviewKeyForChoice(a.adapters, *value); k != "" {
+								*key = k
+							}
+						}
+					})
 				}
-			})
-			formRow(c, nsLabel("网卡 B:", "Adapter B:"), func() {
-				sel := ui.Select(c, &curB, choices).Width(selW).Height(rowH - 2).FontSize(bodySize)
-				if sel.Changed() {
-					if k := overviewKeyForChoice(a.adapters, curB); k != "" {
-						a.Overview.CompareB = k
-					}
-				}
+				pick(nsLabel("网卡 A：", "Adapter A:"), &curA, &a.Overview.CompareA)
+				pick(nsLabel("网卡 B：", "Adapter B:"), &curB, &a.Overview.CompareB)
 			})
 			adA, adB, ok := a.overviewComparePair()
 			if !ok {
@@ -512,12 +509,12 @@ func (a *App) overviewComparePanel(c *ui.Context, egress EgressInfo) {
 			adA, adB, _ = a.overviewComparePair()
 			fieldsA := adapterOverviewFields(adA, a.profiles, a.Overview.TableEntries, a.Overview.TableRead, egress)
 			fieldsB := adapterOverviewFields(adB, a.profiles, a.Overview.TableEntries, a.Overview.TableRead, egress)
-			cmpLabelW, cmpResultW, cmpValW, cmpGap := overviewCompareColumns(innerW)
-			ui.Row(c).Height(26).Gap(cmpGap).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, nsLabel("对比项", "Field")).Width(cmpLabelW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine().Ellipsis("…")
-				ui.Text(c, adA.Name).Width(cmpValW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine().Ellipsis("…")
-				ui.Text(c, adB.Name).Width(cmpValW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine().Ellipsis("…")
-				ui.Text(c, nsLabel("结果", "Result")).Width(cmpResultW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
+			cmpLabelW, cmpResultW, cmpValW, cmpGap := overviewCompareColumns(innerW - 14)
+			toolHead(c).Gap(cmpGap).Children(func() {
+				toolHeading(c, nsLabel("对比项", "Field"), cmpLabelW)
+				toolHeading(c, adA.Name, cmpValW)
+				toolHeading(c, adB.Name, cmpValW)
+				toolHeading(c, nsLabel("结果", "Result"), cmpResultW).TextAlign(ui.Center)
 			})
 			for i := range fieldsA {
 				fa, fb := fieldsA[i], fieldsB[i]
@@ -531,11 +528,12 @@ func (a *App) overviewComparePanel(c *ui.Context, egress EgressInfo) {
 					state = nsLabel("不同", "Different")
 					fg, bg, border = colInfo, colInfoBg, colInfoBorder
 				}
-				ui.Row(c.Key(fmt.Sprintf("ov-cmp-%d", i))).PaddingY(3).Gap(cmpGap).AlignItems(ui.Start).Children(func() {
+				toolDataRow(c.Key(fmt.Sprintf("ov-cmp-%d", i))).PaddingY(5).Gap(cmpGap).Children(func() {
 					ui.Text(c, fa.Label).Width(cmpLabelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Ellipsis("…").Tooltip(fa.Label)
-					ui.Text(c, fa.Value).Width(cmpValW).FontSize(hintSize).TextColor(colText)
-					ui.Text(c, fb.Value).Width(cmpValW).FontSize(hintSize).TextColor(colText)
-					pill(c, state, fg, bg, border)
+					for _, value := range []string{fa.Value, fb.Value} {
+						ui.Text(c, value).Width(cmpValW).MinWidth(0).FontSize(bodySize).TextColor(colText).Wrap()
+					}
+					ui.Row(c).Width(cmpResultW).Center().Children(func() { pill(c, state, fg, bg, border) })
 				})
 			}
 		})
@@ -554,7 +552,7 @@ func overviewCompareInnerWidth(c *ui.Context) float32 {
 // so narrow windows keep all columns and long names ellipsize instead of
 // running past the panel edge.
 func overviewCompareColumns(innerW float32) (labelW, resultW, valW, gap float32) {
-	labelW, resultW, gap = 100, 62, 8
+	labelW, resultW, gap = 9*hintSize, localeWidth(68, 94), 8
 	if innerW < 560 {
 		labelW, resultW = 84, 54
 	}

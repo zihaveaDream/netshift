@@ -251,49 +251,58 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 		start, end := a.dhcpHistoryPage(totalRows)
 		rows = a.dhcpHistoryRowsForIndices(indices[start:end])
 	}
+	_, height := c.Size()
+	// 常规窗口只滚动记录；极矮窗口或读取错误时，整页滚动以保留所有操作。
+	pinned := height >= 390+4*rowH && a.dhcpHistoryErr == ""
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
-				nsSection(c, "sliders", tr("dhcp.limit.title"), nsLabel("保留上限为任意正整数，勾选「无限制」则永不裁剪；快捷值立即生效。收藏的记录永不裁剪；首次/最近时间与获取次数按同一网卡同一配置累计，被动刷新不增加次数。", "The retention limit accepts any positive integer; checking Unlimited never trims and quick values apply immediately. Favorites are never trimmed; first/latest time and count are accumulated per adapter and configuration, and passive refreshes do not increase the count."), func() {
-					pill(c, a.dhcpHistoryCountLabel(), colInfo, colInfoBg, colInfoBorder)
-					if favs := a.dhcpHistoryFavoriteCount(); favs > 0 {
-						pill(c, fmt.Sprintf("收藏 %d 条（不参与裁剪）", favs), colWarn, colWarnBg, colWarnBorder)
+		content := func() {
+			nsSection(c, "sliders", tr("dhcp.limit.title"), nsLabel("保留上限为任意正整数，勾选「无限制」则永不裁剪；快捷值立即生效。收藏的记录永不裁剪；首次/最近时间与获取次数按同一网卡同一配置累计，被动刷新不增加次数。", "The retention limit accepts any positive integer; checking Unlimited never trims and quick values apply immediately. Favorites are never trimmed; first/latest time and count are accumulated per adapter and configuration, and passive refreshes do not increase the count."), func() {
+				pill(c, a.dhcpHistoryCountLabel(), colInfo, colInfoBg, colInfoBorder)
+				if favs := a.dhcpHistoryFavoriteCount(); favs > 0 {
+					pill(c, fmt.Sprintf("收藏 %d 条（不参与裁剪）", favs), colWarn, colWarnBg, colWarnBorder)
+				}
+			}, func() {
+				toolFormRow(c, "保留上限：", func() {
+					monoField(c, &a.DHCPHist.LimitText, 84).Disabled(a.DHCPHist.Unlimited || a.busyNow())
+					if ui.Checkbox(c, &a.DHCPHist.Unlimited, "无限制").FontSize(bodySize).Disabled(a.busyNow()).Changed() {
+						a.saveDHCPHistoryLimit()
 					}
-				}, func() {
-					formRow(c, "保留上限:", func() {
-						inlineField(c, &a.DHCPHist.LimitText, 84, rowH-2, bodySize).Disabled(a.DHCPHist.Unlimited || a.busyNow())
-						if ui.Checkbox(c, &a.DHCPHist.Unlimited, "无限制").FontSize(bodySize).Changed() {
-							a.saveDHCPHistoryLimit()
-						}
-						for _, n := range []int{50, 200, 500} {
-							n := n
-							quickChip(c, fmt.Sprint(n), a.busyNow(), func() { a.applyDHCPHistoryLimit(n, false) })
-						}
-						quickChip(c, "无限制", a.busyNow(), func() { a.applyDHCPHistoryLimit(0, true) })
-						ui.Spacer(c).Grow(1)
-						primaryButton(c, tr("dhcp.save_limit"), 92, a.saveDHCPHistoryLimit).Disabled(a.busyNow())
-					})
-					formRow(c, "筛选记录:", func() {
-						searchField(c, &a.DHCPHist.Query, "按网卡、IP、网关、DNS、MAC、GUID、服务器或备注筛选").Grow(1)
-						ui.Select(c, &a.DHCPHist.AdapterFilter, options).Width(200).Height(rowH - 2).FontSize(bodySize)
-					})
-					formRow(c, "显示选项:", func() {
-						ui.Checkbox(c, &a.DHCPHist.MergeSameConfig, "合并同配置展示").FontSize(bodySize)
-						ui.Checkbox(c, &a.DHCPHist.FavoritesOnly, "只看收藏").FontSize(bodySize)
-					})
-					note(c, a.dhcpHistoryErr)
+					for _, n := range []int{50, 200, 500} {
+						n := n
+						quickChip(c, fmt.Sprint(n), a.busyNow(), func() { a.applyDHCPHistoryLimit(n, false) }).Width(54).Height(rowH - 4)
+					}
+					ui.Spacer(c).Grow(1)
+					button(c, tr("dhcp.save_limit"), localeWidth(104, 114), a.saveDHCPHistoryLimit).Disabled(a.busyNow())
 				})
-				a.dhcpHistoryListPanel(c, rows, rawCount, totalRows)
+				toolFormRow(c, "筛选记录：", func() {
+					searchField(c, &a.DHCPHist.Query, nsLabel("搜索网卡、地址或备注", "Search adapters, addresses or notes")).Grow(1).MinWidth(0).
+						Tooltip(nsLabel("支持网卡、IP、网关、DNS、MAC、GUID、服务器或备注", "Search by adapter, IP, gateway, DNS, MAC, GUID, server or note"))
+					ui.Select(c, &a.DHCPHist.AdapterFilter, options).Width(200).Height(rowH - 2).FontSize(bodySize)
+				})
+				toolFormRow(c, "显示选项：", func() {
+					ui.Checkbox(c, &a.DHCPHist.MergeSameConfig, "合并同配置展示").FontSize(bodySize)
+					ui.Box(c).Width(colGap)
+					ui.Checkbox(c, &a.DHCPHist.FavoritesOnly, "只看收藏").FontSize(bodySize)
+				})
+				note(c, a.dhcpHistoryErr)
+			}).Shrink(0)
+			a.dhcpHistoryListPanel(c, rows, rawCount, totalRows, pinned)
+		}
+		if pinned {
+			ui.Column(c).Grow(1).MinHeight(0).Padding(windowPad).Gap(colGap).Children(content)
+		} else {
+			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+				ui.Column(c).Padding(windowPad).Gap(colGap).Children(content)
 			})
-		})
+		}
 		footerBar(c, func() {
-			button(c, tr("dhcp.collect"), 124, a.collectDHCPNow).Disabled(a.busyNow())
-			button(c, tr("dhcp.copy_all"), 96, func() { a.copyAllDHCPHistory(c) }).Disabled(len(a.dhcpHistory.Entries) == 0)
-			dangerButton(c, tr("dhcp.clear"), 96, func() { a.DHCPHist.ConfirmClear = true }).Disabled(len(a.dhcpHistory.Entries) == 0 || a.busyNow())
+			primaryButton(c, tr("dhcp.collect"), 124, a.collectDHCPNow).Disabled(a.busyNow())
+			button(c, tr("dhcp.copy_all"), 124, func() { a.copyAllDHCPHistory(c) }).Disabled(len(a.dhcpHistory.Entries) == 0)
+			dangerButton(c, tr("dhcp.clear"), 124, func() { a.DHCPHist.ConfirmClear = true }).Disabled(len(a.dhcpHistory.Entries) == 0 || a.busyNow())
 			ui.Spacer(c).Grow(1)
 			button(c, tr("common.close"), 84, func() { a.closeWindow("dhcp-history") })
 		})
-		statusBar(c, a.statusText(), a.Version(), a.busyNow())
+		statusBar(c, a.statusText(), a.Version(), a.busyNow() || a.DHCPHist.exporting)
 	})
 	if a.DHCPHist.ConfirmClear {
 		res := ui.AlertDialog(c, &a.DHCPHist.ConfirmClear, "确认清空 DHCP 历史",
@@ -327,146 +336,250 @@ func (a *App) DHCPHistoryView(c *ui.Context) {
 	}
 }
 
-// dhcpHistoryListPanel draws the entries: a header row with the filter's
-// pills and the pager, and one card per entry of the current page with its
-// lease and the 填入静态 / 复制 / 删除 buttons.
-func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow, rawCount, totalRows int) {
-	// The header and the rows share these column widths.
-	const (
-		colTime   float32 = 132
-		colIf     float32 = 104
-		colIP     float32 = 152
-		colGw     float32 = 100
-		colAction float32 = 172
-	)
+// 表头、记录和操作共用列宽。先给地址和操作留足空间，额外宽度分给网卡与 DNS。
+type dhcpColumns struct {
+	detail, stamp, adapter, ip, gateway, actions, gap float32
+	stackActions                                      bool
+}
+
+func dhcpColumnsFor(width float32) dhcpColumns {
+	inner := width - 2*(windowPad+panelPad+1+7)
+	g := dhcpColumns{
+		detail: 24, stamp: 6 * bodySize, ip: 12 * hintSize, gateway: 9 * hintSize,
+		actions: 13*bodySize + 2*unit, gap: 6,
+	}
+	available := func() float32 {
+		return inner - g.detail - g.stamp - g.ip - g.gateway - g.actions - 6*g.gap
+	}
+	if available() < 5*bodySize+9*hintSize {
+		g.detail, g.stamp, g.gap = 22, 5.8*bodySize, 5
+		g.gateway, g.actions = 8.5*hintSize, 12*bodySize+2*unit
+	}
+	room := available()
+	if room < 4.8*bodySize+8.5*hintSize {
+		g.stackActions = true
+		room += g.actions + g.gap
+	}
+	g.adapter = min(12*bodySize, room-8.5*hintSize, max(4.8*bodySize, room*0.42))
+	return g
+}
+
+func (a *App) dhcpHistoryListPanel(c *ui.Context, rows []dhcpHistoryRow, rawCount, totalRows int, pinned bool) {
+	width, _ := c.Size()
+	g := dhcpColumnsFor(width)
+	filtered := strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll || a.DHCPHist.FavoritesOnly
 	headerRight := func() {
-		filtered := strings.TrimSpace(a.DHCPHist.Query) != "" || a.DHCPHist.AdapterFilter != dhcpAdapterFilterAll || a.DHCPHist.FavoritesOnly
-		if a.DHCPHist.MergeSameConfig && len(a.dhcpHistory.Entries) > 0 {
-			pill(c, fmt.Sprintf("筛选出 %d 条，合并为 %d 组", rawCount, totalRows), colWarn, colWarnBg, colWarnBorder)
-		} else if filtered && len(a.dhcpHistory.Entries) > 0 {
-			pill(c, fmt.Sprintf("筛选出 %d 条", totalRows), colWarn, colWarnBg, colWarnBorder)
+		if len(a.dhcpHistory.Entries) == 0 {
+			return
 		}
-		if len(a.dhcpHistory.Entries) > 0 {
-			if filtered {
-				quickChip(c, "复制筛选", false, func() { a.copyFilteredDHCPHistory(c, a.filteredDHCPHistory()) })
-			}
-			quickChip(c, "导出筛选", false, a.startDHCPExport)
+		if a.DHCPHist.MergeSameConfig {
+			pill(c, fmt.Sprintf("筛选出 %d 条，合并为 %d 组", rawCount, totalRows), colInfo, colInfoBg, colInfoBorder)
+		} else if filtered {
+			pill(c, fmt.Sprintf("筛选出 %d 条", totalRows), colInfo, colInfoBg, colInfoBorder)
 		}
-		if filtered && len(a.dhcpHistory.Entries) > 0 {
+		if filtered {
 			quickChip(c, "清除筛选", false, func() {
 				a.DHCPHist.Query = ""
 				a.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
 				a.DHCPHist.FavoritesOnly = false
+				a.DHCPHist.Page = 0
 			})
+			quickChip(c, "复制筛选", rawCount == 0, func() { a.copyFilteredDHCPHistory(c, a.filteredDHCPHistory()) })
 		}
-		if pages := (totalRows + dhcpHistoryPageSize - 1) / dhcpHistoryPageSize; pages > 1 {
-			quickChip(c, "‹ 上一页", a.DHCPHist.Page == 0, func() { a.DHCPHist.Page-- })
-			pill(c, fmt.Sprintf("第 %d / %d 页", a.DHCPHist.Page+1, pages), colSurfaceSubtle, colSurface, colBorderSoft)
-			quickChip(c, "下一页 ›", a.DHCPHist.Page >= pages-1, func() { a.DHCPHist.Page++ })
-			quickChip(c, "末页", a.DHCPHist.Page >= pages-1, func() { a.DHCPHist.Page = pages - 1 })
-		}
+		quickChip(c, "导出筛选", rawCount == 0 || a.DHCPHist.exporting || a.DHCPHist.ConfirmExport, a.startDHCPExport).
+			Tooltip("导出全部符合条件的原始记录，包含其他页和合并前的记录")
 	}
-	nsSection(c, "history", tr("dhcp.list.title"), nsLabel("网卡通过 DHCP 获取到有效 IPv4 后自动记录在此处（169.254 自动地址不计入），也可用「立即采集当前」；合并同配置展示会把同一配置的记录合为一行。", "Leases are recorded here automatically when an adapter gets a valid IPv4 via DHCP (169.254 addresses are excluded); Collect now also works manually, and merging shows one row per configuration."), headerRight, func() {
-		headerCell := func(label string, width float32) {
-			ui.Text(c, label).Width(width).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
-		}
-		// The header sits over the rows' content: a row card has a 1px border
-		// around the same padding, so the header takes one pixel more.
-		ui.Row(c).Height(24).PaddingX(7).Gap(6).AlignItems(ui.Center).Children(func() {
-			headerCell("时间", colTime)
-			headerCell("网卡", colIf)
-			headerCell("IPv4 / 掩码", colIP)
-			headerCell("默认网关", colGw)
-			ui.Text(c, "DNS").Grow(1).MinWidth(0).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).SingleLine()
-			ui.Box(c).Width(colAction)
+	help := nsLabel("网卡通过 DHCP 获取有效 IPv4 后自动记录，排除 169.254 自动地址。点击行首箭头查看租约、获取次数与网卡标识。合并展示时，列表显示同配置的最新记录。", "Valid IPv4 leases are recorded automatically, excluding 169.254 addresses. Expand a row for lease details, acquisition times and adapter identity. Merged rows show the latest record.")
+	nsSection(c, "history", tr("dhcp.list.title"), help, headerRight, func() {
+		toolPager(c, &a.DHCPHist.Page, (totalRows+dhcpHistoryPageSize-1)/dhcpHistoryPageSize)
+		toolHead(c).Gap(g.gap).Shrink(0).Children(func() {
+			ui.Box(c).Width(g.detail).Shrink(0)
+			toolHeading(c, nsLabel("时间", "Time"), g.stamp)
+			toolHeading(c, nsLabel("网卡", "Adapter"), g.adapter)
+			toolHeading(c, nsLabel("IPv4 / 掩码", "IPv4 / mask"), g.ip)
+			toolHeading(c, nsLabel("默认网关", "Gateway"), g.gateway)
+			toolHeading(c, "DNS", 0)
+			if !g.stackActions {
+				toolHeading(c, nsLabel("操作", "Actions"), g.actions).TextAlign(ui.Center)
+			}
 		})
-		switch {
-		case len(a.dhcpHistory.Entries) == 0:
-			ui.Column(c).PaddingY(14).Gap(4).Children(func() {
-				hint(c, "暂无 DHCP 自动获取记录。")
-			})
-		case len(rows) == 0:
-			ui.Column(c).PaddingY(14).Gap(4).Children(func() {
-				hint(c, "没有匹配当前筛选条件的记录。")
-			})
-		default:
-			ui.Column(c).Gap(4).Children(func() {
-				for _, row := range rows {
-					a.dhcpHistoryRow(c, row, colTime, colIf, colIP, colGw, colAction)
-				}
-			})
+		if len(a.dhcpHistory.Entries) == 0 {
+			if a.dhcpHistoryErr == "" {
+				toolEmpty(c, "clock", nsLabel("暂无 DHCP 自动获取记录。", "No DHCP leases yet"), nsLabel("选择「立即采集当前」读取现有租约", "Choose Collect now to read current leases"))
+			}
+			return
 		}
-	}).Grow(1)
+		if len(rows) == 0 {
+			toolEmpty(c, "search", nsLabel("没有匹配当前筛选条件的记录。", "No matching leases"), nsLabel("修改条件或清除筛选", "Edit or clear the filters"))
+			return
+		}
+		body := func() {
+			for _, row := range rows {
+				a.dhcpHistoryRow(c, row, g)
+			}
+		}
+		if pinned {
+			ui.Scroll(c.Key(a.DHCPHist.Page)).Label("DHCP 记录列表").Grow(1).MinHeight(0).MarginEnd(-panelPad).Children(func() {
+				ui.Column(c).PaddingEnd(panelPad).Children(body)
+			})
+		} else {
+			ui.Column(c).Children(body)
+		}
+	}).Grow(1).MinHeight(0)
 }
 
-// dhcpHistoryRow draws one entry (or one merged configuration) as a card:
-// the table columns on top, then the acquisition summary, DHCP server and
-// expiry (未知 shown explicitly), GUID and note, then the row's actions. The
-// top line keeps the original columns and buttons so the layout grid stays
-// the same.
-func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, colTime, colIf, colIP, colGw, colAction float32) {
+// 主行只展示现场核对所需的两行读数。展开状态、备注草稿均按记录键关联。
+func (a *App) dhcpHistoryRow(c *ui.Context, row dhcpHistoryRow, g dhcpColumns) {
 	e := row.entry
-	ui.Column(c.Key("dhcp:"+e.Key())).PaddingX(6).Gap(3).
-		Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-		ui.Row(c).Height(40).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Width(colTime).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, e.At.Format("2006-01-02 15:04:05")).FontSize(hintSize).TextColor(colText).
-					SingleLine().Ellipsis("…").MinWidth(0)
-				ui.Text(c, emptyDash(e.Source)).FontSize(hintSize).TextColor(colTextMuted).
-					SingleLine().Ellipsis("…").MinWidth(0).Tooltip("来源：" + e.Source)
-			})
-			ui.Column(c).Width(colIf).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, e.Adapter).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
-				ui.Text(c, e.AdapterType).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
-			})
-			ui.Column(c).Width(colIP).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, e.IP).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
-				ui.Text(c, dhcpMaskLabel(e.Mask)).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
-			})
-			ui.Text(c, emptyDash(e.Gateway)).Width(colGw).FontSize(hintSize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
-			ui.Text(c, emptyDash(strings.Join(e.DNS, ", "))).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colText).
-				SingleLine().Ellipsis("…").MinWidth(0).Tooltip("DNS（按顺序）：" + strings.Join(e.DNS, ", "))
-			ui.Row(c).Width(colAction).Gap(4).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-				quickChip(c, "填入静态", a.busyNow(), func() { a.fillStaticFromDHCP(e) }).
-					Tooltip("将该记录的 IP / 掩码 / 网关 / 全部 DNS 填入主界面并切为「使用以下地址」")
-				quickChip(c, "复制", false, func() { a.copyDHCPEntry(c, e) })
-				if row.merged && len(row.entries) > 1 {
-					dangerChip(c, "删除", a.busyNow(), func() { a.deleteDHCPRows(row) })
+	key := e.Key()
+	expanded := a.DHCPHist.detailKey == key
+	editing := a.DHCPHist.NoteEditKey == key
+	record := ui.Column(c.Key("dhcp:"+key)).Padding(7).Gap(unit).
+		BorderWidth(0, 0, 1, 0).BorderColor(colBorderSoft)
+	if editing || expanded {
+		record.Background(colSurface.Mix(colAccentSoft, 0.48))
+	} else if record.Hovered() {
+		record.Background(colSurfaceHover)
+	}
+	record.Children(func() {
+		ui.Row(c).MinHeight(rowH + 16).Gap(g.gap).AlignItems(ui.Center).Children(func() {
+			glyph, detailLabel := "right", nsLabel("展开租约详情", "Show lease details")
+			if expanded {
+				glyph, detailLabel = "down", nsLabel("收起租约详情", "Hide lease details")
+			}
+			nsAction(c, glyph, "", func() {
+				if expanded {
+					a.DHCPHist.detailKey = ""
 				} else {
-					dangerChip(c, "删除", a.busyNow(), func() { a.deleteDHCPEntry(e) })
+					a.DHCPHist.detailKey = key
+				}
+			}).Width(g.detail).PaddingX(0).Label(detailLabel + " " + e.IP).Tooltip(detailLabel + "\n" + dhcpLeaseInfoText(e))
+			ui.Column(c).Width(g.stamp).Shrink(0).Gap(unit).Children(func() {
+				date, clock := "-", "-"
+				if !e.At.IsZero() {
+					date, clock = e.At.Format("2006-01-02"), e.At.Format("15:04:05")
+				}
+				ui.Text(c, date).Font(monoFont).FontSize(bodySize).TextColor(colText).SingleLine().Tooltip(dhcpSummaryText(row))
+				ui.Text(c, clock).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+			})
+			ui.Column(c).Width(g.adapter).Shrink(0).Gap(unit).Children(func() {
+				longNameText(c, emptyDash(e.Adapter), "", bodySize, colText).FontWeight(weightMedium)
+				longNameText(c, emptyDash(e.Source), "", hintSize, colTextMuted)
+			})
+			ui.Column(c).Width(g.ip).Shrink(0).Gap(unit).Children(func() {
+				longNameText(c, e.IP, monoFont, bodySize+1, colText).FontWeight(weightHeading)
+				longNameText(c, dhcpMaskLabel(e.Mask), monoFont, hintSize, colTextMuted)
+			})
+			longNameText(c, emptyDash(e.Gateway), monoFont, hintSize, colText).Width(g.gateway).Shrink(0)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(unit).Children(func() {
+				if len(e.DNS) == 0 {
+					hint(c, "—")
+				}
+				fullDNS := strings.Join(e.DNS, "\n")
+				for i, server := range e.DNS[:min(2, len(e.DNS))] {
+					ink := colText
+					if i == 1 {
+						ink = colTextMuted
+					}
+					ui.Text(c, server).Font(monoFont).FontSize(hintSize).TextColor(ink).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(fullDNS)
 				}
 			})
-		})
-		// Acquisition summary, DHCP server and lease expiry, with 未知 shown
-		// explicitly when the lease does not carry them.
-		summary := dhcpSummaryText(row)
-		leaseInfo := dhcpLeaseInfoText(e)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, summary).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
-				SingleLine().Ellipsis("…").Tooltip(summary)
-			ui.Text(c, leaseInfo).Width(280).MinWidth(0).FontSize(hintSize).TextColor(colText).
-				SingleLine().Ellipsis("…").Tooltip(leaseInfo)
-			ui.Spacer(c).Grow(1)
-			if row.allFavorite {
-				quickChip(c, "取消收藏", a.busyNow(), func() { a.toggleDHCPFavorite(row) }).Tooltip("收藏的记录不参与上限裁剪")
-			} else {
-				quickChip(c, "收藏", a.busyNow(), func() { a.toggleDHCPFavorite(row) }).Tooltip("收藏的记录不参与上限裁剪")
+			if !g.stackActions {
+				ui.Column(c).Width(g.actions).Shrink(0).Gap(2).Children(func() { a.dhcpRowActions(c, row, g) })
 			}
-			quickChip(c, "备注", a.busyNow(), func() { a.startDHCPNoteEdit(row) })
-			quickChip(c, "存为方案", a.busyNow(), func() { a.saveDHCPAsProfile(row, false) })
 		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			meta := "GUID: " + dhcpGUIDText(e) + "  备注: " + emptyDash(e.Note)
-			ui.Text(c, meta).Grow(1).MinWidth(0).FontSize(hintSize).TextColor(colTextMuted).
-				SingleLine().Ellipsis("…").Tooltip(meta)
-		})
-		if a.DHCPHist.NoteEditKey == e.Key() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "备注:").FontSize(hintSize).TextColor(colLabel)
-				inlineField(c, &a.DHCPHist.NoteText, 320, rowH-4, bodySize).Grow(1)
-				primaryButton(c, tr("dhcp.save_note"), 84, func() { a.saveDHCPNote(row) }).Disabled(a.busyNow())
-				button(c, tr("common.cancel"), 64, func() { a.cancelDHCPNoteEdit() })
+		if g.stackActions {
+			ui.Row(c).Wrap().Gap(unit).AlignItems(ui.Center).Justify(ui.End).Children(func() { a.dhcpRowActions(c, row, g) })
+		}
+		if !expanded && (row.count > 1 || len(e.DNS) > 2 || (!editing && e.Note != "")) {
+			ui.Row(c).MarginStart(g.detail + g.gap).AlignItems(ui.Center).Gap(rowGap).Children(func() {
+				if row.count > 1 {
+					pill(c, fmt.Sprintf(nsLabel("共 %d 次", "%d leases"), row.count), colInfo, colInfoBg, colInfoBorder)
+				}
+				if len(e.DNS) > 2 {
+					pill(c, fmt.Sprintf("DNS +%d", len(e.DNS)-2), colLabel, colSurfaceSubtle, colBorder).Tooltip(strings.Join(e.DNS, "\n"))
+				}
+				if !editing && e.Note != "" {
+					longNameText(c, nsLabel("备注：", "Note: ")+e.Note, "", hintSize, colLabel).Grow(1)
+				}
 			})
+		}
+		if editing {
+			ui.Row(c).MarginStart(g.detail + g.gap).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, nsLabel("备注：", "Note:")).FontSize(hintSize).TextColor(colLabel)
+				inlineField(c, &a.DHCPHist.NoteText, 0, rowH-2, bodySize).Grow(1).MinWidth(0)
+				primaryButton(c, tr("dhcp.save_note"), 104, func() { a.saveDHCPNote(row) }).Disabled(a.busyNow())
+				button(c, tr("common.cancel"), 80, a.cancelDHCPNoteEdit)
+			})
+		}
+		if expanded {
+			dhcpLeaseDetailPanel(c, row, g.detail+g.gap)
+		}
+	})
+}
+
+func (a *App) dhcpRowActions(c *ui.Context, row dhcpHistoryRow, g dhcpColumns) {
+	e, busy := row.entry, a.busyNow()
+	action := func(label string, width float32, disabled bool, click func()) ui.Element {
+		return nsAction(c, "", label, click).Width(width * (g.actions - 2*unit) / 13).PaddingX(1).Height(max(24, buttonH-6)).Disabled(disabled)
+	}
+	primary := func() {
+		action("填入静态", 5, busy, func() { a.fillStaticFromDHCP(e) }).
+			Background(colAccentSoft).TextColor(colAccentSoftText).Tooltip("填写主界面的 IP、掩码、网关与全部 DNS，切为静态地址")
+		action("复制", 3.5, false, func() { a.copyDHCPEntry(c, e) })
+		action("删除", 4.5, busy, func() {
+			if row.merged && len(row.entries) > 1 {
+				a.deleteDHCPRows(row)
+			} else {
+				a.deleteDHCPEntry(e)
+			}
+		}).TextColor(colDanger)
+	}
+	secondary := func() {
+		action("存为方案", 5, busy, func() { a.saveDHCPAsProfile(row, false) })
+		action("备注", 3.5, busy, func() { a.startDHCPNoteEdit(row) })
+		label := "收藏"
+		if row.allFavorite {
+			label = "取消收藏"
+		}
+		fav := action(label, 4.5, busy, func() { a.toggleDHCPFavorite(row) }).Tooltip("收藏的记录不参与上限裁剪")
+		if row.allFavorite {
+			fav.TextColor(colAccentSoftText).Background(colAccentSoft)
+		}
+	}
+	if g.stackActions {
+		primary()
+		secondary()
+		return
+	}
+	ui.Row(c).Gap(unit).Center().Children(primary)
+	ui.Row(c).Gap(unit).Center().Children(secondary)
+}
+
+func dhcpLeaseDetailPanel(c *ui.Context, row dhcpHistoryRow, inset float32) {
+	e := row.entry
+	server, expiry := strings.TrimSpace(e.Server), dhcpTimeText(e.ExpiresAt)
+	if server == "" {
+		server = nsLabel("未知", "Unknown")
+	}
+	if e.ExpiresAt.IsZero() {
+		expiry = nsLabel("未知", "Unknown")
+	}
+	ui.Column(c).MarginStart(inset).Padding(10, 12).Gap(rowGap).Background(colSurface).Radius(ctrlRadius).Children(func() {
+		toolFacts(c, 3,
+			toolFact{nsLabel("首次获取", "First acquired"), dhcpTimeText(row.firstAt), monoFont},
+			toolFact{nsLabel("最近获取", "Last acquired"), dhcpTimeText(row.lastAt), monoFont},
+			toolFact{nsLabel("获取次数", "Acquisitions"), fmt.Sprint(row.count), monoFont},
+			toolFact{nsLabel("DHCP 服务器", "DHCP server"), server, monoFont},
+			toolFact{nsLabel("租约到期", "Lease expiry"), expiry, monoFont},
+			toolFact{nsLabel("网卡类型", "Adapter type"), e.AdapterType, ""},
+		)
+		ui.Text(c, "GUID："+dhcpGUIDText(e)).FontSize(hintSize).TextColor(colLabel).Wrap()
+		if len(e.DNS) > 2 {
+			ui.Text(c, "DNS："+strings.Join(e.DNS, ", ")).Font(monoFont).FontSize(hintSize).TextColor(colLabel).Wrap()
+		}
+		if e.Note != "" {
+			ui.Text(c, nsLabel("备注：", "Note: ")+e.Note).FontSize(bodySize).TextColor(colText).Wrap()
 		}
 	})
 }

@@ -19,7 +19,7 @@ func TestSubnetTypedCIDRAndInvalidateSplit(t *testing.T) {
 			t.Fatal(a.Sub.SplitErr)
 		}
 		tt := ui.NewTester(a.SubnetView, 760, 760)
-		rect := bounds(t, tt, "IP / CIDR:")
+		rect := bounds(t, tt, "IP / CIDR：")
 		tt.ClickAt(rect.X+rect.W+rowGap+22, rect.Y+rect.H/2)
 		tt.Key(ui.Cmd, ui.KeyA)
 		for _, ch := range input {
@@ -34,6 +34,25 @@ func TestSubnetTypedCIDRAndInvalidateSplit(t *testing.T) {
 		if len(a.Sub.SplitResults) != 0 || a.Sub.SplitNote != "" {
 			t.Error("输入已变化，仍显示上一网段的拆分结果")
 		}
+	}
+}
+
+func TestSubnetReadingCopiesOnlyValidResult(t *testing.T) {
+	a := newLayoutApp(t)
+	a.Sub.IP = "192.0.2.5/24"
+	a.recalcSubnet()
+	tt := ui.NewTester(a.SubnetView, 760, 760)
+	if err := tt.Click("复制：网段 CIDR"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "192.0.2.0/24" || !strings.Contains(a.statusText(), got) {
+		t.Fatalf("复制网段结果：剪贴板 %q，状态 %q", got, a.statusText())
+	}
+	a.Sub.IP = "192.0.2.5/33"
+	a.recalcSubnet()
+	tt.Frame()
+	if tt.HasText("复制：网段 CIDR") || tt.Clipboard() != "192.0.2.0/24" {
+		t.Fatal("无效掩码仍显示旧结果或改变了剪贴板")
 	}
 }
 
