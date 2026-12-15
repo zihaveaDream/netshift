@@ -22,7 +22,7 @@
 
 **NetShift** switches network settings on Windows. For example, you can keep Wi-Fi as your internet connection while using Ethernet to reach equipment on a customer’s network. Save a profile for each site, or combine adapters, split routes and proxy settings in one network environment.
 
-**Source version: `v0.2.0` (unreleased).** Download published builds from [GitHub Releases](https://github.com/zihaveaDream/netshift/releases). This README describes the current source tree. For earlier releases, see the [changelog](CHANGELOG.md).
+**[Download NetShift v0.2.0 for Windows x64](https://github.com/zihaveaDream/netshift/releases/tag/v0.2.0)**. Choose the portable executable or installer and verify it against `SHA256SUMS.txt` on the release page. See the [changelog](CHANGELOG.md) or [all releases](https://github.com/zihaveaDream/netshift/releases).
 
 [![NetShift: live adapter settings and profiles on the left, IPv4 and DNS draft on the right](docs/images/network-v0.2.0.png)](docs/images/network-v0.2.0.png)
 

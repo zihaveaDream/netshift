@@ -2,9 +2,9 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
-## [v0.2.0] - Unreleased
+## [v0.2.0] - 2026-12-15
 
-基线：[v0.1.3](https://github.com/zihaveaDream/netshift/tree/v0.1.3)。本节记录当前源码的变化，发布包及发布日期以 [GitHub Releases](https://github.com/zihaveaDream/netshift/releases) 为准。
+[下载 v0.2.0](https://github.com/zihaveaDream/netshift/releases/tag/v0.2.0) | [对比 v0.1.3 与 v0.2.0](https://github.com/zihaveaDream/netshift/compare/v0.1.3...v0.2.0)
 
 [中文使用说明](README.md) | [English guide](README_en.md) | [实施与验收记录](docs/v0.2.0-implementation-plan.md)
 

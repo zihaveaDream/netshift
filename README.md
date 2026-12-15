@@ -22,7 +22,7 @@
 
 **NetShift** 帮你在 Windows 上切换网络配置。例如，笔记本用 Wi-Fi 上网，同时用有线网卡访问现场设备。你可以为每个地点保存一份方案，也可以把多张网卡、分流路由和代理组合成一个网络环境。
 
-**当前源码：`v0.2.0`（尚未发布）。** 下载已发布版本请前往 [GitHub Releases](https://github.com/zihaveaDream/netshift/releases)。下文介绍当前源码，旧版的功能与界面以对应版本的 [更新日志](CHANGELOG.md) 为准。
+**[下载 NetShift v0.2.0（Windows x64）](https://github.com/zihaveaDream/netshift/releases/tag/v0.2.0)**：选择便携版或安装包，使用同页的 `SHA256SUMS.txt` 核对文件。查看[更新日志](CHANGELOG.md)或[所有版本](https://github.com/zihaveaDream/netshift/releases)。
 
 [![NetShift 主窗口：左侧是网卡的生效配置和常用方案，右侧是 IPv4 与 DNS 草稿](docs/images/network-v0.2.0.png)](docs/images/network-v0.2.0.png)
 
