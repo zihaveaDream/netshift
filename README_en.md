@@ -4,7 +4,7 @@
 
 # NetShift
 
-**A Lightweight, Native, High-Contrast Windows Network Configuration & Field Operations Toolbox**
+**A native Windows toolbox for managing network settings across sites**
 
 [简体中文](README.md) | English
 
@@ -16,272 +16,269 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/netshift)
 
-[Key Features](#key-features) · [Screenshots](#screenshots) · [Feature Overview](#feature-overview) · [Build and Run](#build-and-run) · [Project Structure](#project-structure) · [Comparison](#comparison-with-the-original) · [Acknowledgements](#acknowledgements)
+[Quick start](#quick-start) | [Screenshots](#screenshots) | [Feature overview](#feature-overview) | [Data and upgrades](#data-and-upgrades) | [Build and run](#build-and-run) | [Changelog](CHANGELOG.md)
 
 </div>
 
----
+**NetShift** switches network settings on Windows. For example, you can keep Wi-Fi as your internet connection while using Ethernet to reach equipment on a customer’s network. Save a profile for each site, or combine adapters, split routes and proxy settings in one network environment.
 
-**NetShift** is inspired by **kn007's IP Address Modifier 5.0 Remastered**, rebuilt from scratch in Go 1.27 with [mygo](https://github.com/egoist/mygo) native GPU-rendered UI. It integrates multi-subnet engineering workflows (**site-based profile inheritance, intranet split routing, and audit logging**) and extends them with **IP conflict pre-checks, automatic pre-change snapshot rollback, connectivity diagnostics, structured IPv4 route management, Windows system proxy & Hosts editing, and quick system-tray switching**.
+**Source version: `v0.2.0` (unreleased).** Download published builds from [GitHub Releases](https://github.com/zihaveaDream/netshift/releases). This README describes the current source tree. For earlier releases, see the [changelog](CHANGELOG.md).
 
-- Development version: `v0.2.0` ([implementation plan](docs/v0.2.0-implementation-plan.md) · [changelog](CHANGELOG.md))
+[![NetShift: live adapter settings and profiles on the left, IPv4 and DNS draft on the right](docs/images/network-v0.2.0.png)](docs/images/network-v0.2.0.png)
 
----
+## Quick start
+
+Target platforms: **Windows 10 version 1607 (build 14393), Windows 11 and Windows Server 2016 or later, x64**. The native [mygo](https://github.com/egoist/mygo) interface runs without WebView2. Windows installations need the Direct3D, DirectComposition and DirectWrite components.
+
+1. **Start the app.** For the portable build, choose a writable folder. See [Data and upgrades](#data-and-upgrades) before installing or replacing an older version.
+2. **Select an adapter.** Click the [adapter name](docs/images/picker-ui6-v0.2.0.png) at the top left. Check its current IP, gateway and DNS. Physical adapters appear first. You can also show virtual and VPN adapters in the picker.
+3. **Prepare the draft.** Choose automatic, manual or unchanged settings independently for IPv4 and DNS. For instance, let the router assign your IP and set DNS manually. Smart paste previews clipboard values before filling the form.
+4. **Save or apply.** To reuse the configuration, open the profile editor, enter a name and site, then choose **Save as new**. To change the adapter, first restart as administrator as described below. Select **Preview changes**, check the adapter and differences, then confirm.
+5. **Check the result.** NetShift reads the settings back after applying them. To restore a previous configuration, open **History**, select a record and [compare the live and recorded values](docs/images/history-compare-v0.2.0.png) before confirming.
+
+> **Permissions and connectivity**
+>
+> NetShift normally starts as a standard user. Before changing adapters, routes, the system Hosts file or WinHTTP, save your draft and choose **Restart as administrator** under [Appearance → Startup, privileges and closing](docs/images/startup-v0.2.0.png). Reload the profile after restarting and confirm the changes. Changing the IP address, gateway or default route used by a remote session can disconnect it. Arrange local access first.
 
 ## Key Features
 
-- **Native GPU Rendering, Zero Runtime Overhead**: Built with Go and `mygo` (no Electron or WebView). Calls native Win32 APIs (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `NetJoinDomain`, `WinINet`) and hidden system commands directly. Supports **Windows 10 1607 (Build 14393) / Windows Server 2016 and later (x64)**, including Win10 LTSC and Windows 11, with zero WebView2/.NET/VC++ runtime dependency and automatic WARP software rendering fallback.
-- **Physical-First Sorting & One-Click Virtual/VPN Filter**: Combines registry driver `Characteristics` (`NCF_PHYSICAL`/`NCF_VIRTUAL`), `IfType`, and driver/name rules to accurately classify physical Wi-Fi, physical Ethernet, VPN/tunnel, and virtual adapters. Hides virtual/VPN adapters by default and prioritizes connected Wi-Fi and physical Ethernet first, with a one-click toggle and confirmation dialog to include or re-hide virtual/VPN adapters on demand.
-- **Preflight and rollback**: Check for static IP conflicts using ARP and ICMP. NetShift snapshots the adapter before writing. Compare the current and proposed values before confirming a rollback.
-- **Multi-Site Presets, DHCP History & Multi-Subnet Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS; automatically tracks **DHCP Lease History** per NIC (defaults to 50 entries, configurable to any higher limit or unlimited, with one-click fill to static IP); built-in **Split Routing** supports selecting **multiple target subnets at once** (e.g. `10.0.0.0/8` + `172.16.0.0/12`) plus custom CIDR additions, direct-subnet detection, live command preview, and structured IPv4 route filtering & deletion.
-- **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (fill the selected address into the main draft), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
-- **System tray**: View the active adapter, choose a pinned, matching, recent or frequently used preset, preview an environment switch, or restore DHCP.
-- **Appearance**: The default is a system sans-serif font with monospaced address fields. Choose a theme, accent color, weight, font size and layout density.
-- **Legacy Migration & Mojibake-Free Encoding**: Built-in unified text decoder (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE BOM`, `GBK/CP936`, and mixed-encoding lines) keeps Chinese text clean across `ip.dat` (saved with UTF-8 BOM for older Win10 Notepad safety), `ip_history.txt`, `network_config.log`, and system `hosts`.
-
----
+- **Profiles for one adapter, environments for several.** A profile stores multiple addresses, gateways and DNS servers. An environment can also coordinate routes and proxies. When leaving the environment, you can keep the current settings or restore the originals.
+- **Live settings and drafts stay separate.** Switch between the four tabs without losing in-session drafts, profile edits or history filters. Copy actual readings from the left or pending input from the right.
+- **Verify the fields that changed.** NetShift checks the adapter identity and saves a snapshot before applying a change. It reports read-back results separately from internet connectivity.
+- **Choose the right history.** Look up old addresses in **DHCP history**, restore adapter settings from **History**, or check what happened in the **Operation log**.
 
 ## Screenshots
 
-> The four main tabs, adapter overview, rollback comparison, quick fill, advanced options and Hosts manager are native `v0.2.0` offline renders with synthetic adapter data. The other screenshots show the `v0.1.3` design.
+These offline renders use the native `v0.2.0` views and sample data. The screenshots show the Simplified Chinese interface. Diagnostic and routing results are simulated. Click an image for the original; the feature tables link to more screens.
 
-### Main Window
+### Main window
 
-Network, Profiles, History and Toolbox are tabs in the same window. Switching tabs preserves the adapter draft, profile edits and history filters. Use Ctrl+O for Profiles, Ctrl+H for History and Esc to return to Network. Click the author credit or version at the bottom right to open About NetShift.
-
-Click the adapter name to [switch adapters](docs/images/picker-ui6-v0.2.0.png). Live readings and profiles are on the left, and the IPv4 and DNS editor is on the right. Smart paste previews values before filling the draft.
-
-<div align="center">
-  <img src="docs/images/main-ui6-v0.2.0.png" alt="Main Window Screenshot" width="880" />
-</div>
-
-**Action feedback**: Click Check to see the IP address and result in the center of the window: [no conflict detected](docs/images/check-free-ui9-v0.2.0.png), [conflict detected](docs/images/check-conflict-ui9-v0.2.0.png) or [check failed](docs/images/check-error-ui9-v0.2.0.png). Manual refreshes, quick fills and profile saves also show a brief notification. The status bar retains the result.
-
-**Copy one value**: click an IP address, subnet mask, gateway or DNS reading on the left to [copy its live value](docs/images/copy-live-ui7-v0.2.0.png). Click a [field label on the right](docs/images/copy-input-ui7-v0.2.0.png) to copy the input value. Hover to reveal the copy icon. The [centered confirmation](docs/images/copy-toast-ui7-v0.2.0.png) briefly shows the latest copied value. Empty fields and placeholders leave the clipboard unchanged.
-
-Live readings are centered in a two-by-two grid. [See the full-screen empty state](docs/images/main-empty-ui6-v0.2.0.png). Hover over a circled question mark or focus it with Tab for [details grouped by topic](docs/images/presets-help-ui6-v0.2.0.png). Press Esc to dismiss it. Errors, risks and changes that require confirmation remain visible.
-
-| History and comparison | Adapter overview and default route |
+| Profiles | Toolbox |
 | :---: | :---: |
-| [![History](docs/images/history-ui4-v0.2.0.png)](docs/images/history-ui4-v0.2.0.png) | [![Adapter overview](docs/images/overview-ui4-v0.2.0.png)](docs/images/overview-help-ui6-v0.2.0.png) |
+| [![Profile list and editor](docs/images/profiles-v0.2.0.png)](docs/images/profiles-v0.2.0.png) | [![Toolbox organized by task](docs/images/toolbox-v0.2.0.png)](docs/images/toolbox-v0.2.0.png) |
 
-[Default route tooltip](docs/images/overview-help-ui6-v0.2.0.png) / [Quick fill names](docs/images/quickfill-ui4-v0.2.0.png)
+The left pane shows live readings. The right pane holds the IPv4 and DNS draft. Click the pending change count to revert individual fields. The author credit and version open [About NetShift](docs/images/about-v0.2.0.png).
 
-Rollback compares live values with the target, highlights changed fields and requests a second confirmation. Addresses shown for DHCP are historical examples.
+**Copy a value:** [live reading](docs/images/copy-live-ui7-v0.2.0.png) / [draft field label](docs/images/copy-input-ui7-v0.2.0.png) / [copy confirmation](docs/images/copy-toast-ui7-v0.2.0.png). Empty fields and placeholders leave the clipboard unchanged.
 
-![Rollback comparison](docs/images/rollback-v0.2.0.png)
+**Check an address:** [no conflict detected](docs/images/check-free-ui9-v0.2.0.png) / [conflict detected](docs/images/check-conflict-ui9-v0.2.0.png) / [check failed](docs/images/check-error-ui9-v0.2.0.png). When enabled, the main form’s pre-apply check uses ARP and ICMP to check the first manual IPv4 address. Devices can be offline or silent, so check allocation records before assigning an address.
 
-### Presets Manager & Advanced Options
+### Split routing with two adapters
 
-The [empty profile list](docs/images/presets-empty-ui7-v0.2.0.png) shows a centered hint. Fill in the editor and click Save as new.
+To use Wi-Fi for internet access and Ethernet for an internal network, open **Toolbox → Split routing → Split wizard**. Choose the adapters and destination networks, review the effect on your default route and confirm the plan. By default, the wizard keeps the existing default route.
 
-| Presets Manager (Location Grouping & Site Inheritance) | Advanced Options (Multi-IP / Gateway / DNS / Metric) |
-| :---: | :---: |
-| <img src="docs/images/presets-ui6-v0.2.0.png" alt="Presets Manager" width="430" /> | <img src="docs/images/advanced-ip-ui4-v0.2.0.png" alt="Advanced Options" width="430" /> |
+[![Split wizard: internet and business adapters, next hop and destination networks](docs/images/wizard-choose-v0.2.0.png)](docs/images/wizard-choose-v0.2.0.png)
 
-### Split Routing, IPv4 Route Table & DHCP Lease History
+[① Select adapters and networks](docs/images/wizard-choose-v0.2.0.png) → [② Review the plan](docs/images/wizard-review-v0.2.0.png) → [③ Inspect a sample result](docs/images/wizard-result-v0.2.0.png)
 
-| Multi-Subnet Split Routing & Command Preview | Structured IPv4 Route Filtering & One-Click Delete |
-| :---: | :---: |
-| <img src="docs/images/route.png" alt="Split Routing" width="430" /> | <img src="docs/images/route-table.png" alt="IPv4 Route Table" width="430" /> |
+### DHCP lease history
 
-<div align="center">
-  <img src="docs/images/dhcp-history.png" alt="DHCP Lease History" width="820" />
-</div>
+Each row shows the date and time, adapter, IPv4 address, mask, gateway and DNS servers. Expand a row to see first and last acquisition times, count, DHCP server, expiry and adapter identity. At normal window heights the header stays in place as the records scroll.
 
-### Network Diagnostics, C-Class Ping & Subnet Calculator
+[![DHCP history with lease details expanded](docs/images/dhcp-details-v0.2.0.png)](docs/images/dhcp-details-v0.2.0.png)
 
-| Connectivity Diagnostics (Gateway / DNS / Internet / TCP) | C-Class Ping Scanner (Fill Selected Address into Draft) |
-| :---: | :---: |
-| <img src="docs/images/diag.png" alt="Connectivity Diagnostics" width="430" /> | <img src="docs/images/ping.png" alt="C-Class Ping Scanner" width="430" /> |
-
-| Toolbox Overview | Subnet Mask Calculator (Real-Time CIDR) |
-| :---: | :---: |
-| <img src="docs/images/toolbox-ui5-v0.2.0.png" alt="Toolbox" width="430" /> | <img src="docs/images/subnet.png" alt="Subnet Calculator" width="430" /> |
-
-### Windows System Proxy & Hosts Manager
-
-Click the [duplicate domain count](docs/images/hosts-duplicates-ui10-v0.2.0.png) to see how many mappings are enabled per domain and filter the list. Click the pending change count to review edits. Both detail views scroll separately and preserve the draft when closed.
-
-| System Proxy Toggle (Immediate WinINet Broadcast) | Visual Hosts Manager (Toggle / Search / Auto Backup) |
-| :---: | :---: |
-| <img src="docs/images/sysnet-proxy.png" alt="System Proxy Toggle" width="430" /> | <img src="docs/images/hosts-many-ui10-v0.2.0.png" alt="Hosts Manager" width="430" /> |
+[Default list](docs/images/dhcp-history-v0.2.0.png) / [Narrow window](docs/images/dhcp-compact-v0.2.0.png) / [Dark theme with large text](docs/images/dhcp-dark-v0.2.0.png)
 
 ---
 
 ## Feature Overview
 
-### Main Window & System Tray
+### Main window and system tray
 
 | Section | Capabilities |
 |---|---|
-| **Adapter Selection** | Click the adapter name to switch or include virtual and VPN adapters. Use the toolbar to refresh, enable or disable the adapter, view the overview or open PC and adapter settings. The copy button copies live settings only. Windows Network Connections remains available in Toolbox and Advanced. |
-| **Computer Info** | View and update Computer Name and Workgroup, generate random hostnames, and reboot computer with confirmation dialog (takes effect after restart) |
-| **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
-| **IPv4 & DNS** | Select automatic, manual, or unchanged settings independently for IP and DNS. Supports DHCP with manual DNS, quick fills, conflict checks, change previews, read-back verification, and rollback. |
-| **Live settings and drafts** | Compare changes with current readings. Keep separate drafts by adapter GUID for this session, revert individual changes or discard them all. Preview pasted settings before filling the form. |
-| **Quick fills** | Save up to eight custom entries and six recent entries each for masks and DNS. Custom entries can be renamed without changing their addresses. A DNS group holds one to four IPv4 addresses. A quick fill changes the manual draft only. Copy the full group to reuse it through the paste preview. |
-| **System Tray** | Click to restore the main window. Right-click to select an adapter, browse matching profiles, preview an environment switch, restore DHCP or open tools. |
+| Network | Keep a separate draft for each adapter GUID during the session. Configure IPv4, DNS and the interface metric independently. **Restore DHCP** previews switching both IPv4 and DNS to automatic while keeping the interface metric. |
+| Smart paste and [Quick fill](docs/images/quickfill-v0.2.0.png) | Paste IP/CIDR, gateway or DNS values, or common `ipconfig` output. Masks and DNS each have eight custom slots and six recent entries. A DNS group contains one to four IPv4 addresses. Name a group and copy its values together. |
+| Computer and adapter | View or change the computer name, workgroup or MAC address. Generate a random hostname or a locally administered unicast MAC. Changing or restoring a MAC restarts the adapter. Computer name changes may require a Windows restart. |
+| [History](docs/images/history-compare-v0.2.0.png) | Compare, restore, lock, annotate or save a snapshot as a profile. Each adapter keeps 30 ordinary records by default, plus locked records and pending restores. Schedule restoration for a deadline or for exit. Timers run only while the app is open. Unfinished restores appear at the next start. |
+| System tray | Click the icon to bring the main window forward. Right-click to switch adapters, find profiles by pin, match, recency, frequency or site, preview an environment or restore DHCP. Close to tray and launch at sign-in are off by default. |
 
-Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in common-profile order, `Ctrl+Z` to undo a form edit and `Ctrl+Enter` to preview changes. `Ctrl+O` opens presets and `Ctrl+S` saves the current configuration. `Ctrl+H`, `Ctrl+D` and `Ctrl+L` open configuration history, DHCP history and the operation log respectively.
+[Rollback](docs/images/rollback-v0.2.0.png) marks the old value with a minus sign and the target with a plus sign. Filter to changed fields before confirming. When restoring DHCP, the recorded IP is a historical reading. The DHCP server assigns the new address.
 
-### Advanced Options (4 Tabs)
+### Keyboard shortcuts
 
-- **IP Addresses**: Multiple `IP + Subnet Mask` pairs per adapter with add, delete, and reorder controls (entry #1 syncs with the main window).
-- **Gateways**: Multiple default gateways with optional custom metrics and ordering.
-- **DNS Servers**: Shares the main form's DNS mode. Applying this tab alone respects Keep and Auto. Manual applies the ordered list; an empty manual list clears static servers.
-- **Other**: Keep the current interface metric, use Auto, or set a manual value (1–9999). Release or renew an IP address and flush the DNS cache.
+| Scope | Action |
+|---|---|
+| Main window | `Ctrl+O` opens Profiles. `Ctrl+H` opens History. |
+| Network tab | `F5` refreshes data. `Ctrl+F` searches common profiles. `Ctrl+1` through `Ctrl+9` fill the draft in list order. `Ctrl+Z` undoes an edit. |
+| Network tab | `Ctrl+S` loads the draft into the profile editor for review. `Ctrl+Enter` opens the change preview. `Ctrl+D` opens DHCP history. `Ctrl+L` opens the log. |
+| `Esc` | Dismiss a tooltip, list or dialog, or clear a focused search field first. Press again to close a NetShift child window. History opened from Toolbox returns to Toolbox. Other secondary tabs return to Network. |
 
-### Presets Manager (`ip.dat`)
+### Advanced options
 
-- Pin, favorite, annotate, label or duplicate profiles, change sites in bulk and identify duplicate settings. Search across all addresses, gateways and DNS servers. Review the reasons for recommendations and bind, ignore or remove matches. Profile preferences, recommendation rules, window positions and appearance share `settings.json`.
-- Filter profiles by associated adapter type. Profiles without a local match appear under Unknown. DNS suffix and connected Wi-Fi name matching are off by default. Opt in and explicitly request a reading for the selected adapter. Results expire after two minutes. New bindings and ignore rules store digests of these two values.
-- **Site Inheritance**: Click **Inherit Same-Site Settings** to reuse the mask, gateway, and DNS from the most-used profile at the same site while keeping or editing your host IP.
-- **Legacy Import**: When `ip.dat` is absent, NetShift verifies a byte-for-byte backup of `ip_history.txt`, saves and reads back the profiles, then archives the original. A failed write leaves the original and backup intact. Retries reuse identical backups. Skipped or incomplete records are reported with counts, sample line numbers and reasons.
+The first three tabs offer a separate action to apply just that tab. **Apply** handles the full configuration.
+
+- [IP addresses](docs/images/advanced-ip-v0.2.0.png): add, remove and reorder IPv4 address and mask pairs. The first pair is shared with the main form.
+- [Gateways](docs/images/advanced-gateway-v0.2.0.png): configure multiple default gateways and their metrics.
+- [DNS servers](docs/images/advanced-dns-v0.2.0.png): shares the main DNS mode. When applying only this tab, Keep skips DNS, Auto uses system assignment, and Manual writes the ordered list. **An empty manual list clears static DNS servers.**
+- [Other settings](docs/images/advanced-other-v0.2.0.png): read the interface metric, keep it, use automatic selection or enter a value from 1 to 9999. Release or renew an address, flush the DNS cache or open Windows Network Connections.
+
+### Profiles
+
+The [profile editor](docs/images/profiles-v0.2.0.png) preserves additional addresses, gateway metrics and DNS order. Group profiles by site, inherit the mask, gateway and DNS from the most-used profile at that site, and enter the host’s address.
+
+- Search adapters, addresses, gateways, DNS, notes and labels. Filter by adapter type or site. Pin, favorite or duplicate a profile, change sites in bulk and check for duplicate configurations.
+- Review the reasons behind a recommendation, then bind, ignore or remove a match. Matching by DNS suffix or connected Wi-Fi name is off by default. Readings are requested for the selected adapter and expire after two minutes. New rules store digests of those two values.
+- [Empty profile list](docs/images/presets-empty-ui7-v0.2.0.png) / [filter help](docs/images/presets-help-ui6-v0.2.0.png) / [empty main window](docs/images/main-empty-ui6-v0.2.0.png).
 
 ### Toolbox
 
-An **Open** label marks a tool with an existing window. Select Proxy & Hosts, Network environments, Appearance & windows or Subnet calculator again to resume editing in that window.
+The [Toolbox](docs/images/toolbox-v0.2.0.png) has 14 entries in three groups. **Open** marks an existing child window. Select Proxy & Hosts, Network environments, Appearance & windows or Subnet calculator again to resume editing in that window.
 
-Press `Esc` to close any NetShift child window, including Advanced, Quick Fill and About. Dialogs, drop-downs, tooltips and focused search fields with text handle `Esc` first. If you opened Configuration history from Toolbox, `Esc` returns to Toolbox. Windows Network Connections uses the system’s own shortcuts.
+#### Diagnostics
 
 | Utility | Highlights |
 |---|---|
-| **Adapter overview** | Inspect addresses, gateways, DNS, metrics and the default route. Favorite, compare, or double-click to edit an adapter. The split-routing wizard is available in the routing window. |
-| **Network environments** | Open Toolbox to coordinate adapters, split routes and proxy settings. Environments are saved independently of single-adapter profiles. On quit, keep a loaded active environment or restore the original values. |
-| **Configuration history and recovery** | Snapshots in `snapshots/` are grouped by adapter GUID. Compare changes, annotate or lock records, save a preset, and set timed or session-only changes. Keep, extend or restore while the app is running. After a restart, unfinished plans await your decision. |
-| **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / no response / pending), hover RTT tooltip, single-host retest and copying online addresses. **Fill static IP** updates the main draft. No response leaves address occupancy unknown. |
-| **Connectivity Diagnostics** | Concurrent checks for Default Gateway (ICMP), DNS resolution, and Public Internet (ICMP with automatic TCP:53 fallback); custom host + TCP port tester with quick chips for `22 / 80 / 443 / 445 / 3306 / 3389` |
-| **Subnet Mask Calculator** | Link IP, CIDR and mask inputs, check address membership and subnet relationships, merge adjacent siblings or convert a range to CIDRs. Split into up to 256 subnets, 32 per page. Keep 12 recent entries. Click a result to copy its value. Filling the main form changes only its mask. |
-| **Intranet Split Routing** | Select networks or add a custom CIDR. Hover to see the mask. Scroll within the selection list when it contains more than three networks. Enter the next hop and choose whether to keep routes after restarting. NetShift keeps the default route unless you clear that option, checks the adapter and routing table, skips existing and directly connected routes, and verifies additions before removing the matching default route. Undo the last split, filter and remove individual routes, or view and copy the raw table. |
-| **DHCP Lease History** | Review the adapter, IPv4 address, mask, gateway and DNS for each lease. Expand a row to see acquisition times and count, DHCP server, expiration and adapter identity. Search, filter, capture, fill, copy, favorite, annotate or save as a profile. Records are stored in `dhcp_history.json` with a default limit of 50, adjustable to any positive integer or unlimited. |
-| **Proxy & Hosts Manager** | Review per-user WinINet and machine-wide WinHTTP separately. Manage schemes, exceptions, user PAC and account-bound restore points. Preview Hosts edits, toggle project groups and identify duplicates. Group actions include mappings hidden by the search filter. File changes and DNS cache refresh are reported separately. |
-| **Backup and import** | Export profiles or sites to local JSON, optionally archiving preferences, DHCP history and named environments. Verify the checksum, preview conflicts, choose skip, overwrite or rename, and rebind source GUIDs to local adapters. Only the profile library is imported. Hostname, workgroup and MAC are excluded by default. |
-| **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, accent colors, weights, fonts, text size and layout density. Saved positions adapt to the available displays. |
-| **Local network status** | The diagnostics window separates the selected adapter’s IPv4 addresses, APIPA, DNS source and last configuration record from the system default route. Refresh the route reading on demand. |
-| **IPv6 addresses and DNS** | Read the selected adapter’s addresses, prefixes, origins, scopes, gateways and DNS. Preview manual address and DNS changes, save a recovery record in `ipv6_restore/` and verify changes. Recovery leaves unrelated changes intact. |
-| **Operation Log** | Starts with the last 300 lines of `network_config.log`. Copy shown uses the loaded results. Export all matches searches the entire log. Clear filters to export all entries. Copying the whole log to the clipboard has a 64 MiB limit. Optional rotation applies to the current session and is off by default. |
+| [Class-C ping sweep](docs/images/ping-v0.2.0.png) | Shows hosts 1–254 as online, no response or not probed. Stop the task, view round-trip times, copy online addresses or fill the static IP draft. No response leaves address occupancy unknown. |
+| [Connectivity diagnostics](docs/images/diagnostics-v0.2.0.png) | Shows the selected adapter’s addresses, DNS source and latest change separately from the system default route. Gateway, DNS, internet and specified TCP port checks use system routing and name resolution. |
+| [Adapter overview](docs/images/adapter-overview-v0.2.0.png) | Compares total metrics for active default routes and flags ties or missing data. [Compare two adapters](docs/images/adapter-compare-v0.2.0.png), favorite, copy or double-click to edit. [How the default route is chosen](docs/images/overview-help-ui6-v0.2.0.png). |
+| [Subnet calculator](docs/images/subnet-v0.2.0.png) | Check address membership, compare networks and merge adjacent siblings locally. Click a result to copy it. [Split or convert ranges](docs/images/subnet-split-v0.2.0.png): up to 256 subnets per split, 32 per page, 64 CIDR blocks per range conversion and 12 recent records. Filling the main form changes only the mask. |
+| Network Connections | Opens the Windows control panel, which uses the system’s own shortcuts. |
 
----
+#### Configuration
 
-## UI & Typography Design
-
-The main window switches to a single column below 780 DIP. Large windows scale text and controls together, based on logical window dimensions rather than physical pixel counts. At 1920 × 1080 DIP, content scales to 150%.
-
-| Token | Specification |
+| Utility | Highlights |
 |---|---|
-| **Grid & Alignment** | At 1020 × 620 DIP the side margins are 16 DIP and the column gap is 12 DIP. Standard card and control radii are 14 and 8 DIP. |
-| **Typography** | System UI by default, with 14 DIP body, 16 DIP heading and 12 DIP hint text. Select bold emphasis or heavier text throughout. |
-| **Color Palette** | Canvas `#F2F5FA`, cards `#FFFFFF`, text `#132138`, primary button `#2565EC`. Select blue, teal or violet accents. |
-| **DPI & Sizing** | Enables Per-Monitor-v2 DPI awareness at startup; all windows dynamically clamp to `GetDpiForSystem` + `SPI_GETWORKAREA` so dialogs never clip on high-DPI displays |
+| [Split routing](docs/images/route-v0.2.0.png) | Select networks or enter CIDR blocks. Review direct and existing routes, and choose whether to keep new routes after restart. NetShift verifies additions before any requested removal of the matching default route. Undo the last split, [filter the route table](docs/images/route-table-v0.2.0.png) or [view raw output](docs/images/route-raw-v0.2.0.png). |
+| [DHCP history](docs/images/dhcp-history-v0.2.0.png) | [Expand a lease](docs/images/dhcp-details-v0.2.0.png), filter by adapter or keyword, merge matching configurations, favorite, annotate, save a profile or fill the draft. Keep 50 entries by default, any positive limit or unlimited entries. Favorites are retained separately. Export includes all matching original records across all pages, before grouping. |
+| [Network environments](docs/images/environments-v0.2.0.png) | [Edit adapters, routing and proxy settings](docs/images/environment-edit-v0.2.0.png). Save the environment, then load it to [review the combined changes](docs/images/environment-preview-v0.2.0.png). Saving and applying are separate. Later profile edits leave saved environments intact. |
+| [Configuration history](docs/images/history-compare-v0.2.0.png) | Opens History in the main window. Compare current and recorded values, then confirm which settings to restore. |
+| [Backup & import](docs/images/backup-export-v0.2.0.png) | Export selected profiles, sites and optional archive sections to JSON. [Resolve name conflicts and map adapters](docs/images/backup-import-v0.2.0.png). Confirmation updates only the profile library. |
 
-In `settings.json`, `quick_fill.mask_names` and `quick_fill.dns_names` map normalized addresses to display names. `appearance.accent` and `appearance.weight` store visual preferences. Existing address lists remain compatible and missing fields use defaults.
+#### Maintenance
+
+| Utility | Highlights |
+|---|---|
+| [Proxy & Hosts](docs/images/proxy-v0.2.0.png) | Review per-user WinINet and machine-wide WinHTTP separately. Manage profiles, exceptions, user PAC, previews and account-specific restore points. The [Hosts editor](docs/images/hosts-v0.2.0.png) supports groups, [duplicate filtering](docs/images/hosts-duplicates-v0.2.0.png), [diffs](docs/images/hosts-diff-v0.2.0.png) and backup recovery. Group actions affect every mapping in the group, including those hidden by search. File saves and DNS cache refreshes are reported separately. |
+| [IPv6 addresses and DNS](docs/images/ipv6-v0.2.0.png) | Inspect address origin, scope, prefix, gateway and DNS. Copy the GUID, gateways or DNS servers. Preview and confirm edits to manual addresses or DNS. NetShift saves a recovery record first and reads settings back after writing. |
+| [Appearance & windows](docs/images/appearance-v0.2.0.png) | Choose language, theme, font, weight and density. Manage [startup, privileges, closing and the data folder](docs/images/startup-v0.2.0.png). |
+| [Operation log](docs/images/log-v0.2.0.png) | Starts with the last 300 lines. Load earlier lines as needed. Date, adapter and action filters apply to the loaded text. **Copy shown** uses those results. **Export all matches** starts at the beginning of the file. Full clipboard copies are limited to 64 MiB. Optional rotation applies only to the current session. |
 
 ---
+
+## UI and typography
+
+- Choose Simplified Chinese or English under **Appearance & windows**. Language changes take effect immediately. Some detailed descriptions, status messages and errors remain in Chinese. User-entered names and notes are preserved.
+- Choose light, dark, system or high contrast, a blue, teal or violet accent, standard or compact spacing, and optional large text. **Apply and save** updates other windows.
+- With the default system font, address inputs use monospaced text. Selecting a specific font such as Microsoft YaHei UI also changes letters and digits in those inputs. Read-only addresses, host numbers and command output use a monospaced font for alignment.
+- Below 780 DIP the main window switches to a single column. On large displays the workspace scales with the logical window size. Hover or focus the question mark with `Tab` for instructions. Information icons describe data sources and scope.
+
+## Data and upgrades
+
+### Find your data
+
+Check **Appearance & windows → Data folder** for the active location. Starting another instance in the same session brings forward the window using that data directory.
+
+- **Portable:** the default is the folder containing the EXE. Before upgrading, exit the app, back up data files and subdirectories, then place the new executable in the same folder.
+- **Fresh installation:** the usual location is `%LOCALAPPDATA%\NetShift`. Existing `ip.dat` or `ip_history.txt` files in the program folder take precedence.
+- **Legacy import:** only when `ip.dat` is absent, NetShift verifies a backup of `ip_history.txt`, saves and reads back the imported profiles, then archives the original. It reports skipped records with line numbers and reasons.
+
+| File or folder | Contents |
+|---|---|
+| `ip.dat` | Profile library in INI format, written as UTF-8 with a BOM. |
+| `settings.json` | Appearance, language, window positions, profile preferences, quick fills, recommendations, proxy settings and startup preferences. |
+| `dhcp_history.json` | DHCP leases, notes, favorites and retention limit. |
+| `environments.json` | Named environments, active state and information used to restore previous settings. |
+| `snapshots/` and `ipv6_restore/` | Per-adapter configuration history and IPv6 recovery records. |
+| `network_config.log` | Operation log. When enabled, rotation creates a backup at 5 MiB and stops once ten backups exist. Existing backups are kept. |
+
+### Migration and backup
+
+**Move data on this PC:** choose **Move to this account**. You can cancel before restarting. An existing destination blocks scheduling. On the next start, NetShift copies the data listed above and the legacy history, verifies the copy, then switches directories. Original files remain in place. A migration copy is kept in `backups/before-migration/` under the new folder.
+
+**Transfer profiles to another PC:** use **Backup & import** to choose profiles or a site and export JSON. On the destination PC, preview the import, resolve name conflicts by skipping, overwriting or renaming, and map source adapter GUIDs to local adapters. NetShift rechecks the source and local profile library and backs up the existing `ip.dat` before committing.
+
+- Only profiles are imported. Preferences, DHCP history and named environments are optional archive sections. Selecting the full backup leaves the separate identity option unchanged. The computer name, workgroup and MAC address are excluded by default.
+- Each backup is limited to 32 MiB, 5,000 profiles, 50,000 DHCP entries and 500 environments. SHA-256 checks integrity. The JSON is readable and may contain adapter identifiers, internal addresses, sites and notes. Redact examples before posting them in public issues.
 
 ## Build and Run
 
-### Requirements
+Use PowerShell 7 on Windows x64 in the repository root. Go 1.27.3 or later is required. `go.mod` pins `github.com/egoist/mygo v0.7.4`.
 
-- Runtime OS: **Windows 10 Version 1607 (Build 14393) / Windows Server 2016 or later (`x64`)**, including Win10 LTSC and Windows 11 (no WebView2 / .NET / VC++ required; automatic WARP software fallback without a GPU)
-- Build Toolchain: `Go 1.27.3` or newer
-- Privileges: NetShift opens as a standard user. For changes to adapters, routing, system Hosts or WinHTTP, save your drafts, open Appearance → Startup, privileges and closing, then request a restart as administrator. The new instance does not replay actions.
+### Portable build only
+
+```powershell
+# Prepare dependencies on the first build. Skip if already cached.
+go mod download
+go tool mygo build -platform windows/amd64 -skip-installer -o build
+```
+
+Output: `build/windows-amd64/netshift.exe`. The `-skip-installer` flag skips the installer and NSIS download. The release script expects its output directory to be absent, so use separate working trees for the two workflows.
 
 ### Offline build and release checks
 
-Run in a clean Git checkout using PowerShell 7 and the existing Go and NSIS tool caches. The script checks the committed source in a staging directory, runs the filtered tests, Go and mygo checks, builds both packages and verifies the application version and PE headers. Existing output directories are preserved. The script does not install, launch or upload the packages.
+The [release script](scripts/release.ps1) requires a clean Git working tree, cached Go dependencies and a local NSIS compiler. It extracts the current commit, runs a filtered test suite, `go vet` and `mygo vet`, builds both packages, checks the PE headers, application architecture and version, and generates SHA-256 checksums.
 
 ```powershell
-# Verify and package in a unique .tmp subdirectory
+# Verify and stage under .tmp/release-*/windows-amd64/
 pwsh -NoProfile -File scripts/release.ps1 -StageOnly
 
-# Produce the local deliverables when build/windows-amd64 does not exist
+# Generate local artifacts when build/windows-amd64 does not exist
 pwsh -NoProfile -File scripts/release.ps1
 ```
 
-Release artifacts in `build/windows-amd64/`:
+Output directory: `build/windows-amd64/`. The script creates local files. The maintainer publishes them to GitHub Releases separately.
 
-```text
-build/windows-amd64/netshift-v0.2.0.exe                  Standalone executable
-build/windows-amd64/netshift-setup-v0.2.0-amd64.exe      NSIS installer
-build/windows-amd64/SHA256SUMS.txt                       SHA-256 for both files
-```
+| File | Purpose |
+|---|---|
+| `netshift-v0.2.0.exe` | Portable executable |
+| `netshift-setup-v0.2.0-amd64.exe` | Windows x64 installer |
+| `SHA256SUMS.txt` | SHA-256 hashes for both files |
 
-### Debug & Verification Flags
+In the download folder, compare each file hash with the checksum list from the same release:
 
 ```powershell
-# Disable explicit requests to restart as administrator
-$env:NETSHIFT_NO_ELEVATE = '1'; .\build\windows-amd64\netshift-v0.2.0.exe
-
-# Read-only verification of live local NIC enumeration (GetAdaptersAddresses)
-$env:NETSHIFT_LIVE = '1'; go test -count=1 -run TestLiveAdapters -v ./internal/netcfg
-
-# Render all UI window frames offline into a target directory
-$env:NETSHIFT_SHOTS = '.tmp\shots'; go test -count=1 -run TestCaptureFrames -v ./internal/ui
+Get-FileHash -Algorithm SHA256 -LiteralPath .\netshift-v0.2.0.exe, .\netshift-setup-v0.2.0-amd64.exe
+Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
-### Runtime Notes
+### Debug and verification flags
 
-- A second launch in the same session brings forward the window using that data directory. Close to tray and start at sign-in are off by default. Configure them in Appearance. If no tray icon is available, closing the window follows the usual quit flow.
-- Select Simplified Chinese or English in Appearance → Language. Main navigation, menus and common actions are localized. Some detailed descriptions, state labels and errors remain in Chinese. User-supplied names are preserved.
-- All external system utilities run with hidden console windows and convert output from the system OEM code page (e.g., CP936 on Chinese Windows) to UTF-8.
-- Portable builds default to the executable directory and new installations use `%LOCALAPPDATA%\NetShift`. Existing `ip.dat` or legacy `ip_history.txt` files take precedence in the program directory. The appearance settings page shows the active directory.
-- Schedule migration to the current account from the original directory. The next start copies profiles, settings, DHCP history, environments, snapshots and the current log. NetShift keeps the source, verifies a copy under `backups/before-migration/` and switches only after verification. An existing destination blocks migration. Cancel before restarting if needed.
-- Backup documents are limited to 32 MiB, 5,000 profiles, 50,000 DHCP records and 500 environments. Import preview is read-only. Confirmation backs up an existing `ip.dat` before committing. Changes to files or adapter mappings require a fresh preview.
+- `NETSHIFT_NO_ELEVATE=1` disables requests to restart as administrator from the app.
+- `NETSHIFT_LIVE=1` enables `TestLiveAdapters`, a read-only enumeration of local adapters. Its output may include real addresses and hardware identifiers.
+- `NETSHIFT_SHOTS` sets the output folder for `TestCaptureFrames`. Use an absolute path because Go runs tests from the package directory. This test generates development samples. The screenshots in this README also include separately prepared interaction states.
 
----
+```powershell
+go test -mod=readonly -count=1 -run '^TestVersionMetadata$' .
+$previousShots = $env:NETSHIFT_SHOTS
+$env:NETSHIFT_SHOTS = Join-Path $PWD ('.tmp/shots-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+try {
+    go test -mod=readonly -count=1 -run '^TestCaptureFrames$' ./internal/ui
+} finally {
+    $env:NETSHIFT_SHOTS = $previousShots
+}
+```
 
 ## Project Structure
 
-```text
-netshift/
-├── main.go                   Entry point: DPI awareness, single-instance mutex, UAC elevation, main window & tray
-├── mygo.json                 mygo app metadata and packaging config (v0.2.0)
-├── go.mod / go.sum           Go module definition (module netshift)
-├── README.md                 Simplified Chinese README
-├── README_en.md              English README
-├── docs/
-│   └── images/               README UI screenshots
-└── internal/
-    ├── assets/               Embedded app icon (obsidian node icon.png)
-    ├── hostsys/              Computer name & workgroup management, random hostname, reboot trigger
-    ├── macaddr/              MAC reading, random unicast generation, NetworkAddress registry update & restore
-    ├── model/                Pure domain models and IP/mask/metric validation
-    ├── netcfg/               Win32 adapter enumeration (GetAdaptersAddresses), netsh apply & IP/DNS maintenance
-    ├── netdiag/              SendARP + ICMP conflict check, concurrent gateway/DNS/internet diagnostics & TCP probe
-    ├── pingfan/              In-process concurrent Win32 IcmpSendEcho scanner
-    ├── routing/              Split-routing command builder, direct-subnet detection, route print -4 parser & delete
-    ├── store/                Zero-dependency INI persistence (ip.dat), ip_history.txt importer & audit logger
-    ├── subnet/               CIDR & subnet mask calculator
-    ├── sysnet/               WinINet system proxy registry & broadcast, structured Hosts parser & backup writer
-    └── ui/                   All mygo native views, app state, tray menu, layout & screenshot tests
-```
+- [main.go](main.go), [mygo.json](mygo.json), [go.mod](go.mod): startup, packaging metadata and dependency versions.
+- [internal/ui](internal/ui), [internal/locale](internal/locale), [internal/assets](internal/assets): native windows, tray menus, translations and icons.
+- [internal/model](internal/model), [internal/store](internal/store), [internal/recommend](internal/recommend): configuration models, persistence, backup, migration and recommendations.
+- [internal/configsvc](internal/configsvc), [internal/environment](internal/environment), [internal/tasks](internal/tasks): change plans, verification, multi-adapter environments and scheduling.
+- [internal/netcfg](internal/netcfg), [internal/ipv6](internal/ipv6), [internal/routing](internal/routing), [internal/sysnet](internal/sysnet): adapters, IPv6, routes, proxies and Hosts.
+- [internal/netdiag](internal/netdiag), [internal/pingfan](internal/pingfan), [internal/subnet](internal/subnet): connectivity checks, group ping and subnet calculations.
+- [internal/launch](internal/launch), [internal/hostsys](internal/hostsys), [internal/macaddr](internal/macaddr): single instance, privileges, computer settings and MAC management.
+- [Release script](scripts/release.ps1), [implementation plan and verification notes](docs/v0.2.0-implementation-plan.md), [interactive prototype](docs/v0.2.0-ui-demo.html) and [images](docs/images). The HTML prototype simulates interactions. The native app defines current behavior.
 
 ---
 
 ## Comparison with the Original
 
-| Aspect | Original (IP Address Modifier 5.0 Remastered) | NetShift (`v0.2.0`) |
-|---|---|---|
-| **Architecture** | Compiled AutoIt3 script (UPX-packed, 32-bit) | Native Go 1.27 + mygo GPU rendering (native x64) |
-| **UI & Icon** | Fixed-pixel Win32 forms (`706x369`) & legacy icon | Responsive workspace, adjustable colors and font weights, Per-Monitor-v2 DPI, obsidian node icon |
-| **System Calls** | Relies on WMI COM and external utilities | Pure Win32 (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `WinINet`) + standardized `netsh` |
-| **Config Format** | `ip.dat` (INI with obfuscated keys) | Human-readable INI `ip.dat` with `Location` / `Adapter` / `DHCP` / `Usage` / `UpdatedAt`; imports `ip_history.txt` |
-| **Safety & Recovery** | Direct write, no conflict check or rollback | Pre-apply ARP + ICMP conflict pre-check + snapshot comparison and two-step rollback confirmation |
-| **Operations Suite** | Subnet calculator, C-class ping | Adds Split Routing & IPv4 Route Manager, Connectivity Diagnostics & TCP Probe, System Proxy, Hosts Manager, Audit Log, Tray Quick Switch |
-| **Elevation** | PE manifest `requireAdministrator` | Standard startup, explicit Windows UAC restart on request. Set `NETSHIFT_NO_ELEVATE=1` to disable this request. |
-| **Per-Tab Apply** | `AC` shortcut button on Gateway tab | Explicit **Apply This Tab Only** and **Apply All** actions |
+NetShift takes inspiration from kn007’s *IP Address Modifier 5.0 Remastered*. It is an independent Windows x64 implementation in Go and mygo. It retains adapter selection and grouped editing, adding site-based profiles, multi-adapter environments, guided split routing, change previews and per-adapter history.
+
+Back up the original folder before migrating. NetShift uses its own `ip.dat` fields. The legacy text importer reads `ip_history.txt`.
 
 ---
 
 ## Acknowledgements
 
-- **[kn007](https://kn007.net)**: Author of the original *IP Address Modifier 5.0 Remastered*, whose clean workflow and multi-NIC design inspired NetShift.
-- **[weaKnight](https://github.com/weaKnight/)**: Thanks for the valuable optimization ideas and design inspiration behind multi-site profile inheritance, configuration history management, dual-NIC intranet split routing, and audit logging.
-- **[linuxdo](https://linux.do/) Community**: Thanks to the [linuxdo](https://linux.do/) community for the discussions, sharing, and feedback that made iteration faster and better.
-- **[mygo](https://github.com/egoist/mygo)** (egoist): Lightweight Go native GPU UI and Windows system tray framework.
-- **Go Team & Ecosystem**: Go standard library, `golang.org/x/sys`, and `golang.org/x/text`.
-- **Source Han Serif / Noto Serif SC**: Open-source high-legibility CJK serif typeface by Adobe and Google.
+- [kn007](https://kn007.net), author of *IP Address Modifier 5.0 Remastered*, for the original adapter workflow and advanced options.
+- [weaKnight](https://github.com/weaKnight/) for ideas on multi-site configuration, site inheritance, history, dual-adapter routing and logging.
+- [LINUX DO](https://linux.do/) for feedback and discussion.
+- [mygo](https://github.com/egoist/mygo), the Go team and open-source contributors for the native UI, tray and Windows integrations.
+- Adobe and Google for the Source Han Serif and Noto Serif SC font families.
+
+Released under the [MIT License](LICENSE).
 
 ---
 
