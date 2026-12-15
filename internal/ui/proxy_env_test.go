@@ -48,7 +48,7 @@ func TestEnvironmentProxyDraftScopePACValidationAndSharedApply(t *testing.T) {
 	// The editor shows the scope selector and PAC text field.
 	app.envEditSelected()
 	tt := ui.NewTester(app.EnvironmentsView, 1020, 900)
-	for _, want := range []string{"代理 PAC:", "当前用户 WinINet"} {
+	for _, want := range []string{"代理 PAC：", "当前用户 WinINet"} {
 		if !tt.HasText(want) {
 			t.Errorf("environment editor missing %q: %v", want, tt.Texts())
 		}

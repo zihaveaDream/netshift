@@ -151,7 +151,7 @@ func TestLogViewErrorAndEmpty(t *testing.T) {
 	app2 := newTestApp(t)
 	app2.reloadLog()
 	tt2 := ui.NewTester(app2.LogView, 740, 540)
-	if !tt2.HasText("暂无操作日志记录") || tt2.HasText("加载更早 300 行") || tt2.HasText("读取日志失败") {
+	if _, empty := tt2.Find("暂无操作日志"); !empty || !tt2.HasText("刷新日志查看记录") || tt2.HasText("加载更早 300 行") || tt2.HasText("读取日志失败") {
 		t.Errorf("missing log: %v", tt2.Texts())
 	}
 }

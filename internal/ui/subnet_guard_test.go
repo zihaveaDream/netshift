@@ -51,8 +51,12 @@ func TestSubnetReadingCopiesOnlyValidResult(t *testing.T) {
 	a.Sub.IP = "192.0.2.5/33"
 	a.recalcSubnet()
 	tt.Frame()
-	if tt.HasText("复制：网段 CIDR") || tt.Clipboard() != "192.0.2.0/24" {
-		t.Fatal("无效掩码仍显示旧结果或改变了剪贴板")
+	// 状态栏保留“已复制：网段 CIDR”，按完整控件名检查，避免命中历史反馈。
+	if _, present := tt.Find("复制：网段 CIDR"); present || a.Sub.Info.Network != "" || !tt.HasText("等待有效的 IPv4 地址与掩码") {
+		t.Fatalf("无效掩码未清空计算结果：%v", tt.Texts())
+	}
+	if got := tt.Clipboard(); got != "192.0.2.0/24" {
+		t.Fatalf("无效掩码改变了剪贴板：%q", got)
 	}
 }
 

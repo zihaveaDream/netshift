@@ -329,8 +329,8 @@ func TestLaunchPanelCloseAndLoginTogglesPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt := ui.NewTester(app.AppearanceView, 820, 1500)
-	closeLabel := "关闭主窗口时最小化到托盘（默认关闭：关闭主窗口即退出程序）"
-	loginLabel := "当前 Windows 账户登录时自动启动 NetShift（默认关闭）"
+	closeLabel := tr("launch.tray")
+	loginLabel := tr("launch.login")
 	// Tray unavailable: clicking the close-to-tray checkbox must not enable or
 	// persist it.
 	if err := tt.Click(closeLabel); err != nil {

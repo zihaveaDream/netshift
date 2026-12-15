@@ -227,7 +227,7 @@ func TestHostsPanelDiffGroupsDuplicatesAndGroupToggle(t *testing.T) {
 	// Toggle one entry directly: diff preview names the changed line.
 	app.SysNet.Hosts.Entries[1].Enabled = false
 	tt.Frame()
-	checkHostsDetails(t, tt, "差异预览", "差异预览（1 处，尚未保存）：", "[停用] 10.0.0.5 api.local # 项目：社保 → # 10.0.0.5\tapi.local # 项目：社保")
+	checkHostsDetails(t, tt, "差异预览", "差异预览（1 处，尚未保存）", "[停用] 10.0.0.5 api.local # 项目：社保 → # 10.0.0.5\tapi.local # 项目：社保")
 }
 
 // TestHostsSaveIndependentFlushAndFailureKeepsDraft checks that save and DNS
@@ -349,7 +349,7 @@ func TestHostsPanelSaveAndRestoreBackupFromUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	checkHostsDetails(t, tt, "差异预览", "差异预览（1 处，尚未保存）：", "[新增] + 10.0.0.6\tportal.local # 项目：内网")
+	checkHostsDetails(t, tt, "差异预览", "差异预览（1 处，尚未保存）", "[新增] + 10.0.0.6\tportal.local # 项目：内网")
 	if err := tt.Click("保存并刷新 DNS"); err != nil {
 		t.Fatal(err)
 	}
