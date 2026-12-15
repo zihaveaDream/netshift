@@ -57,16 +57,23 @@ func (a *App) openWindow(key, title string, wantW, wantH, minW, minH int, view f
 		Parent:    a.main,
 		MinWidth:  geom.MinWidth,
 		MinHeight: geom.MinHeight,
-		Content:   ui.View(view),
+		Content: ui.View(func(c *ui.Context) {
+			view(c)
+			a.windowNotices(c, key)
+		}),
 	})
 	_ = w.SetIcon(assets.IconPNG)
 	a.wins[key] = w
 	a.hookWindow(key, w)
 	w.OnClosed(func() {
+
 		if key == "ping" {
 			a.stopPing()
 		}
 		if a.wins[key] == w {
+			a.mu.Lock()
+			delete(a.notices, key)
+			a.mu.Unlock()
 			delete(a.wins, key)
 		}
 	})
@@ -142,17 +149,6 @@ func (a *App) openAdvanced() {
 	a.syncFormToAdvanced()
 	w, h := a.IdealAdvancedSize()
 	a.openWindow("advanced", "高级选项 - NetShift", w, h, 680, 460, a.AdvancedView)
-}
-
-// openPresets shows the presets window.
-func (a *App) openPresets() {
-	w, h := a.IdealPresetsSize()
-	a.openWindow("presets", "预设配置方案 - NetShift", w, h, 880, 560, a.PresetsView)
-}
-
-// openToolbox shows the toolbox window.
-func (a *App) openToolbox() {
-	a.openWindow("toolbox", "工具箱 - NetShift", 480, 636, 440, 500, a.ToolboxView)
 }
 
 // openDiag shows the network connectivity diagnostic window.
@@ -248,13 +244,6 @@ func (a *App) openLog() {
 // openDHCPHistory shows the DHCP lease history window.
 func (a *App) openDHCPHistory() {
 	a.openWindow("dhcp-history", "DHCP 历史记录 - NetShift", 920, 640, 800, 500, a.DHCPHistoryView)
-}
-
-// openSnapshotHistory shows the configuration history window, with the
-// records of the selected adapter's history in view.
-func (a *App) openSnapshotHistory() {
-	a.snapshotHistoryFocus()
-	a.openWindow("snapshots", "配置历史与恢复 - NetShift", 1000, 720, 820, 520, a.SnapshotHistoryView)
 }
 
 // snapshotHistoryFocus narrows the history window to the selected adapter

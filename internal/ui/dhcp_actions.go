@@ -43,7 +43,7 @@ func dhcpSummaryText(row dhcpHistoryRow) string {
 	if count <= 0 {
 		count = row.entry.EffectiveCount()
 	}
-	return fmt.Sprintf("首次 %s · 最近 %s · 共 %d 次", dhcpTimeText(first), dhcpTimeText(last), count)
+	return fmt.Sprintf("首次 %s  最近 %s  共 %d 次", dhcpTimeText(first), dhcpTimeText(last), count)
 }
 
 // dhcpTimeText formats a time, "-" when it is unknown.
@@ -66,7 +66,7 @@ func dhcpLeaseInfoText(e model.DHCPHistoryEntry) string {
 	if !e.ExpiresAt.IsZero() {
 		expiry = e.ExpiresAt.Format("2006-01-02 15:04:05")
 	}
-	return fmt.Sprintf("DHCP 服务器: %s · 租约到期: %s", server, expiry)
+	return fmt.Sprintf("DHCP 服务器: %s  租约到期: %s", server, expiry)
 }
 
 // toggleDHCPFavorite flips the favorite flag of a row's record — or of every

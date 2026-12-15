@@ -13,9 +13,9 @@ import (
 
 func (a *App) presetRecommendToggleLabel() string {
 	if a.Pre.RecOpen {
-		return "收起推荐"
+		return nsLabel("收起推荐", "Hide recommendations")
 	}
-	return "环境推荐"
+	return nsLabel("环境推荐", "Recommendations")
 }
 
 func (a *App) togglePresetRecommendations() {
@@ -163,7 +163,7 @@ func recommendationEnvSummary(env recommendationEnvironment) string {
 	if len(parts) == 0 {
 		return "未识别到本机环境标识"
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "  ")
 }
 
 // presetRecommendPanel draws the recommendations, bindings and ignored
@@ -173,72 +173,77 @@ func (a *App) presetRecommendPanel(c *ui.Context) {
 	a.ensureProfilePrefs()
 	a.ensureRecommendations()
 	res, err := a.computeRecommendations(time.Now())
-	ui.Column(c).Gap(rowGap).Padding(10).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-		ui.Row(c).Height(26).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "环境推荐").FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
+	ui.Column(c).Gap(rowGap).Padding(8).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+		ui.Row(c).MinHeight(26).Gap(6).AlignItems(ui.Center).Children(func() {
+			title := nsLabel("环境推荐", "Recommendations")
+			ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
+			nsHelp(c, title, nsLabel(
+				"推荐只给出匹配依据；点「选择方案」只载入编辑器，应用仍走现有预览与确认，不会直接写系统。匹配依据会逐条列在每个候选方案下方。",
+				"Recommendations only explain the match; Select loads the editor only and applying still goes through the existing preview and confirmation before any system write. Each reason is listed under its candidate."))
 			ui.Spacer(c).Grow(1)
-			quickChip(c, "刷新推荐", a.busyNow(), func() {
+			presetAction(c, "refresh", nsLabel("刷新推荐", "Refresh"), a.busyNow(), func() {
 				if _, err := a.computeRecommendations(time.Now()); err != nil {
 					a.setStatus("✗ 读取本机环境失败，无法计算推荐：" + err.Error())
 					return
 				}
 				a.setStatus("✓ 已重新计算环境推荐")
-			})
+			}).Shrink(0)
 		})
 		if a.Pre.PrefsErr != "" {
-			note(c, "预设偏好读取/保存问题："+a.Pre.PrefsErr)
+			note(c, nsLabel("预设偏好读取/保存问题：", "Profile preference read/save problem: ")+a.Pre.PrefsErr)
 		}
 		if a.Pre.RecErr != "" {
-			note(c, "推荐记录读取/保存问题："+a.Pre.RecErr)
+			note(c, nsLabel("推荐记录读取/保存问题：", "Recommendation record read/save problem: ")+a.Pre.RecErr)
 		}
 		if err != nil {
-			note(c, "读取本机环境失败，未生成推荐："+err.Error())
+			note(c, nsLabel("读取本机环境失败，未生成推荐：", "Failed to read the local environment; no recommendations: ")+err.Error())
 			return
 		}
-		hint(c, "当前环境："+recommendationEnvSummary(a.Pre.RecEnv))
-		hint(c, "推荐只给出匹配依据；点「选择方案」只载入编辑器，应用仍走现有预览与确认，不会直接写系统。")
+		hint(c, nsLabel("当前环境：", "Environment: ")+recommendationEnvSummary(a.Pre.RecEnv))
 		a.presetRecommendLocalPanel(c)
 
 		if len(res.Candidates) == 0 {
-			hint(c, "当前环境下没有匹配的推荐方案。")
+			hint(c, nsLabel("当前环境下没有匹配的推荐方案。", "No recommendations match the current environment."))
 		} else {
 			for _, item := range res.Candidates {
 				item := item
-				ui.Column(c).Gap(2).Padding(6).Background(colSurface).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+				ui.Column(c).Gap(4).Padding(8).Background(colSurface).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 					title := fmt.Sprintf("%s（匹配分 %d）", item.ProfileName, item.Score)
 					if item.Bound {
-						title += " · 已绑定"
+						title += "（已绑定）"
 					}
-					ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
-						ui.Spacer(c).Grow(1)
-						quickChip(c, "选择方案", a.busyNow(), func() { a.recommendationSelect(item.ProfileName) })
-						quickChip(c, "绑定当前环境", a.busyNow(), func() { a.recommendationBind(item.ProfileName) })
-						quickChip(c, "忽略推荐", a.busyNow(), func() { a.recommendationIgnore(item.ProfileName) })
-						dangerChip(c, "删除记录", a.busyNow(), func() { a.recommendationDeleteRecord(item.ProfileName) })
+					ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
+						SingleLine().Ellipsis("…").MinWidth(0).Tooltip(title)
+					ui.Row(c).Gap(2).AlignItems(ui.Center).Wrap().Children(func() {
+						presetActionTone(c, "check", nsLabel("选择方案", "Select"), a.busyNow(), 1, func() { a.recommendationSelect(item.ProfileName) }).Shrink(0)
+						presetAction(c, "pin", nsLabel("绑定当前环境", "Bind current"), a.busyNow(), func() { a.recommendationBind(item.ProfileName) }).Shrink(0)
+						presetAction(c, "close", nsLabel("忽略推荐", "Ignore"), a.busyNow(), func() { a.recommendationIgnore(item.ProfileName) }).Shrink(0)
+						presetActionTone(c, "alert", nsLabel("删除记录", "Delete record"), a.busyNow(), 2, func() { a.recommendationDeleteRecord(item.ProfileName) }).Shrink(0)
 					})
-					ui.Text(c, "匹配依据："+formatRecommendationReasons(item.Reasons)).FontSize(hintSize).TextColor(colTextMuted)
+					ui.Text(c, nsLabel("匹配依据：", "Reasons: ")+formatRecommendationReasons(item.Reasons)).FontSize(hintSize).TextColor(colTextMuted)
 				})
 			}
 		}
 
 		if len(a.Pre.Rec.Bindings) > 0 {
-			ui.Text(c, fmt.Sprintf("已绑定（%d）", len(a.Pre.Rec.Bindings))).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
+			boundText := nsLabel(fmt.Sprintf("已绑定（%d）", len(a.Pre.Rec.Bindings)), fmt.Sprintf("Bound (%d)", len(a.Pre.Rec.Bindings)))
+			ui.Text(c, boundText).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
 			for _, b := range a.Pre.Rec.Bindings {
 				b := b
-				ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).MinHeight(26).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, recommendationBindingText(b)).FontSize(hintSize).TextColor(colTextMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
-					quickChip(c, "删除绑定", a.busyNow(), func() { a.recommendationDeleteBinding(b.ProfileName, b.EnvironmentKey) })
+					presetActionTone(c, "close", nsLabel("删除绑定", "Delete binding"), a.busyNow(), 2, func() { a.recommendationDeleteBinding(b.ProfileName, b.EnvironmentKey) }).Shrink(0)
 				})
 			}
 		}
 		if len(a.Pre.Rec.Ignored) > 0 {
-			ui.Text(c, fmt.Sprintf("已忽略（%d）", len(a.Pre.Rec.Ignored))).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
+			ignoredText := nsLabel(fmt.Sprintf("已忽略（%d）", len(a.Pre.Rec.Ignored)), fmt.Sprintf("Ignored (%d)", len(a.Pre.Rec.Ignored)))
+			ui.Text(c, ignoredText).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
 			for _, ig := range a.Pre.Rec.Ignored {
 				ig := ig
-				ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "已忽略："+ig.ProfileName+" · "+ig.At.Local().Format("2006-01-02 15:04")).FontSize(hintSize).TextColor(colTextMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
-					quickChip(c, "删除忽略", a.busyNow(), func() { a.recommendationDeleteIgnore(ig.ProfileName, ig.EnvironmentKey) })
+				ui.Row(c).MinHeight(26).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, nsLabel("已忽略：", "Ignored: ")+ig.ProfileName+"  "+ig.At.Local().Format("2006-01-02 15:04")).FontSize(hintSize).TextColor(colTextMuted).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
+					presetActionTone(c, "close", nsLabel("删除忽略", "Delete ignore"), a.busyNow(), 2, func() { a.recommendationDeleteIgnore(ig.ProfileName, ig.EnvironmentKey) }).Shrink(0)
 				})
 			}
 		}
@@ -272,5 +277,5 @@ func bindingLine(bindingProfile, envKey, guid, ssid, suffix, subnet, gateway str
 	if len(id) == 0 {
 		id = append(id, envKey)
 	}
-	return strings.Join(parts, " ") + " " + strings.Join(id, " · ")
+	return strings.Join(parts, " ") + " " + strings.Join(id, "  ")
 }

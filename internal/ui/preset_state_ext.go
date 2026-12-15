@@ -211,15 +211,23 @@ func (a *App) ensureRecommendations() {
 // succeeded. A failure keeps the previous preferences in memory and reports
 // the reason, so the panel and tray stay consistent with what is on disk.
 func (a *App) saveProfilePrefs(next model.ProfilePreferences, okMsg string) bool {
+	return a.saveProfilePrefsAction(next, "", okMsg)
+}
+
+func (a *App) saveProfilePrefsAction(next model.ProfilePreferences, title, okMsg string) bool {
+	report := a.setStatus
+	if title != "" {
+		report = func(s string) { a.setActionStatus("main", title, s) }
+	}
 	if !a.permitWrite(false) {
 		return false
 	}
 	if a.isClosed() {
-		a.setStatus("✗ 程序已退出，未保存偏好")
+		report("✗ 程序已退出，未保存偏好")
 		return false
 	}
 	if a.isLoading() {
-		a.setStatus("⚠ 数据尚未加载完成，暂不能保存预设偏好")
+		report("⚠ 数据尚未加载完成，暂不能保存预设偏好")
 		return false
 	}
 	next = next.Clone()
@@ -227,17 +235,17 @@ func (a *App) saveProfilePrefs(next model.ProfilePreferences, okMsg string) bool
 	if a.Pre.PrefsSave != nil {
 		if err := a.Pre.PrefsSave(next); err != nil {
 			a.Pre.PrefsErr = err.Error()
-			a.setStatus("✗ 预设偏好保存失败：" + err.Error())
+			report("✗ 预设偏好保存失败：" + err.Error())
 			return false
 		}
 	} else {
 		if a.store == nil {
-			a.setStatus("✗ 存储未初始化，无法保存预设偏好")
+			report("✗ 存储未初始化，无法保存预设偏好")
 			return false
 		}
 		if err := a.store.SaveProfilePreferences(next); err != nil {
 			a.Pre.PrefsErr = err.Error()
-			a.setStatus("✗ 预设偏好保存失败：" + err.Error())
+			report("✗ 预设偏好保存失败：" + err.Error())
 			return false
 		}
 	}
@@ -246,7 +254,7 @@ func (a *App) saveProfilePrefs(next model.ProfilePreferences, okMsg string) bool
 	a.Pre.PrefsErr = ""
 	a.RefreshTrayMenu()
 	if okMsg != "" {
-		a.setStatus(okMsg)
+		report(okMsg)
 	}
 	return true
 }

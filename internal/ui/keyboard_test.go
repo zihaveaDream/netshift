@@ -153,9 +153,9 @@ func TestMainShortcutsUndoFormEdit(t *testing.T) {
 	if app.Form.Mode != formAddressManual {
 		t.Fatalf("test adapter mode = %d", app.Form.Mode)
 	}
-	if err := tt.Click("自动获取地址"); err != nil {
-		t.Fatal(err)
-	}
+	ipTitle := bounds(t, tt, "IP 地址分配")
+	auto := bounds(t, tt, "自动获取")
+	tt.ClickAt(auto.X+auto.W/2, ipTitle.Y+ipTitle.H/2)
 	tt.Frame()
 	if app.Form.Mode != formAddressAuto {
 		t.Fatalf("radio click did not change mode: %d", app.Form.Mode)
@@ -168,14 +168,15 @@ func TestMainShortcutsUndoFormEdit(t *testing.T) {
 
 	// Focused DNS text input: Ctrl+Z belongs to the text input, not the
 	// window-level form undo (the DNS mode radio change must stay).
-	if err := tt.Click("使用以下 DNS"); err != nil {
-		t.Fatal(err)
-	}
+	// DNS 组的同名分段按钮与地址组右对齐，用 DNS 组标题行定位“手动设置”。
+	dnsTitle := bounds(t, tt, "DNS 服务器")
+	manual := bounds(t, tt, "手动设置")
+	tt.ClickAt(manual.X+manual.W/2, dnsTitle.Y+dnsTitle.H/2)
 	tt.Frame()
 	if app.Form.DNSMode != model.ModeManual {
 		t.Fatalf("DNS radio did not change: %q", app.Form.DNSMode)
 	}
-	label := bounds(t, tt, "首选 DNS:")
+	label := bounds(t, tt, "首选 DNS：")
 	tt.ClickAt(label.X+label.W+rowGap+24, label.Y+label.H/2)
 	tt.Key(0, ui.KeyEnd)
 	tt.Type("9")

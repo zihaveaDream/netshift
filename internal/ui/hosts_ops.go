@@ -126,7 +126,7 @@ func (a *App) refreshHostsBackups(path string) {
 }
 
 func hostsBackupLabel(b sysnet.HostsBackup) string {
-	return fmt.Sprintf("v%d · %s · %s", b.Version, b.ModTime.Format("2006-01-02 15:04:05"), byteSizeText(b.Size))
+	return fmt.Sprintf("v%d  %s  %s", b.Version, b.ModTime.Format("2006-01-02 15:04:05"), byteSizeText(b.Size))
 }
 
 func hostsBackupLabels(backups []sysnet.HostsBackup) []string {

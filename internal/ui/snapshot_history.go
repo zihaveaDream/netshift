@@ -98,6 +98,8 @@ type SnapshotState struct {
 	NoteID      string
 	NoteText    string
 	restoring   map[string]bool // restores in flight, by record, so a second start is a no-op
+	// manualPreview 是历史窗口手动恢复的对比与二次确认状态，仅 UI 线程读写。
+	manualPreview *restorePreviewState
 
 	// The exit question.
 	ExitOpen  bool
@@ -955,7 +957,7 @@ func (a *App) RestoreSnapshot(id string, force bool) {
 // the reason for the user to retry.
 func (a *App) restoreSnapshotRecord(id, source string, force bool) {
 	if err := a.snapshotWritable(); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", nsLabel("另存预设", "Save preset"), "✗ "+err.Error())
 		return
 	}
 	if a.busyNow() {
@@ -963,7 +965,7 @@ func (a *App) restoreSnapshotRecord(id, source string, force bool) {
 	}
 	_, rec := a.recordOf(id)
 	if rec == nil {
-		a.setStatus("✗ 快照 " + id + " 不在配置历史中")
+		a.setActionStatus("main", nsLabel("另存预设", "Save preset"), "✗ 快照 "+id+" 不在配置历史中")
 		return
 	}
 	live, found, err := a.liveAdapterFor(rec)
@@ -1853,10 +1855,10 @@ func (a *App) SaveSnapshotAsPreset(id string) {
 	next := append(append([]model.Profile(nil), a.profiles...), p)
 	model.SortProfiles(next)
 	if err := a.commitProfiles(next); err != nil {
-		a.setStatus("✗ 另存预设失败：" + err.Error())
+		a.setActionStatus("main", nsLabel("另存预设", "Save preset"), "✗ 另存预设失败："+err.Error())
 		return
 	}
-	a.setStatus("✓ 已另存为预设「" + name + "」")
+	a.setActionStatus("main", nsLabel("另存预设", "Save preset"), "✓ 已另存为预设「"+name+"」")
 }
 
 func (a *App) presetNameTaken(name string) bool {

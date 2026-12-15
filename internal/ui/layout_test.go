@@ -41,9 +41,9 @@ func newLayoutApp(t *testing.T) *App {
 }
 
 // TestMainLayoutOnTheGrid checks the geometry the design depends on at the
-// standard 1020 DIP width: the left column carries adapter truth, presets,
-// draft diff and system settings; the right column carries the IPv4/DNS form
-// with one label column and even row rhythm; buttons of a row share a line;
+// standard 1020 DIP width: the left column stacks the adapter cover, current
+// configuration and common profiles; the right column carries the IPv4/DNS
+// editor with one label column and even row rhythm; action rows share a line;
 // the status bar is last.
 func TestMainLayoutOnTheGrid(t *testing.T) {
 	app := newLayoutApp(t)
@@ -52,20 +52,22 @@ func TestMainLayoutOnTheGrid(t *testing.T) {
 		t.Fatalf("1020 DIP layout = %s, want standard", workspaceLayoutName(app.work.Layout))
 	}
 
-	hardware := bounds(t, tt, "选择硬件")
-	real := bounds(t, tt, "真实配置")
-	presets := bounds(t, tt, "常用方案")
-	draft := bounds(t, tt, "草稿差异")
-	system := bounds(t, tt, "系统设置")
-	if !nearly(hardware.X, real.X) || !nearly(real.X, presets.X) || !nearly(presets.X, draft.X) || !nearly(draft.X, system.X) {
-		t.Errorf("left column section titles do not share x: %v %v %v %v %v", hardware.X, real.X, presets.X, draft.X, system.X)
+	// 左栏从上到下：网卡封面、当前配置、常用方案；都在 405 DIP 左栏内。
+	adapterName := bounds(t, tt, "以太网")
+	live := bounds(t, tt, "当前配置")
+	common := bounds(t, tt, "常用方案")
+	if !(adapterName.Y < live.Y && live.Y < common.Y) {
+		t.Errorf("left sections are not stacked in order: adapter %v, live %v, common %v", adapterName, live, common)
 	}
-	if !(hardware.Y < real.Y && real.Y < presets.Y && presets.Y < draft.Y && draft.Y < system.Y) {
-		t.Errorf("left sections are not stacked in priority order: %v %v %v %v %v", hardware.Y, real.Y, presets.Y, draft.Y, system.Y)
+	leftRight := float32(16 + 405)
+	for _, r := range []ui.Rect{adapterName, live, common} {
+		if r.X < 16 || r.X+r.W > leftRight {
+			t.Errorf("left column item is outside the 405 DIP column: %+v", r)
+		}
 	}
 
-	// A row of hardware buttons: same y, same height, left to right.
-	row := []string{"启用网卡", "禁用网卡", "打开网络连接"}
+	// 网卡主卡的操作按钮同一行从左到右。
+	row := []string{"刷新", "网卡开关", "网卡总览", "计算机与网卡"}
 	first := bounds(t, tt, row[0])
 	prev := first
 	for _, label := range row[1:] {
@@ -79,15 +81,41 @@ func TestMainLayoutOnTheGrid(t *testing.T) {
 		prev = r
 	}
 
-	// The IPv4 panel sits right of the left column, and its rows keep one
-	// rhythm: the same label width and an even step between rows.
-	ip := bounds(t, tt, "IP 地址:")
-	mask := bounds(t, tt, "子网掩码:")
-	gateway := bounds(t, tt, "默认网关:")
-	dns1 := bounds(t, tt, "首选 DNS:")
-	dns2 := bounds(t, tt, "备用 DNS:")
-	if ip.X <= real.X {
-		t.Errorf("the IPv4 panel is not right of the left column: %v vs %v", ip.X, real.X)
+	// 当前配置的 2×2 实值摘要：两行两列，标签与对应列对齐。
+	liveMask := bounds(t, tt, "子网掩码")
+	liveGateway := bounds(t, tt, "默认网关")
+	liveDNS1 := bounds(t, tt, "首选 DNS")
+	liveDNS2 := bounds(t, tt, "备用 DNS")
+	if !nearly(centerY(liveMask), centerY(liveGateway)) || liveGateway.X <= liveMask.X {
+		t.Errorf("live config first row is not two columns: %+v %+v", liveMask, liveGateway)
+	}
+	if !nearly(centerY(liveDNS1), centerY(liveDNS2)) || liveDNS2.X <= liveDNS1.X {
+		t.Errorf("live config second row is not two columns: %+v %+v", liveDNS1, liveDNS2)
+	}
+	if liveDNS1.Y <= liveMask.Y || !nearly(liveDNS1.X, liveMask.X) || !nearly(liveDNS2.X, liveGateway.X) {
+		t.Errorf("live config rows do not stack on the same columns: %+v %+v %+v %+v", liveMask, liveGateway, liveDNS1, liveDNS2)
+	}
+
+	// 编辑卡在左栏右侧，标题与顶部工具在第一屏内。
+	title := bounds(t, tt, "IPv4 与 DNS")
+	if title.X <= common.X {
+		t.Errorf("the editor is not right of the left column: %v vs %v", title.X, common.X)
+	}
+	for _, label := range []string{"智能粘贴", "高级选项"} {
+		r := bounds(t, tt, label)
+		if r.X < title.X-18 || r.X+r.W > 1020 || r.Y+r.H > 620 {
+			t.Errorf("%q is not in the editor header at 1020x620: %+v", label, r)
+		}
+	}
+
+	// 编辑卡的字段共用标签列，IP/掩码/网关与两条 DNS 均匀逐行向下。
+	ip := bounds(t, tt, "IP 地址：")
+	mask := bounds(t, tt, "子网掩码：")
+	gateway := bounds(t, tt, "默认网关：")
+	dns1 := bounds(t, tt, "首选 DNS：")
+	dns2 := bounds(t, tt, "备用 DNS：")
+	if ip.X <= common.X {
+		t.Errorf("the IPv4 panel is not right of the left column: %v vs %v", ip.X, common.X)
 	}
 	for _, r := range []ui.Rect{mask, gateway, dns1, dns2} {
 		if !nearly(r.X, ip.X) || !nearly(r.W, ip.W) {
@@ -96,31 +124,40 @@ func TestMainLayoutOnTheGrid(t *testing.T) {
 	}
 	step1 := mask.Y - ip.Y
 	step2 := gateway.Y - mask.Y
-	if !nearly(step1, step2) {
-		t.Errorf("IPv4 rows do not step evenly: %v then %v", step1, step2)
+	step3 := dns2.Y - dns1.Y
+	if !nearly(step1, step2) || !nearly(step1, step3) {
+		t.Errorf("IPv4/DNS rows do not step evenly: ip %v, gateway %v, dns %v", step1, step2, step3)
 	}
 	if step1 < 24 || step1 > 40 {
 		t.Errorf("IPv4 row step %v is off the grid", step1)
 	}
-	for _, label := range []string{"DNS 保持不变", "应用配置", "恢复自动获取", "工具箱"} {
+	// 清空网关图标与网关行同行并位于输入框右侧。
+	clearGateway := bounds(t, tt, "清空网关")
+	if !nearly(centerY(clearGateway), centerY(gateway)) || clearGateway.X <= gateway.X {
+		t.Errorf("清空网关 is not on the gateway row: %+v vs %+v", clearGateway, gateway)
+	}
+
+	// 首屏边界：底部操作栏、左栏方案入口、导航与状态栏都在 1020×620 内。
+	for _, label := range []string{"检测冲突", "应用前检测 IP 冲突", "恢复自动获取", "DHCP 历史", "重置", "存为方案", "预览变更", "全部方案", "工具箱"} {
 		r := bounds(t, tt, label)
-		if r.Y+r.H > 620 {
+		if r.X < 0 || r.Y < 0 || r.X+r.W > 1020 || r.Y+r.H > 620 {
 			t.Errorf("%q is not in view at 1020x620: %+v", label, r)
 		}
 	}
 
-	// The status bar is the last line of the window.
+	// 状态栏在最下方，低于左右栏的内容。
 	version := bounds(t, tt, "vtest")
-	if version.Y <= dns2.Y {
-		t.Errorf("the status bar is not below the content: %v vs %v", version.Y, dns2.Y)
+	preview := bounds(t, tt, "预览变更")
+	if version.Y <= dns2.Y || version.Y <= preview.Y {
+		t.Errorf("the status bar is not below the content: %v vs dns2 %v, preview %v", version.Y, dns2.Y, preview.Y)
 	}
 }
 
-// TestMainLayoutBreakpoints checks the G1 responsive breakpoints: full dual
+// TestMainLayoutBreakpoints checks the responsive breakpoints: full dual
 // column at 1100+, standard dual column 944..1099, compact dual column
-// 780..943 and one scrolling column below 780. At every width the right form
-// stays beside the left column (or below it in single mode) without running
-// past the window edge.
+// 780..943 and one scrolling column below 780. In dual mode the editor stays
+// beside the left column without horizontal overflow; in single mode the
+// adapter card, editor and common profiles stack in one scrollable column.
 func TestMainLayoutBreakpoints(t *testing.T) {
 	cases := []struct {
 		width  int
@@ -135,84 +172,134 @@ func TestMainLayoutBreakpoints(t *testing.T) {
 		if app.work.Layout != tc.layout {
 			t.Errorf("w%d: layout = %s, want %s", tc.width, workspaceLayoutName(app.work.Layout), workspaceLayoutName(tc.layout))
 		}
-		left := bounds(t, tt, "选择硬件")
-		right := bounds(t, tt, "IPv4 与 DNS")
 		if tc.layout == layoutSingle {
-			if right.Y >= left.Y {
-				t.Errorf("w%d: single column should put the form first: form %v, hardware %v", tc.width, right, left)
+			adapter := bounds(t, tt, "当前配置")
+			right := bounds(t, tt, "IPv4 与 DNS")
+			common := bounds(t, tt, "常用方案")
+			if !(adapter.Y < right.Y && right.Y < common.Y) {
+				t.Errorf("w%d: single column should stack adapter, editor, profiles: adapter %v, form %v, common %v", tc.width, adapter, right, common)
 			}
 			if app.work.SingleScroll.MaxY <= 0 {
 				t.Errorf("w%d: single column is not scrollable (MaxY=%v)", tc.width, app.work.SingleScroll.MaxY)
 			}
+			for _, label := range []string{"刷新", "智能粘贴", "存为方案", "预览变更", "常用方案"} {
+				r := bounds(t, tt, label)
+				if r.X < 0 || r.X+r.W > float32(tc.width)+0.5 {
+					t.Errorf("w%d: %q overflows horizontally: %+v", tc.width, label, r)
+				}
+			}
 			continue
 		}
+		left := bounds(t, tt, "常用方案")
+		right := bounds(t, tt, "IPv4 与 DNS")
 		if right.X <= left.X {
-			t.Errorf("w%d: form is not right of the left column: %v vs %v", tc.width, right, left)
+			t.Errorf("w%d: editor is not right of the left column: %v vs %v", tc.width, right, left)
 		}
-		if right.X+app.work.RightScroll.MaxX > float32(tc.width) {
-			t.Errorf("w%d: form runs past the window edge", tc.width)
+		if app.work.RightScroll.MaxX > 0.5 || app.work.LeftScroll.MaxX > 0.5 {
+			t.Errorf("w%d: column overflows horizontally: left %+v, right %+v", tc.width, app.work.LeftScroll, app.work.RightScroll)
 		}
-		// The right form controls stay inside the window at 620 height.
-		if r := bounds(t, tt, "应用配置"); r.X+r.W > float32(tc.width) {
-			t.Errorf("w%d: 应用配置 ends at %v, past %d", tc.width, r.X+r.W, tc.width)
+		// 首屏主操作与表单标签都在窗口内。
+		for _, label := range []string{"刷新", "计算机与网卡", "智能粘贴", "高级选项", "IP 地址：", "存为方案", "预览变更"} {
+			r := bounds(t, tt, label)
+			if r.X < -0.5 || r.Y < -0.5 || r.X+r.W > float32(tc.width)+0.5 || r.Y+r.H > 620.5 {
+				t.Errorf("w%d: %q is outside the 620 DIP first screen: %+v", tc.width, label, r)
+			}
 		}
-		// The left column must be scrollable when its content is taller
-		// than the viewport (true at every compact/standard height).
+		// 较矮窗口下左右栏都会产生真实纵向滚动。
+		ui.NewTester(app.MainView, tc.width, 420)
 		if app.work.LeftScroll.MaxY <= 0 {
-			t.Errorf("w%d: left column has no scrollable overflow (MaxY=%v)", tc.width, app.work.LeftScroll.MaxY)
+			t.Errorf("w%d: left column has no scrollable overflow at 420 height (MaxY=%v)", tc.width, app.work.LeftScroll.MaxY)
+		}
+		if app.work.RightScroll.MaxY <= 0 {
+			t.Errorf("w%d: right column has no scrollable overflow at 420 height (MaxY=%v)", tc.width, app.work.RightScroll.MaxY)
 		}
 	}
 }
 
-// TestMainViewSmallScreenScrollReachesFoldedSections checks that a small
-// window's scroll really reaches the lower left panels: scrolling the left
-// column brings the folded system settings into view and expanding them
-// reveals the MAC controls.
+// TestMainViewSmallScreenScrollReachesFoldedSections checks that a short
+// window's scroll really reaches the last rows of both columns, and that the
+// computer/NIC settings open in their independent dialog instead of folding
+// inside the left column.
 func TestMainViewSmallScreenScrollReachesFoldedSections(t *testing.T) {
 	app := newLayoutApp(t)
-	tt := ui.NewTester(app.MainView, 780, 560)
-	before := bounds(t, tt, "系统设置")
+	tt := ui.NewTester(app.MainView, 780, 420)
+	if app.work.LeftScroll.MaxY <= 0 || app.work.RightScroll.MaxY <= 0 {
+		t.Fatalf("short window did not overflow: left %+v, right %+v", app.work.LeftScroll, app.work.RightScroll)
+	}
+	// 左栏滚到底后，常用方案卡的最后一行提示完整出现在状态栏之上。
+	commonBefore := bounds(t, tt, "常用方案")
+	emptyHint := tr("main.presets.empty")
+	hintBefore := bounds(t, tt, emptyHint)
 	tt.Scroll(200, 300, 0, 600)
 	tt.Frame()
-	after := bounds(t, tt, "系统设置")
-	if after.Y >= before.Y {
-		t.Errorf("scroll did not move the left column: before %v, after %v", before, after)
-	}
 	if app.work.LeftScroll.Y <= 0 {
 		t.Errorf("left scroll offset stayed 0: %+v", app.work.LeftScroll)
 	}
-	if err := tt.Click("计算机与 MAC 系统设置"); err != nil {
+	commonAfter := bounds(t, tt, "常用方案")
+	hintAfter := bounds(t, tt, emptyHint)
+	if commonAfter.Y >= commonBefore.Y || hintAfter.Y >= hintBefore.Y {
+		t.Errorf("scroll did not move the left column: common %v->%v, hint %v->%v", commonBefore, commonAfter, hintBefore, hintAfter)
+	}
+	version := bounds(t, tt, "vtest")
+	if hintAfter.Y < 0 || hintAfter.Y+hintAfter.H > version.Y {
+		t.Errorf("last left line is not visible after scrolling: hint %+v, status %v", hintAfter, version)
+	}
+	// 回到顶部后，网卡主卡的“计算机与网卡”打开独立弹窗。
+	tt.Scroll(200, 300, 0, -600)
+	tt.Frame()
+	if app.work.LeftScroll.Y > 0.5 {
+		t.Errorf("left column did not scroll back to top: %+v", app.work.LeftScroll)
+	}
+	// 右栏滚到底后，底部操作栏的“预览变更”完整可见。
+	tt.Scroll(600, 300, 0, 600)
+	tt.Frame()
+	if app.work.RightScroll.Y <= 0 {
+		t.Errorf("right scroll offset stayed 0: %+v", app.work.RightScroll)
+	}
+	preview := bounds(t, tt, "预览变更")
+	if preview.Y < 0 || preview.Y+preview.H > version.Y {
+		t.Errorf("last right action is not visible after scrolling: %+v, status %v", preview, version)
+	}
+	if err := tt.Click("计算机与网卡"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !app.work.SystemOpen {
-		t.Error("clicking the disclosure did not expand system settings")
+		t.Error("clicking 计算机与网卡 did not open the independent dialog")
 	}
-	for _, want := range []string{"计算机信息", "网卡 MAC 地址管理"} {
+	for _, want := range []string{"计算机名", "工作组", "MAC 地址", "还原原始 MAC", "预览变更"} {
 		if !tt.HasText(want) {
-			t.Errorf("expanded system settings missing %q", want)
+			t.Errorf("independent computer/NIC dialog missing %q", want)
 		}
 	}
 }
 
 // TestWindowBackgroundIsTheSheet checks the palette reached the frame: the
-// window is the light grey of the design, not the theme's default white.
+// navigation bar is the white surface, the sheet outside the cards is the
+// grey background, and the editor card face is white.
 func TestWindowBackgroundIsTheSheet(t *testing.T) {
-	app := newTestApp(t)
+	app := newLayoutApp(t)
 	tt := ui.NewTester(app.MainView, 900, 560)
 	img := tt.Image()
 	if img == nil {
 		t.Skip("no frame was rendered")
 	}
-	want := color.RGBA{R: 0xe8, G: 0xed, B: 0xf3, A: 0xff}
-	got := img.RGBAAt(1, 1)
-	if got != want {
-		t.Errorf("window background = %v, want %v", got, want)
+	nav := color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	sheet := color.RGBA{R: 0xf2, G: 0xf5, B: 0xfa, A: 0xff}
+	if got := img.RGBAAt(0, 0); got != nav {
+		t.Errorf("navigation background = %v, want white %v", got, nav)
 	}
-	// A panel's face is white: sample inside the first panel, right of its
-	// border and under its title strip.
-	panelFace := img.RGBAAt(60, 120)
-	if panelFace == want {
+	if got := img.RGBAAt(2, 300); got != sheet {
+		t.Errorf("window sheet outside the cards = %v, want %v", got, sheet)
+	}
+	// A card's face is white: sample just left of the editor title inside
+	// its padding.
+	title := bounds(t, tt, "IPv4 与 DNS")
+	panelFace := img.RGBAAt(int(title.X)-6, int(title.Y+title.H/2))
+	if panelFace != nav {
+		t.Errorf("panel face = %v, want the white card surface %v", panelFace, nav)
+	}
+	if panelFace == sheet {
 		t.Errorf("panel face is the window background, the panel border and fill are missing")
 	}
 }
@@ -272,6 +359,9 @@ func TestAdvancedLayoutOnTheGrid(t *testing.T) {
 		t.Errorf("the first row is not below the header: %v vs %v", firstRow.Y, h1.Y)
 	}
 	add := bounds(t, tt, "添加")
+	if !nearly(add.X+add.W, firstRow.X+firstRow.W) {
+		t.Errorf("添加和删除按钮的右边缘不齐：%+v %+v", add, firstRow)
+	}
 	if add.Y <= firstRow.Y {
 		t.Errorf("the add button is not below the rows: %v vs %v", add.Y, firstRow.Y)
 	}

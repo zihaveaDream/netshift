@@ -22,8 +22,25 @@ func (a *App) AdvancedView(c *ui.Context) {
 	}
 	tabTitles := []string{tr("advanced.panel.ip"), tr("advanced.panel.gateway"), tr("advanced.panel.dns"), tr("advanced.panel.other")}
 	tabTitle := tabTitles[0]
+	tabGlyph, tabHelp := "network", ""
 	if a.Adv.Tab >= 0 && a.Adv.Tab < len(tabTitles) {
 		tabTitle = tabTitles[a.Adv.Tab]
+	}
+	switch a.Adv.Tab {
+	case 0:
+		tabGlyph = "network"
+		tabHelp = nsLabel("一份配置可以带多个 IP 地址，第 1 个作为主地址同步至主界面。",
+			"One configuration can hold multiple IP addresses; the first one syncs to the main form.")
+	case 1:
+		tabGlyph = "split"
+		tabHelp = nsLabel("网关与跃点数，第一个网关写入主界面；跃点数留空表示由系统决定。",
+			"Gateways and metrics: the first gateway is written to the main form; an empty metric lets Windows decide.")
+	case 2:
+		tabGlyph = "server"
+		tabHelp = nsLabel("DNS 服务器按顺序写入：第 1 个为首选，其余为备用。",
+			"DNS servers are written in order: the first is preferred and the rest are alternates.")
+	default:
+		tabGlyph = "sliders"
 	}
 	ad, hasAd := a.currentAdapterOK()
 	headerRight := func() {
@@ -34,7 +51,7 @@ func (a *App) AdvancedView(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Column(c).Grow(1).Padding(windowPad).Gap(rowGap).Children(func() {
 			ui.Tabs(c, &a.Adv.Tab, tr("advanced.tab.ip"), tr("advanced.tab.gateway"), tr("advanced.tab.dns"), tr("advanced.tab.other")).Height(34).FontSize(bodySize)
-			panelHeader(c, tabTitle, 0, headerRight, func() {
+			nsSection(c, tabGlyph, tabTitle, tabHelp, headerRight, func() {
 				ui.Scroll(c).Grow(1).Children(func() {
 					ui.Column(c).Gap(rowGap).Children(func() {
 						switch a.Adv.Tab {
@@ -52,8 +69,8 @@ func (a *App) AdvancedView(c *ui.Context) {
 			}).Grow(1)
 		})
 		footerBar(c, func() {
-			hint(c, tr("advanced.hint"))
 			ui.Spacer(c).Grow(1)
+			nsHelp(c, nsLabel("应用范围", "Apply scope"), tr("advanced.hint"))
 			button(c, tr("advanced.apply_page"), 148, func() { a.advancedApply(true) }).Disabled(a.busyNow() || a.Adv.Tab == 3)
 			primaryButton(c, tr("common.apply"), 96, func() { a.advancedApply(false) }).Disabled(a.busyNow())
 			button(c, tr("common.back"), 84, func() { a.closeWindow("advanced") })
@@ -63,7 +80,6 @@ func (a *App) AdvancedView(c *ui.Context) {
 }
 
 func (a *App) advancedIPs(c *ui.Context) {
-	hint(c, "一份配置可以带多个 IP 地址，第 1 个作为主地址同步至主界面。")
 	tableHeader(c, headerCol{"地址", colIP}, headerCol{"掩码", colMask})
 	ui.Column(c).Gap(unit).Children(func() {
 		total := len(a.Adv.IPs)
@@ -92,7 +108,7 @@ func (a *App) advancedIPs(c *ui.Context) {
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 		inlineField(c, &a.Adv.Draft.Value, colIP, rowH-2, bodySize).Placeholder("新增 IP 地址")
 		inlineField(c, &a.Adv.Draft.Mask, colMask, rowH-2, bodySize).Placeholder("255.255.255.0")
-		button(c, "添加", 84, func() {
+		listAddButton(c, func() {
 			ip := strings.TrimSpace(a.Adv.Draft.Value)
 			if ip == "" {
 				a.setStatus("✗ 请先填写 IP 地址")
@@ -118,7 +134,6 @@ func (a *App) advancedIPs(c *ui.Context) {
 }
 
 func (a *App) advancedGateways(c *ui.Context) {
-	hint(c, "网关与跃点数，第一个网关写入主界面；跃点数留空表示由系统决定。")
 	tableHeader(c, headerCol{"网关", colGW}, headerCol{"跃点数", colMetric})
 	ui.Column(c).Gap(unit).Children(func() {
 		total := len(a.Adv.GWs)
@@ -149,7 +164,7 @@ func (a *App) advancedGateways(c *ui.Context) {
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 		inlineField(c, &a.Adv.Draft.Value, colGW, rowH-2, bodySize).Placeholder("新增网关地址")
 		inlineField(c, &a.Adv.Draft.Metric, colMetric, rowH-2, bodySize).Placeholder("跃点")
-		button(c, "添加", 84, func() {
+		listAddButton(c, func() {
 			gw := strings.TrimSpace(a.Adv.Draft.Value)
 			if gw == "" {
 				a.setStatus("✗ 请先填写网关地址")
@@ -194,7 +209,7 @@ func (a *App) advancedDNS(c *ui.Context) {
 	manual := mode == model.ModeManual
 	switch mode {
 	case model.ModeManual:
-		hint(c, "DNS 服务器按顺序写入：第 1 个为首选，其余为备用。")
+		// 顺序写入规则已在标题旁的 nsHelp 中说明。
 	case model.ModeAuto:
 		hint(c, "当前为自动获取 DNS：下列列表不会写入，由 DHCP 下发。")
 	default:
@@ -224,7 +239,7 @@ func (a *App) advancedDNS(c *ui.Context) {
 	ui.Divider(c)
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 		inlineField(c, &a.Adv.Draft.Value, colDNS, rowH-2, bodySize).Disabled(!manual).Placeholder("新增 DNS 服务器")
-		button(c, "添加", 84, func() {
+		listAddButton(c, func() {
 			d := strings.TrimSpace(a.Adv.Draft.Value)
 			if d == "" {
 				a.setStatus("✗ 请先填写 DNS 服务器")
@@ -262,9 +277,10 @@ var readInterfaceMetric = netcfg.ReadInterfaceMetricWithFallback
 // index it was asked for and against a read counter. A reading that cannot be
 // taken is reported as such, never guessed.
 func (a *App) loadInterfaceMetric() {
+	title := nsLabel("读取接口跃点", "Read interface metric")
 	ad := a.currentAdapter()
 	if ad.Name == "" {
-		a.setStatus("✗ 没有可用的网卡")
+		a.setActionStatus("advanced", title, "✗ 没有可用的网卡")
 		return
 	}
 	guid, index, name := ad.GUID, ad.Index, ad.Name
@@ -278,29 +294,25 @@ func (a *App) loadInterfaceMetric() {
 		return m, nil
 	}
 	// show takes the reading into the page only while it is still current.
-	show := func(m netcfg.InterfaceMetric) {
+	show := func(m netcfg.InterfaceMetric, err error) {
 		if !a.metricReadCurrent(gen, guid, index) {
 			return
 		}
 		a.Adv.MetricRead = m
+		if err != nil {
+			a.setActionStatus("advanced", title, "✗ "+err.Error())
+		} else {
+			a.setActionStatus("advanced", title, "✓ ["+name+"] 当前接口跃点："+m.String())
+		}
 	}
 	if a.main == nil {
-		m, err := read()
-		show(m)
-		if err != nil {
-			a.setStatus("✗ " + err.Error())
-		} else {
-			a.setStatus("✓ [" + name + "] 当前接口跃点：" + m.String())
-		}
+		show(read())
 		return
 	}
 	a.async("正在读取接口跃点…", func() (string, error) {
 		m, err := read()
-		a.post(func() { show(m) })
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("[%s] 当前接口跃点：%s", name, m.String()), nil
+		a.post(func() { show(m, err) })
+		return "", nil
 	})
 }
 
@@ -316,7 +328,12 @@ func (a *App) metricReadCurrent(gen uint64, guid string, index int) bool {
 }
 
 func (a *App) advancedOther(c *ui.Context) {
-	ui.Text(c, "修改适配器跃点数").FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, nsLabel("修改适配器跃点数", "Adapter metric")).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
+		nsHelp(c, nsLabel("接口跃点", "Interface metric"),
+			nsLabel("跃点数越小，多网卡同时在线时优先级越高。接口跃点数是网卡自身的优先级；每个网关的跃点数在「网关地址」页单独设置，两者不同。",
+				"A lower metric gives higher priority when multiple adapters are online. The interface metric is the adapter's own priority; each gateway's metric is set separately on the Gateways tab."))
+	})
 	// The page's choice is threefold: keep the metric as it is (the default —
 	// a page nobody touched changes nothing), let Windows compute it, or set
 	// the custom value. A page that carries no choice shows keep.
@@ -332,7 +349,6 @@ func (a *App) advancedOther(c *ui.Context) {
 		}).Row().Gap(colGap)
 		inlineField(c, &a.Adv.MetricCustom, 96, rowH-2, bodySize).
 			Disabled(metric != model.ModeManual).Placeholder("1..9999")
-		hint(c, "跃点数越小，多网卡同时在线时优先级越高")
 	})
 	if metric != a.Adv.MetricMode {
 		a.Adv.MetricMode = metric
@@ -350,9 +366,13 @@ func (a *App) advancedOther(c *ui.Context) {
 		ui.Text(c, reading).FontSize(bodySize).TextColor(fg).SingleLine().Grow(1)
 		button(c, "读取当前跃点", 112, a.loadInterfaceMetric).Disabled(a.busyNow())
 	})
-	hint(c, "接口跃点数是网卡自身的优先级；每个网关的跃点数在「网关地址」页单独设置，两者不同。")
 	ui.Divider(c)
-	ui.Text(c, "IP 与 DNS 维护").FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, nsLabel("IP 与 DNS 维护", "IP and DNS maintenance")).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText)
+		nsHelp(c, nsLabel("IP 与 DNS 维护", "IP and DNS maintenance"),
+			nsLabel("「释放 / 更新 IP」仅对启用了 DHCP 自动获取的网卡生效。",
+				"Release / renew IP only takes effect on adapters using automatic DHCP."))
+	})
 	ui.Column(c).Gap(rowGap).Children(func() {
 		actionRow(c, func() {
 			button(c, "释放适配器的 IP 地址", 0, a.releaseIP).Grow(1).Disabled(a.busyNow())
@@ -363,6 +383,4 @@ func (a *App) advancedOther(c *ui.Context) {
 			button(c, "打开网络连接", 0, a.openNetworkConnections).Grow(1)
 		})
 	})
-	ui.Divider(c)
-	hint(c, "提示：「释放 / 更新 IP」仅对启用了 DHCP 自动获取的网卡生效。")
 }

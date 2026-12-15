@@ -389,9 +389,9 @@ func (a *App) proxySchemeSummary(s sysnet.ProxyScheme) string {
 	if !s.LastUsedAt.IsZero() {
 		extra = append(extra, "最近 "+s.LastUsedAt.Format("01-02 15:04"))
 	}
-	text := sysnet.NormalizeProxyScope(s.Scope).Label() + " · " + cfg.Text()
+	text := sysnet.NormalizeProxyScope(s.Scope).Label() + "  " + cfg.Text()
 	if len(extra) > 0 {
-		text += " · " + strings.Join(extra, " · ")
+		text += "  " + strings.Join(extra, "  ")
 	}
 	return text
 }
@@ -410,7 +410,9 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 			pill(c, "草稿：关闭手动代理", colTextMuted, colSurfaceSubtle, colBorderSoft)
 		}
 	}
-	panelHeader(c, "Windows 系统代理（用户 WinINet / 本机 WinHTTP）", 0, headerRight, func() {
+	nsSection(c, "shield", nsLabel("Windows 系统代理", "Windows proxy"), nsLabel(
+		"WinINet 作用于当前用户，WinHTTP 作用于本机。应用前会按账户保存原值快照。方案只保存配置文本，不保存口令或带凭据的 URL。",
+		"WinINet is per user and WinHTTP is system-wide. Original settings are saved per account before changes. Profiles store settings without passwords or URLs containing credentials."), headerRight, func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Gap(rowGap).Children(func() {
 				// Account and independent WinINet/WinHTTP status.
@@ -428,7 +430,7 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 					statusLine("用户 WinINet 状态", a.SysNet.ProxySnapshot.WinINet)
 					statusLine("WinHTTP 状态", a.SysNet.ProxySnapshot.WinHTTP)
 				} else {
-					hint(c, "尚未读取系统代理状态，点「刷新读取」获取用户 WinINet 与本机 WinHTTP 状态。")
+					hint(c, "尚未读取系统代理状态")
 				}
 				note(c, a.SysNet.ProxyErr)
 				ui.Divider(c)
@@ -443,7 +445,7 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 				})
 				ordered := a.SysNet.ProxyPrefs.OrderedSchemes()
 				if len(ordered) == 0 {
-					hint(c, "还没有保存的本地代理方案；方案只保存配置文本，不保存口令或带凭据 URL。")
+					hint(c, "暂无本地代理方案")
 				} else {
 					for _, s := range ordered {
 						s := s
@@ -460,7 +462,7 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 					hint(c, fmt.Sprintf("已记录原值快照：账户 %s；范围 %s；时间 %s",
 						o.Account.Display(), sysnet.NormalizeProxyScope(o.Scope).Label(), o.At.Format("2006-01-02 15:04")))
 				} else {
-					hint(c, "尚未记录原值快照；应用变更前会自动按当前账户保存一次。")
+					hint(c, "尚未记录原值快照")
 				}
 				note(c, a.SysNet.ProxyPrefsErr)
 				ui.Divider(c)
@@ -474,13 +476,15 @@ func (a *App) proxyPanelContent(c *ui.Context) {
 				ui.Checkbox(c, &a.SysNet.Proxy.Enabled, "启用手动代理服务器").FontSize(bodySize)
 				ui.Divider(c)
 				formRow(c, "代理地址:", func() {
-					textField(c, &a.SysNet.Proxy.Server, 0).Grow(1).Placeholder("如 127.0.0.1:7890（不保存用户名口令或带凭据 URL）")
+					textField(c, &a.SysNet.Proxy.Server, 0).Grow(1).Placeholder("127.0.0.1:7890")
 				})
 				formRow(c, "例外列表:", func() {
-					textField(c, &a.SysNet.Proxy.Override, 0).Grow(1).Placeholder("localhost;127.*;10.*;192.168.*;<local>（分号分隔，保存时规范化去重）")
+					textField(c, &a.SysNet.Proxy.Override, 0).Grow(1).Placeholder("localhost;127.*;10.*;192.168.*;<local>")
+					nsHelp(c, "例外列表", "地址之间用分号分隔。保存时会统一格式并去重。")
 				})
 				formRow(c, "PAC 文本:", func() {
-					textField(c, &a.SysNet.Proxy.PAC, 0).Grow(1).Placeholder("如 http://wpad/wpad.dat（仅配置文本，不下载执行；WinHTTP 不支持 PAC）")
+					textField(c, &a.SysNet.Proxy.PAC, 0).Grow(1).Placeholder("http://wpad/wpad.dat")
+					nsHelp(c, "PAC 文本", "只保存配置文本，不下载或执行脚本。WinHTTP 不支持 PAC。")
 				})
 				if overrides := sysnet.SplitOverrideList(a.SysNet.Proxy.Override); len(overrides) > 0 {
 					hint(c, fmt.Sprintf("例外列表共 %d 项：%s", len(overrides), strings.Join(overrides, "；")))

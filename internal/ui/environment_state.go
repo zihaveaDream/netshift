@@ -1034,7 +1034,7 @@ func (a *App) envRefreshAfterApply() {
 	if a.main == nil {
 		return
 	}
-	a.refreshData()
+	a.refreshDataFor("")
 }
 
 // envTaskKeys lists the scheduler keys of the environment's adapters, the

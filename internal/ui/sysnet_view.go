@@ -81,7 +81,7 @@ func (a *App) hostsPanel(c *ui.Context) {
 			pill(c, fmt.Sprintf("%d 处差异待保存", len(diffs)), colWarn, colWarnBg, colWarnBorder)
 		}
 	}
-	panelHeader(c, "系统 Hosts 映射管理（保留原注释，首次保存自动备份）", 0, headerRight, func() {
+	nsSection(c, "server", "系统 Hosts 管理", nsLabel("保留原注释，首次保存自动备份；差异预览与外部修改检测会保护原文件，版本化备份可在下方选择恢复。", "Original comments are preserved and the first save backs up automatically; diff preview and external-change detection protect the file, and versioned backups can be restored below."), headerRight, func() {
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			searchField(c, &a.SysNet.HostsQuery, "按 IP、域名或备注搜索").Grow(1)
 			hint(c, a.hostsPath())

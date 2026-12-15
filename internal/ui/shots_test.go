@@ -1,19 +1,24 @@
 package ui
 
 import (
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"netshift/internal/configsvc"
+	"netshift/internal/hostsys"
 	"netshift/internal/locale"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/netdiag"
 	"netshift/internal/routing"
+	"netshift/internal/store"
 	"netshift/internal/sysnet"
 )
 
@@ -113,6 +118,7 @@ func TestCaptureFrames(t *testing.T) {
 			Usage:    5,
 		},
 	}
+	app.host = hostsys.Info{Name: "PC-0001", Workgroup: "WORKGROUP"}
 	app.Form.Mode = 1
 	app.Form.DNSMode = model.ModeManual
 	app.Form.IP = "192.168.1.10"
@@ -131,6 +137,9 @@ func TestCaptureFrames(t *testing.T) {
 	current.DNSMode = netcfg.DNSConfig{Mode: model.ModeManual, Servers: current.DNS}
 	before := current
 	before.IPv4 = []string{"192.168.1.33"}
+	before.DHCP = true
+	before.DNS = []string{"192.168.1.1"}
+	before.DNSMode = netcfg.DNSConfig{Mode: model.ModeAuto, Servers: before.DNS}
 	id, err := app.SaveSnapshotBefore(before, model.ScopeAll, "应用方案", "北京总部", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +148,12 @@ func TestCaptureFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.Snap.Selected = id
+	app.snapshotAdapterRecord(before, id)
+	app.work.Quick.Loaded = true
+	app.work.Quick.Prefs = store.QuickFillPrefs{
+		CustomDNS: []string{"10.20.0.53,10.20.0.54"}, DNSNames: map[string]string{"10.20.0.53,10.20.0.54": "办公内网"},
+		CustomMasks: []string{"255.255.252.0"}, MaskNames: map[string]string{"255.255.252.0": "机房网段"},
+	}
 	// A synthetic DHCP lease history, so the main window's chip shows a count
 	// and the history window has rows; every name, address and MAC is made up.
 	app.dhcpHistory = model.NewDHCPHistory()
@@ -174,10 +189,59 @@ func TestCaptureFrames(t *testing.T) {
 	}{
 		{"main", mainW, mainH, app.MainView},
 		{"main-en", 1020, 620, app.MainView},
-		{"toolbox-en", 480, 636, app.ToolboxView},
+		{"main-picker", 1020, 620, app.MainView},
+		{"main-picker-full", 2560, 1494, app.MainView},
+		{"main-picker-en", 780, 580, app.MainView},
+		{"main-copy", 1020, 620, app.MainView},
+		{"main-copy-input", 1020, 620, app.MainView},
+		{"main-copy-ip", 780, 580, app.MainView},
+		{"main-copy-long", 780, 580, app.MainView},
+		{"main-copy-mask", 780, 580, app.MainView},
+		{"main-copy-mask-en", 780, 580, app.MainView},
+		{"main-copy-toast", 1020, 620, app.MainView},
+		{"main-check-free", 1020, 620, app.MainView},
+		{"main-check-conflict", 1020, 620, app.MainView},
+		{"main-check-error-dark", 780, 580, app.MainView},
+		{"main-clear-gateway", 1020, 620, app.MainView},
+		{"main-copy-toast-dark", 1020, 620, app.MainView},
+		{"main-presets-empty", 1020, 620, app.MainView},
+		{"main-presets-empty-sm", 780, 580, app.MainView},
+		{"main-presets-empty-en", 780, 580, app.MainView},
+		{"main-presets-scroll", 1020, 620, app.MainView},
+		{"main-presets-scroll-sm", 780, 580, app.MainView},
+		{"main-presets-help", 1020, 620, app.MainView},
+		{"main-presets-help-en", 1020, 620, app.MainView},
+		{"main-dark", 1180, 730, app.MainView},
+		{"main-laptop", 1366, 768, app.MainView},
+		{"main-full", 1920, 1080, app.MainView},
+		{"main-qhd", 2560, 1440, app.MainView},
+		{"main-presets", 1020, 620, app.MainView},
+		{"main-history", 1020, 620, app.MainView},
+		{"main-tools", 1020, 620, app.MainView},
+		{"main-about-hover", 1020, 620, app.MainView},
+		{"main-presets-sm", 780, 580, app.MainView},
+		{"main-presets-advanced", 1020, 620, app.MainView},
+		{"main-presets-en", 1020, 620, app.MainView},
+		{"main-presets-dark", 1180, 730, app.MainView},
+		{"main-presets-full", 1920, 1080, app.MainView},
+		{"main-history-full", 1920, 1080, app.MainView},
+		{"main-history-contrast", 1020, 620, app.MainView},
+		{"main-history-en", 1020, 620, app.MainView},
+		{"main-tools-dark", 1180, 730, app.MainView},
+		{"main-tools-sm", 680, 540, app.MainView},
+		{"main-history-sm", 680, 540, app.MainView},
+		{"main-tools-full", 1920, 1080, app.MainView},
+		{"main-contrast", 1020, 620, app.MainView},
+		{"main-devices", 1020, 620, app.MainView},
+		{"main-rollback", 1020, 620, app.MainView},
+		{"main-rollback-confirm", 1020, 620, app.MainView},
+		{"toolbox-en", 920, 620, app.ToolboxView},
 		{"main-compact", 780, 580, app.MainView},
 		{"main-narrow", 680, 540, app.MainView},
 		{"overview", 1020, 720, app.OverviewView},
+		{"overview-missing", 1020, 780, app.OverviewView},
+		{"overview-help", 1020, 780, app.OverviewView},
+		{"tools-help", 1020, 620, app.MainView},
 		{"route-wizard", 900, 720, app.RouteWizardView},
 		{"environments", 1020, 720, app.EnvironmentsView},
 		{"appearance", 780, 720, app.AppearanceView},
@@ -189,7 +253,7 @@ func TestCaptureFrames(t *testing.T) {
 		{"advanced-dns", advW, advH, app.AdvancedView},
 		{"advanced-other", advW, advH, app.AdvancedView},
 		{"presets", preW, preH, app.PresetsView},
-		{"toolbox", 480, 636, app.ToolboxView},
+		{"toolbox", 920, 620, app.ToolboxView},
 		{"diag", 680, 600, app.DiagView},
 		{"sysnet-proxy", 760, 580, app.SysNetView},
 		{"sysnet-hosts", 760, 580, app.SysNetView},
@@ -201,21 +265,115 @@ func TestCaptureFrames(t *testing.T) {
 		{"snapshots", 1000, 720, app.SnapshotHistoryView},
 		{"log", 740, 540, app.LogView},
 		{"about", 540, 440, app.AboutView},
+		{"empty-desktop", 2560, 1494, app.MainView},
+		{"empty-compact", 780, 580, app.MainView},
+		{"empty-wide", 1920, 1080, app.MainView},
 	}
 	for _, tc := range cases {
 		func() {
-			switch tc.name {
-			case "main-en", "toolbox-en":
+			if strings.HasPrefix(tc.name, "main") {
+				original := app.Form
+				defer func() { app.Form = original }()
+				app.Form.IP = "192.168.1.88"
+				app.Form.DNS2 = "223.6.6.6"
+			}
+			if strings.HasSuffix(tc.name, "-en") {
 				app.localeEnsureLoaded()
-				old := currentUILanguage()
-				defer setUILanguage(old)
+				defer setUILanguage(currentUILanguage())
 				setUILanguage(locale.English)
-			case "overview":
+			}
+			if strings.HasSuffix(tc.name, "-dark") || strings.HasSuffix(tc.name, "-contrast") {
+				theme := model.AppearanceThemeDark
+				if strings.HasSuffix(tc.name, "-contrast") {
+					theme = model.AppearanceThemeHighContrast
+				}
+				applyAppearanceTokens(model.AppearanceSettings{Theme: theme}, false, false)
+				defer applyAppearanceTokens(model.AppearanceSettings{}, false, false)
+			}
+			switch tc.name {
+			case "empty-desktop", "empty-compact", "empty-wide":
+				// 使用构造的 WLAN 复现场景：无方案、无草稿及近期开关记录。
+				wireless := netcfg.Adapter{
+					Name: "WLAN", GUID: "00000000-0000-4000-8000-000000000002", Description: "Wi-Fi 6 Wireless Adapter",
+					Index: 18, IfType: 71, Up: true, Category: netcfg.CategoryWiFi, LinkSpeedMbps: 324, MAC: "021A2B3C4D5F",
+					IPv4: []string{"192.168.10.123"}, Masks: []string{"255.255.252.0"}, Gateways: []string{"192.168.11.254"},
+					DNS: []string{"192.168.8.17", "114.114.114.114"}, DNSMode: netcfg.DNSConfig{Mode: model.ModeManual, Servers: []string{"192.168.8.17", "114.114.114.114"}},
+				}
+				useAdapters(app, []netcfg.Adapter{wireless})
+				app.adoptAdapter(wireless)
+				app.profiles = nil
+				app.Conflict.Enabled = true
+				app.work.Quick.Prefs = store.QuickFillPrefs{RecentDNS: []string{"223.5.5.5"}}
+				app.setStatus("就绪")
+			case "main-copy-long":
+				prev := app.adapters
+				app.adapters = append([]netcfg.Adapter(nil), prev...)
+				for i := range app.adapters {
+					if app.adapters[i].GUID == app.adapterGUID {
+						app.adapters[i].IPv4 = []string{"192.168.120.240"}
+						app.adapters[i].DHCP = true
+					}
+				}
+				defer func() { app.adapters = prev }()
+			case "main-presets-empty", "main-presets-empty-sm", "main-presets-empty-en":
+				profiles := app.profiles
+				app.profiles = nil
+				app.openPresets()
+				defer func() { app.profiles = profiles; app.showNetworkPage() }()
+			case "main-picker", "main-picker-full", "main-picker-en":
+				previous, name, guid := app.adapters, app.adapter, app.adapterGUID
+				app.adapters = append([]netcfg.Adapter(nil), previous...)
+				for i, ad := range app.adapters {
+					if ad.Name == "WLAN" {
+						app.adapter, app.adapterGUID = ad.Name, ad.GUID
+					} else {
+						app.adapters[i].Up = false
+					}
+				}
+				app.work.AdaptersOpen = true
+				defer func() {
+					app.adapters, app.adapter, app.adapterGUID = previous, name, guid
+					app.work.AdaptersOpen = false
+					app.work.Devices = deviceDialogState{}
+				}()
+			case "main-presets", "main-presets-scroll", "main-presets-scroll-sm", "main-presets-help", "main-presets-help-en", "main-presets-advanced", "main-presets-sm", "main-presets-en", "main-presets-dark", "main-presets-full":
+				app.openPresets()
+				app.loadIntoEditor(app.profiles[0])
+				if tc.name == "main-presets-advanced" {
+					app.togglePresetLists()
+					defer app.togglePresetLists()
+				}
+				defer app.showNetworkPage()
+			case "main-history", "main-history-sm", "main-history-full", "main-history-contrast", "main-history-en":
+				app.openSnapshotHistory()
+				defer app.showNetworkPage()
+			case "main-tools", "main-tools-full", "tools-help", "main-tools-sm", "main-tools-dark", "main-about-hover":
+				app.openToolbox()
+				defer app.showNetworkPage()
+			case "main-devices":
+				app.work.SystemOpen = true
+				defer func() { app.work.SystemOpen = false; app.work.Devices = deviceDialogState{} }()
+			case "main-rollback", "main-rollback-confirm":
+				req := rollbackRequest(before.Name, stateOf(before))
+				in := configsvc.Intent{Source: "回退快照", Adapter: current, Target: configsvc.FullTarget(req), Request: req, Write: configsvc.WriteFull, Profile: model.Profile{Name: "回退快照", Adapter: current.Name}}
+				p := &pendingApply{Job: applyJob{plan: configsvc.NewPlan(in, current), overwriteForm: true, history: "快照回退"}, Open: true}
+				app.Apply.Pending = p
+				defer func() { app.Apply.Pending = nil }()
+				p.preview = app.rollbackPreviewState(p)
+				if tc.name == "main-rollback-confirm" {
+					p.preview.Stage = previewStageConfirm
+				}
+			case "overview", "overview-missing", "overview-help":
 				app.Overview.TableRead = true
 				app.Overview.TableAt = leaseAt(28, 9, 42)
 				app.Overview.TableEntries = []routing.RouteEntry{
 					ovDefault("192.168.10.1", "192.168.10.25", "15"),
 					ovDefault("192.168.1.1", "192.168.1.10", "45"),
+				}
+				if tc.name == "overview-missing" {
+					original := app.Overview.TableEntries
+					defer func() { app.Overview.TableEntries = original }()
+					app.Overview.TableEntries = []routing.RouteEntry{ovDefault("192.168.10.1", "192.168.10.25", "")}
 				}
 			case "route-wizard":
 				app.prepareRouteWizard()
@@ -316,6 +474,7 @@ func TestCaptureFrames(t *testing.T) {
 				app.Route.MaskChoice = maskLabel("255.255.255.0")
 				app.Route.NetChoice = "（手动填写）"
 				app.Route.Gateway = "192.168.1.1"
+				app.Route.TableAt = leaseAt(28, 9, 42)
 				app.Route.Entries = []routing.RouteEntry{
 					{Dest: "0.0.0.0", Mask: "0.0.0.0", Gateway: "192.168.1.1", Interface: "192.168.1.10", Metric: "25"},
 					{Dest: "10.0.0.0", Mask: "255.0.0.0", Gateway: "192.168.1.1", Metric: "1", Persistent: true},
@@ -327,6 +486,66 @@ func TestCaptureFrames(t *testing.T) {
 				app.LogText = "===============================\n时间：2026-11-25 12:20:00\n项目地点：北京总部\n网卡：以太网\nIP地址：192.168.1.10\n子网掩码：255.255.255.0\n网关：192.168.1.1\n==============================="
 			}
 			tt := ui.NewTester(tc.view, tc.w, tc.h)
+			switch tc.name {
+			case "main-presets-scroll", "main-presets-scroll-sm":
+				r := bounds(t, tt, tr("presets.inherit"))
+				tt.Move(r.X, r.Y)
+				tt.Scroll(r.X, r.Y, 0, -75)
+				tt.Frame()
+			case "main-presets-help", "main-presets-help-en":
+				hoverHelp(t, tt, tr("presets.list.title")+nsLabel("说明", " help"))
+			case "main-copy":
+				hoverHelp(t, tt, "114.114.114.114")
+			case "main-copy-long", "main-copy-ip":
+				hoverHelp(t, tt, app.currentAdapter().CurrentIP())
+			case "main-copy-mask", "main-copy-mask-en":
+				hoverHelp(t, tt, tr("main.ipv4.mask"))
+			case "main-check-free", "main-check-conflict", "main-check-error-dark":
+				// 离线构造手动检测结果，不向网络发出探测。
+				defer app.setStatus(app.statusText())
+				prev := app.Apply.checkConflict
+				defer func() { app.Apply.checkConflict = prev }()
+				app.Apply.checkConflict = func(ip string, _ map[string]bool, _ time.Duration) netdiag.ConflictResult {
+					switch tc.name {
+					case "main-check-conflict":
+						return netdiag.ConflictResult{IP: ip, Occupied: true, MAC: "02-00-00-00-00-08", Method: "ARP"}
+					case "main-check-error-dark":
+						return netdiag.ConflictResult{IP: ip, Err: errors.New("当前网卡不可用")}
+					}
+					return netdiag.ConflictResult{IP: ip}
+				}
+				if err := tt.Click("检测冲突"); err != nil {
+					t.Fatal(err)
+				}
+				waitIdle(t, app)
+				tt.Frame()
+				tt.Advance(220 * time.Millisecond)
+				tt.Frame()
+			case "main-clear-gateway":
+				defer app.setStatus(app.statusText())
+				adv := app.Adv
+				defer func() { app.Adv = adv }()
+				if err := tt.Click("清空网关"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(220 * time.Millisecond)
+				tt.Frame()
+			case "main-copy-toast", "main-copy-toast-dark":
+				defer app.setStatus(app.statusText())
+				if err := tt.Click("114.114.114.114"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(300 * time.Millisecond)
+				tt.Frame()
+			case "main-copy-input":
+				hoverHelp(t, tt, tr("main.ipv4.ip"))
+			case "main-about-hover":
+				hoverHelp(t, tt, "Crafted By OAyy")
+			case "overview-help":
+				hoverHelp(t, tt, "系统默认出口说明")
+			case "tools-help":
+				hoverHelp(t, tt, tr("toolbox.environments.title")+"说明")
+			}
 			img := tt.Image()
 			if img == nil {
 				t.Fatalf("%s: no frame", tc.name)

@@ -147,7 +147,7 @@ func TestApplyDialogWaitsAcrossFrames(t *testing.T) {
 		t.Errorf("waiting frames wrote=%d or touched the draft: %+v", len(f.writes), app.Form)
 	}
 	// Confirm: one write, the form now shows the profile, the dialog is gone.
-	if err := tt.Click("应用"); err != nil {
+	if err := tt.Click("确认应用"); err != nil {
 		t.Fatal(err)
 	}
 	waitIdle(t, app)

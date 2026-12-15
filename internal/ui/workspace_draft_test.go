@@ -118,16 +118,32 @@ func TestWorkspaceDraftDiffRestoreSingleAndDiscardAll(t *testing.T) {
 		t.Errorf("after restoring IP: %d changes, want 2", got)
 	}
 
-	// The main window shows the count and its buttons; discard-all through
-	// the real control reloads live.
+	// The main window shows the count; 重置 asks first, and confirming in the
+	// dialog reloads live.
 	tt := ui.NewTester(app.MainView, 1020, 900)
-	if !tt.HasText("2 项待确认") {
+	if !tt.HasText("2 项待应用") {
 		t.Errorf("main window does not show the change count: %v", tt.Texts())
 	}
 	tt.Scroll(200, 300, 0, 500)
 	tt.Frame()
-	if err := tt.Click("放弃全部修改"); err != nil {
+	if err := tt.Click("重置"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if !app.work.ResetOpen {
+		t.Fatal("clicking 重置 did not open the confirmation dialog")
+	}
+	if !tt.HasText("重置草稿") || !tt.HasText("将以下网卡的草稿重置为当前生效值：") {
+		t.Fatalf("reset confirmation is not shown: %v", tt.Texts())
+	}
+	if got := app.draftChangeCount(); got != 2 {
+		t.Errorf("draft changed before confirming the reset: %d changes", got)
+	}
+	// AlertDialog 的最后一个按钮是默认按钮，回车确认“重置”。
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if app.work.ResetOpen {
+		t.Error("reset confirmation stayed open after Enter")
 	}
 	if app.Form != live {
 		t.Errorf("discard-all did not restore live: %+v vs %+v", app.Form, live)

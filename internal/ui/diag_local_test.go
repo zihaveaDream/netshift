@@ -69,9 +69,10 @@ func TestPresetFiltersFitLeftPanel(t *testing.T) {
 	for _, scale := range []string{"", model.AppearanceFontScaleLarge} {
 		applyAppearanceTokens(model.AppearanceSettings{FontScale: scale}, false, false)
 		tt := ui.NewTester(newLayoutApp(t).PresetsView, 960, 640)
-		for _, label := range []string{"只看收藏", "只看置顶", "按地点分组", "按本地网卡关联"} {
+		for _, label := range []string{"只看收藏", "只看置顶", "按地点分组", "按本地网卡关联说明"} {
 			rect := bounds(t, tt, label)
-			if rect.X+rect.W > windowPad+276 {
+			m := workspaceMetricsFor(960)
+			if rect.W <= 0 || rect.H <= 0 || rect.X < m.padX || rect.X+rect.W > 960-m.padX-m.gap-m.rightWidth {
 				t.Errorf("字号 %q，%s 越过列表右边缘: %+v", scale, label, rect)
 			}
 		}

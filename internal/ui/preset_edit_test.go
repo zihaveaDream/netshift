@@ -718,6 +718,10 @@ func TestPresetAdvancedListsEdit(t *testing.T) {
 	}
 	// An invalid add is refused and keeps the add row.
 	app.Pre.ListsDraft = AddressRow{Value: "999.1.1.1"}
+	add, save := bounds(t, tt, "添加"), bounds(t, tt, "保存方案修改")
+	if add.W < 24 || add.H < 24 || add.Y+add.H > save.Y {
+		t.Errorf("DNS 添加按钮被裁切或与底栏重叠：添加 %+v，保存 %+v", add, save)
+	}
 	if err := tt.Click("添加"); err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +764,7 @@ func TestPresetTypingKeepsFormAndFirstRowTogether(t *testing.T) {
 	tt := ui.NewTester(app.PresetsView, 960, 1000)
 
 	// Type into the basic form's IP field: append "5" to 192.168.1.10.
-	ipLabel := bounds(t, tt, "IP 地址:")
+	ipLabel := bounds(t, tt, "IP 地址：")
 	tt.ClickAt(ipLabel.X+ipLabel.W+rowGap+24, ipLabel.Y+ipLabel.H/2)
 	tt.Key(0, ui.KeyEnd)
 	tt.Type("5")

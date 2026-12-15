@@ -13,7 +13,7 @@ func TestMainMaskConversionAndClearGateway(t *testing.T) {
 	tt := ui.NewTester(app.MainView, 1020, 900)
 
 	// Type an IP/CIDR into the real IP field: the mask fills from the prefix.
-	ipLabel := bounds(t, tt, "IP 地址:")
+	ipLabel := bounds(t, tt, "IP 地址：")
 	tt.ClickAt(ipLabel.X+ipLabel.W+rowGap+24, ipLabel.Y+ipLabel.H/2)
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("10.0.0.5/24")
@@ -23,7 +23,7 @@ func TestMainMaskConversionAndClearGateway(t *testing.T) {
 	}
 
 	// Type a prefix number into the mask field: converts to dotted mask.
-	maskLabel := bounds(t, tt, "子网掩码:")
+	maskLabel := bounds(t, tt, "子网掩码：")
 	tt.ClickAt(maskLabel.X+maskLabel.W+rowGap+24, maskLabel.Y+maskLabel.H/2)
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("/16")
@@ -36,7 +36,7 @@ func TestMainMaskConversionAndClearGateway(t *testing.T) {
 	}
 
 	// The clear gateway chip clears only the gateway draft.
-	gatewayLabel := bounds(t, tt, "默认网关:")
+	gatewayLabel := bounds(t, tt, "默认网关：")
 	tt.ClickAt(gatewayLabel.X+gatewayLabel.W+rowGap+24, gatewayLabel.Y+gatewayLabel.H/2)
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("10.0.0.1")

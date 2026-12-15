@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -240,7 +241,15 @@ func TestQuickFillGroupCopyRoundTripsThroughSmartPaste(t *testing.T) {
 	app.Adv.GWs = []AddressRow{{Value: "10.0.0.1"}, {Value: "10.0.0.254"}}
 	app.Adv.DNS = []AddressRow{{Value: "223.5.5.5"}, {Value: "114.114.114.114"}, {Value: "8.8.8.8"}, {Value: "1.1.1.1"}}
 	tt := ui.NewTester(app.MainView, 1020, 900)
-	tt.Scroll(200, 300, 0, 900)
+	tt.Scroll(760, 300, 0, 900)
+	tt.Frame()
+	changeLabel := "与当前配置一致"
+	if n := app.draftChangeCount(); n > 0 {
+		changeLabel = fmt.Sprintf("%d 项待应用", n)
+	}
+	if err := tt.Click(changeLabel); err != nil {
+		t.Fatalf("open draft diff via %s: %v", changeLabel, err)
+	}
 	tt.Frame()
 	if err := tt.Click("整组复制"); err != nil {
 		t.Fatalf("click 整组复制: %v", err)
@@ -345,11 +354,19 @@ func TestQuickFillLayoutAtNarrowWidthsAndLargeFont(t *testing.T) {
 	}
 	for _, width := range []int{680, 780, 1020} {
 		tt := ui.NewTester(app.MainView, width, 900)
-		for _, label := range []string{"快填:", "/24", "阿里DNS", "/26", "1.1.1.1", "管理快填…"} {
+		for _, label := range []string{"掩码快填", "/24", "管理掩码快填", "DNS 快填", "阿里 DNS", "管理 DNS 快填"} {
 			r := bounds(t, tt, label)
 			if r.X < 0 || r.X+r.W > float32(width) {
 				t.Errorf("w%d %s overflow: %+v", width, label, r)
 			}
+		}
+		maskRow := bounds(t, tt, "掩码快填")
+		dnsRow := bounds(t, tt, "DNS 快填")
+		if dnsRow.Y <= maskRow.Y {
+			t.Errorf("w%d 掩码与 DNS 快填未分成独立两行: mask=%+v dns=%+v", width, maskRow, dnsRow)
+		}
+		if !strings.Contains(strings.Join(tt.Texts(), " "), "更多 (") {
+			t.Errorf("w%d 快填超出可见数量时缺少更多入口: %v", width, tt.Texts())
 		}
 	}
 	app2 := quickFillTestApp(t)

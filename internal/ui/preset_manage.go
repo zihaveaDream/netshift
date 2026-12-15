@@ -232,9 +232,9 @@ func groupProfilesByLocation(list []model.Profile) []profileGroup {
 // groupHeading is the clickable heading of a location group.
 func groupHeading(g profileGroup, collapsed bool) string {
 	if collapsed {
-		return fmt.Sprintf("%s · %d 个方案（已折叠，点击展开）", g.Label, len(g.Profiles))
+		return fmt.Sprintf("%s  %d 个方案（已折叠，点击展开）", g.Label, len(g.Profiles))
 	}
-	return fmt.Sprintf("%s · %d 个方案（点击折叠）", g.Label, len(g.Profiles))
+	return fmt.Sprintf("%s  %d 个方案（点击折叠）", g.Label, len(g.Profiles))
 }
 
 // selectedSavedProfile returns the saved profile name the list selection
@@ -252,17 +252,18 @@ func (a *App) selectedSavedProfile() string {
 
 // requireSelectedProfile returns the selected saved profile name, reporting
 // a status message and ok=false when none is selected.
-func (a *App) requireSelectedProfile(action string) (string, bool) {
+func (a *App) requireSelectedProfile(action, title string) (string, bool) {
 	name := a.selectedSavedProfile()
 	if name == "" {
-		a.setStatus("✗ 请先选择列表中的已保存方案，再" + action)
+		a.setActionStatus("main", title, "✗ 请先选择列表中的已保存方案，再"+action)
 		return "", false
 	}
 	return name, true
 }
 
 func (a *App) toggleFavoriteSelected() {
-	name, ok := a.requireSelectedProfile("收藏")
+	title := nsLabel("收藏方案", "Favorite profile")
+	name, ok := a.requireSelectedProfile("收藏", title)
 	if !ok {
 		return
 	}
@@ -275,11 +276,12 @@ func (a *App) toggleFavoriteSelected() {
 	if !pref.Favorite {
 		msg = "已取消收藏方案 " + name
 	}
-	a.saveProfilePrefs(next, msg)
+	a.saveProfilePrefsAction(next, title, msg)
 }
 
 func (a *App) togglePinnedSelected() {
-	name, ok := a.requireSelectedProfile("置顶")
+	title := nsLabel("置顶方案", "Pin profile")
+	name, ok := a.requireSelectedProfile("置顶", title)
 	if !ok {
 		return
 	}
@@ -292,13 +294,14 @@ func (a *App) togglePinnedSelected() {
 	if !pref.Pinned {
 		msg = "已取消置顶方案 " + name
 	}
-	a.saveProfilePrefs(next, msg)
+	a.saveProfilePrefsAction(next, title, msg)
 }
 
 // saveNoteTagSelected writes the editor's note and colour label into the
 // selected profile's preference entry.
 func (a *App) saveNoteTagSelected() {
-	name, ok := a.requireSelectedProfile("保存备注与颜色标签")
+	title := nsLabel("保存备注", "Save note")
+	name, ok := a.requireSelectedProfile("保存备注与颜色标签", title)
 	if !ok {
 		return
 	}
@@ -308,23 +311,24 @@ func (a *App) saveNoteTagSelected() {
 	pref.Note = strings.TrimSpace(a.Pre.Note)
 	pref.ColorTag = profileColorTagFromLabel(a.Pre.ColorLabel)
 	if !next.SetPref(name, pref) {
-		a.setStatus("备注与颜色标签未变化")
+		a.setActionStatus("main", title, "备注与颜色标签未变化")
 		return
 	}
-	a.saveProfilePrefs(next, "✓ 已保存方案 "+name+" 的备注与颜色标签")
+	a.saveProfilePrefsAction(next, title, "✓ 已保存方案 "+name+" 的备注与颜色标签")
 }
 
 // copySelectedProfile duplicates the selected saved profile under the next
 // free "… 副本" name, keeping its configuration; note and colour label are
 // copied with it, while usage statistics and pin/favourite flags are not.
 func (a *App) copySelectedProfile() {
-	name, ok := a.requireSelectedProfile("复制")
+	title := nsLabel("复制方案", "Copy profile")
+	name, ok := a.requireSelectedProfile("复制", title)
 	if !ok {
 		return
 	}
 	src := a.profileNamed(name)
 	if src == nil {
-		a.setStatus("✗ 方案「" + name + "」已不存在，未复制")
+		a.setActionStatus("main", title, "✗ 方案「"+name+"」已不存在，未复制")
 		return
 	}
 	p := src.Clone()
@@ -335,7 +339,7 @@ func (a *App) copySelectedProfile() {
 	next = append(next, a.profiles...)
 	next = append(next, p)
 	if err := a.commitProfiles(next); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", title, "✗ "+err.Error())
 		return
 	}
 	a.ensureProfilePrefs()
@@ -345,7 +349,7 @@ func (a *App) copySelectedProfile() {
 		prefsNext := a.Pre.Prefs.Clone()
 		prefsNext.SetPref(p.Name, pref)
 		if !a.saveProfilePrefs(prefsNext, "") {
-			a.setStatus("✓ 已复制方案 " + name + " 为 " + p.Name + "；但备注与颜色标签未能保存")
+			a.setActionStatus("main", title, "⚠ 已复制方案 "+name+" 为 "+p.Name+"；但备注与颜色标签未能保存")
 			a.loadIntoEditor(*a.profileNamed(p.Name))
 			return
 		}
@@ -353,7 +357,7 @@ func (a *App) copySelectedProfile() {
 	if saved := a.profileNamed(p.Name); saved != nil {
 		a.loadIntoEditor(*saved)
 	}
-	a.setStatus("✓ 已复制方案 " + name + " 为 " + p.Name)
+	a.setActionStatus("main", title, "✓ 已复制方案 "+name+" 为 "+p.Name)
 }
 
 func (a *App) toggleBatchMode() {
@@ -394,8 +398,9 @@ func (a *App) toggleBatchChecked(name string) {
 }
 
 func (a *App) applyBatchLocation() {
+	title := nsLabel("批量改地点", "Bulk location")
 	if a.isLoading() {
-		a.setStatus("⚠ 数据尚未加载完成，暂不能批量修改地点")
+		a.setActionStatus("main", title, "⚠ 数据尚未加载完成，暂不能批量修改地点")
 		return
 	}
 	var names []string
@@ -405,7 +410,7 @@ func (a *App) applyBatchLocation() {
 		}
 	}
 	if len(names) == 0 {
-		a.setStatus("✗ 请先勾选至少一个方案，再批量改地点")
+		a.setActionStatus("main", title, "✗ 请先勾选至少一个方案，再批量改地点")
 		return
 	}
 	sort.Strings(names)
@@ -421,7 +426,7 @@ func (a *App) applyBatchLocation() {
 		}
 	}
 	if err := a.commitProfiles(next); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", title, "✗ "+err.Error())
 		return
 	}
 	selected := a.Pre.EditingOld
@@ -438,14 +443,15 @@ func (a *App) applyBatchLocation() {
 			}
 		}
 	}
-	a.setStatus(fmt.Sprintf("✓ 已修改 %d 个方案的地点", len(names)))
+	a.setActionStatus("main", title, fmt.Sprintf("✓ 已修改 %d 个方案的地点", len(names)))
 }
 
 // moveSelectedProfile moves the selected profile one step up (dir=-1) or
 // down (dir=+1) in the current order, switches the list to custom order and
 // saves the new positions in profile_preferences.
 func (a *App) moveSelectedProfile(dir int) {
-	name, ok := a.requireSelectedProfile("调整顺序")
+	title := nsLabel("调整顺序", "Reorder")
+	name, ok := a.requireSelectedProfile("调整顺序", title)
 	if !ok {
 		return
 	}
@@ -461,15 +467,15 @@ func (a *App) moveSelectedProfile(dir int) {
 		}
 	}
 	if idx < 0 {
-		a.setStatus("✗ 方案「" + name + "」不在列表中")
+		a.setActionStatus("main", title, "✗ 方案「"+name+"」不在列表中")
 		return
 	}
 	nextIdx := idx + dir
 	if nextIdx < 0 || nextIdx >= len(list) {
 		if dir < 0 {
-			a.setStatus("方案「" + name + "」已在最前")
+			a.setActionStatus("main", title, "方案「"+name+"」已在最前")
 		} else {
-			a.setStatus("方案「" + name + "」已在最后")
+			a.setActionStatus("main", title, "方案「"+name+"」已在最后")
 		}
 		return
 	}
@@ -485,7 +491,7 @@ func (a *App) moveSelectedProfile(dir int) {
 	if dir > 0 {
 		msg = "✓ 已将方案 " + name + " 下移"
 	}
-	if a.saveProfilePrefs(next, msg) {
+	if a.saveProfilePrefsAction(next, title, msg) {
 		a.Pre.SortLabel = "自定义排序"
 	}
 }

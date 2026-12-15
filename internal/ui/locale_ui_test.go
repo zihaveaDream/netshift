@@ -99,7 +99,7 @@ func TestTrayLabelsAndFingerprintFollowLanguage(t *testing.T) {
 	app := &App{store: store.New(dir), version: "test", loaded: true, wins: map[string]*mygo.Window{}}
 	app.profiles = []model.Profile{{Name: "办公室", DHCP: true}}
 	app.localeEnsureLoaded()
-	if got := app.trayTooltip(); got != "NetShift · 网络配置工具箱" {
+	if got := app.trayTooltip(); got != "NetShift — 网络配置工具箱" {
 		t.Fatalf("Chinese tooltip = %q", got)
 	}
 	zhMenu := app.buildTrayMenu()
@@ -130,7 +130,7 @@ func TestTrayLabelsAndFingerprintFollowLanguage(t *testing.T) {
 			t.Errorf("English tray missing %q in %v", want, labels)
 		}
 	}
-	if got := app.trayTooltip(); got != "NetShift · Network Configuration Toolbox" {
+	if got := app.trayTooltip(); got != "NetShift — Network Configuration Toolbox" {
 		t.Errorf("English tooltip = %q", got)
 	}
 	// Business data is not translated: the saved profile name stays as saved.
@@ -194,7 +194,7 @@ func TestLocaleWindowTitlesCoverChildWindows(t *testing.T) {
 	if err := app.localeSwitch(locale.Chinese); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) == 0 || got[len(got)-1] != "main=NetShift · 网络配置工具箱" {
+	if len(got) == 0 || got[len(got)-1] != "main=NetShift — 网络配置工具箱" {
 		t.Errorf("main title after switching back = %v", got)
 	}
 }
@@ -207,11 +207,15 @@ func TestEnglishMainViewFitsNarrowWidth(t *testing.T) {
 		t.Fatal(err)
 	}
 	required := []string{
-		"Adapter", "Network adapter:", "Refresh data", "Enable adapter", "Disable adapter", "Open connections",
-		"Live configuration", "Common profiles", "Draft changes", "System settings",
-		"IPv4 & DNS", "Automatic address", "Use the following", "Keep address",
-		"IP address:", "Subnet mask:", "Gateway:", "DNS 1:", "DNS 2:",
-		"Apply settings", "Restore DHCP", "Load profile", "Save current", "Advanced", "Toolbox",
+		"Network", "Profiles", "History", "Toolbox", "Switch to dark", "Appearance",
+		"Connected", "Static IP", "Refresh", "Switch", "Overview", "PC & NIC",
+		"Live config", "Roll back", "Subnet mask", "Default gateway", "Primary DNS", "Secondary DNS",
+		"Common profiles", "All",
+		"IPv4 & DNS", "Smart paste", "Advanced", "IP address assignment", "Auto", "Manual", "Keep",
+		"IP address:", "Check", "Subnet mask:", "Gateway:", "Clear gateway",
+		"Mask fill", "Manage", "DNS servers", "DNS 1:", "DNS 2:", "DNS quick fill", "AliDNS", "114DNS",
+		"Pre-check IP conflict", "Restore DHCP", "DHCP history", "Matches current", "Reset", "Save profile", "Preview changes",
+		"Standard user", "High contrast", "Shortcuts",
 	}
 	for _, width := range []int{780, 944, 1020} {
 		tt := ui.NewTester(app.MainView, width, 620)
@@ -226,7 +230,16 @@ func TestEnglishMainViewFitsNarrowWidth(t *testing.T) {
 			}
 		}
 		// Chinese labels of the translated set are gone.
-		for _, forbidden := range []string{"选择硬件", "应用配置", "草稿差异", "系统设置"} {
+		for _, forbidden := range []string{
+			"选择硬件", "应用配置", "草稿差异", "系统设置",
+			"网络配置", "配置历史", "工具箱", "当前配置", "常用方案", "全部方案",
+			"刷新", "网卡开关", "网卡总览", "计算机与网卡", "回退上次配置",
+			"子网掩码", "默认网关", "首选 DNS", "备用 DNS", "IPv4 与 DNS",
+			"智能粘贴", "高级选项", "IP 地址分配", "自动获取", "手动设置", "保持不变",
+			"检测冲突", "清空网关", "掩码快填", "DNS 服务器", "DNS 快填",
+			"应用前检测 IP 冲突", "恢复自动获取", "重置", "存为方案", "预览变更",
+			"标准权限", "高对比", "快捷键",
+		} {
 			if tt.HasText(forbidden) {
 				t.Errorf("w%d: English main window still shows %q", width, forbidden)
 			}
@@ -258,13 +271,18 @@ func TestEnglishToolboxFitsWindowWidth(t *testing.T) {
 			t.Errorf("toolbox %q overflows: %+v", want, r)
 		}
 	}
-	// Descriptions must fit the 480 DIP window as well (single line, no wrap).
+	// 保持 480 DIP 宽度，拉高测试视口以逐项悬浮核对所有英文提示。
+	tt.SetSize(480, 2100)
 	for _, key := range []string{
 		"toolbox.ping.desc", "toolbox.diag.desc", "toolbox.subnet.desc", "toolbox.overview.desc",
 		"toolbox.route.desc", "toolbox.dhcp.desc", "toolbox.snapshots.desc", "toolbox.environments.desc",
-		"toolbox.sysnet.desc", "toolbox.appearance.desc", "toolbox.transfer.desc", "toolbox.log.desc",
+		"toolbox.sysnet.desc", "toolbox.appearance.desc", "toolbox.transfer.desc", "toolbox.log.desc", "toolbox.ipv6.desc",
 	} {
 		want := locale.Text(locale.English, key)
+		if tt.HasText(want) {
+			t.Fatalf("always visible help: %q", want)
+		}
+		hoverHelp(t, tt, locale.Text(locale.English, strings.TrimSuffix(key, ".desc")+".title")+" help")
 		r, ok := tt.Find(want)
 		if !ok {
 			t.Errorf("toolbox missing description %q", want)

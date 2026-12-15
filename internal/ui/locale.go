@@ -94,9 +94,9 @@ func localeAdapterDetails(ad netcfg.Adapter) (string, string) {
 
 func hardwareSummary(ad netcfg.Adapter, mac string) string {
 	if currentUILanguage() == locale.English {
-		return fmt.Sprintf("MAC %s  ·  %s  ·  Index %d  ·  DHCP %t", mac, adapterTerm(ad.TypeLabel()), ad.Index, ad.DHCP)
+		return fmt.Sprintf("MAC %s   %s   Index %d   DHCP %t", mac, adapterTerm(ad.TypeLabel()), ad.Index, ad.DHCP)
 	}
-	return fmt.Sprintf("MAC %s  ·  %s  ·  索引 %d  ·  DHCP %s", mac, ad.TypeLabel(), ad.Index, yesNo(ad.DHCP))
+	return fmt.Sprintf("MAC %s   %s   索引 %d   DHCP %s", mac, ad.TypeLabel(), ad.Index, yesNo(ad.DHCP))
 }
 
 func localeWidth(standard, english float32) float32 {

@@ -344,19 +344,19 @@ func GatewayLine(ad netcfg.Adapter, entries []routing.RouteEntry, tableRead bool
 	var b strings.Builder
 	b.WriteString(gw)
 	if m.RouteKnown {
-		fmt.Fprintf(&b, " · 路由跃点 %d", m.RouteMetric)
+		fmt.Fprintf(&b, "  路由跃点 %d", m.RouteMetric)
 	} else {
-		fmt.Fprintf(&b, " · 路由跃点缺失（%s）", m.RouteNote)
+		fmt.Fprintf(&b, "  路由跃点缺失（%s）", m.RouteNote)
 	}
 	if m.InterfaceKnown {
-		fmt.Fprintf(&b, " · 接口跃点 %d", m.InterfaceMetric)
+		fmt.Fprintf(&b, "  接口跃点 %d", m.InterfaceMetric)
 	} else {
-		b.WriteString(" · 接口跃点缺失")
+		b.WriteString("  接口跃点缺失")
 	}
 	if m.EffectiveKnown {
-		fmt.Fprintf(&b, " · 合计 %d", m.Effective)
+		fmt.Fprintf(&b, "  合计 %d", m.Effective)
 	} else {
-		b.WriteString(" · 合计未知")
+		b.WriteString("  合计未知")
 	}
 	return b.String()
 }
@@ -515,16 +515,16 @@ func adapterOverviewFields(ad netcfg.Adapter, profiles []model.Profile, entries 
 	}
 	status := ad.Status()
 	if ad.Up {
-		status += " · 已启用"
+		status += "  已启用"
 	} else {
-		status += " · 已断开"
+		status += "  已断开"
 	}
 	if sp := ad.SpeedLabel(); sp != "" {
-		status += " · " + sp
+		status += "  " + sp
 	}
 	desc := ad.TypeLabel()
 	if d := strings.TrimSpace(ad.Description); d != "" {
-		desc += " · " + d
+		desc += "  " + d
 	}
 	ipLines := adapterIPLines(ad)
 	ipMissing := false
@@ -560,7 +560,7 @@ func adapterOverviewFields(ad netcfg.Adapter, profiles []model.Profile, entries 
 	roleMissing := egress.State == EgressMissing || egress.State == EgressUnknown || egress.State == EgressError
 	matches := matchAdapterPresets(ad, profiles)
 	return []compareField{
-		{Label: "网卡与身份", Value: strings.Join(identity, " · "), Missing: identityMissing},
+		{Label: "网卡与身份", Value: strings.Join(identity, "  "), Missing: identityMissing},
 		{Label: "类型与描述", Value: desc},
 		{Label: "连接状态", Value: status},
 		{Label: "全部 IP/掩码", Value: strings.Join(ipLines, "；"), Missing: ipMissing},

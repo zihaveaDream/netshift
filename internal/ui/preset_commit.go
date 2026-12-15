@@ -52,15 +52,15 @@ func (a *App) commitProfilesIfRevision(next []model.Profile, expected *store.Pro
 // persistEditor runs save, and when it succeeds makes p the editor's saved
 // profile — the name, the original name and the rows all follow what the
 // file now holds — and reports ok.
-func (a *App) persistEditor(p model.Profile, ok string, save func() error) {
+func (a *App) persistEditor(p model.Profile, title, ok string, save func() error) {
 	if err := save(); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", title, "✗ "+err.Error())
 		return
 	}
 	if saved := a.profileNamed(p.Name); saved != nil {
 		a.loadIntoEditor(*saved)
 	}
-	a.setStatus(ok)
+	a.setActionStatus("main", title, ok)
 }
 
 // overwriteRename persists p under its name in place of the entry that name
@@ -105,8 +105,9 @@ func (a *App) overwriteRename(p model.Profile, oldName string) error {
 // the editor was editing that saved profile, clears the editor; a failed
 // write leaves both alone.
 func (a *App) confirmDeleteProfile(name string) {
+	title := nsLabel("删除方案", "Delete profile")
 	if err := a.deleteProfile(name); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", title, "✗ "+err.Error())
 		return
 	}
 	if a.Pre.EditingOld == name {
@@ -116,7 +117,7 @@ func (a *App) confirmDeleteProfile(name string) {
 		a.Pre.IPs, a.Pre.GWs, a.Pre.DNS = nil, nil, nil
 		a.Pre.Edit = Form{}
 	}
-	a.setStatus("✓ 已删除方案 " + name)
+	a.setActionStatus("main", title, "✓ 已删除方案 "+name)
 }
 
 // resolveSaveConflict carries out the conflict dialog's answer for the save
@@ -133,6 +134,10 @@ func (a *App) resolveSaveConflict(choice int) {
 	}
 	p, oldName, asNew := pending.profile, pending.oldName, pending.asNew
 	rename := oldName != "" && oldName != p.Name
+	title := nsLabel("保存方案", "Save profile")
+	if asNew {
+		title = nsLabel("另存为新方案", "Save as new profile")
+	}
 	switch choice {
 	case conflictAutoNumber:
 		taken := p.Name
@@ -144,14 +149,14 @@ func (a *App) resolveSaveConflict(choice int) {
 		case !asNew:
 			ok = "✓ 已保存方案修改 " + p.Name
 		}
-		a.persistEditor(p, ok, func() error { return a.saveProfileModel(p, oldName, asNew) })
+		a.persistEditor(p, title, ok, func() error { return a.saveProfileModel(p, oldName, asNew) })
 	case conflictOverwrite:
 		if rename {
-			a.persistEditor(p, "✓ 已将方案 "+oldName+" 改名为 "+p.Name+"，并替换已有的 "+p.Name,
+			a.persistEditor(p, title, "✓ 已将方案 "+oldName+" 改名为 "+p.Name+"，并替换已有的 "+p.Name,
 				func() error { return a.overwriteRename(p, oldName) })
 			return
 		}
-		a.persistEditor(p, "✓ 已覆盖方案 "+p.Name, func() error { return a.saveProfileModel(p, oldName, asNew) })
+		a.persistEditor(p, title, "✓ 已覆盖方案 "+p.Name, func() error { return a.saveProfileModel(p, oldName, asNew) })
 	}
 }
 

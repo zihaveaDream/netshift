@@ -2,8 +2,10 @@ package store
 
 import (
 	"net"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"netshift/internal/model"
 )
@@ -19,28 +21,45 @@ const (
 	QuickFillMaxCustom     = 8
 	QuickFillMaxRecent     = 6
 	QuickFillMaxDNSServers = 4
+	QuickFillMaxNameLen    = 20
 )
 
-var quickFillKeys = []string{"custom_dns", "custom_masks", "recent_dns", "recent_masks"}
+var quickFillKeys = []string{"custom_dns", "custom_masks", "recent_dns", "recent_masks", "dns_names", "mask_names"}
 
 // QuickFillPrefs is the quick_fill section of settings.json. DNS entries are
 // canonical comma-separated IPv4 lists (one or more servers); mask entries are
-// canonical dotted masks.
+// canonical dotted masks. DNSNames/MaskNames map canonical entries to optional
+// user-defined display names; empty names mean the default label is used.
 type QuickFillPrefs struct {
-	CustomDNS   []string `json:"custom_dns,omitempty"`
-	CustomMasks []string `json:"custom_masks,omitempty"`
-	RecentDNS   []string `json:"recent_dns,omitempty"`
-	RecentMasks []string `json:"recent_masks,omitempty"`
+	CustomDNS   []string          `json:"custom_dns,omitempty"`
+	CustomMasks []string          `json:"custom_masks,omitempty"`
+	RecentDNS   []string          `json:"recent_dns,omitempty"`
+	RecentMasks []string          `json:"recent_masks,omitempty"`
+	DNSNames    map[string]string `json:"dns_names,omitempty"`
+	MaskNames   map[string]string `json:"mask_names,omitempty"`
 }
 
 // Clone returns a deep copy of the preferences.
 func (p QuickFillPrefs) Clone() QuickFillPrefs {
-	return QuickFillPrefs{
+	out := QuickFillPrefs{
 		CustomDNS:   append([]string(nil), p.CustomDNS...),
 		CustomMasks: append([]string(nil), p.CustomMasks...),
 		RecentDNS:   append([]string(nil), p.RecentDNS...),
 		RecentMasks: append([]string(nil), p.RecentMasks...),
 	}
+	if p.DNSNames != nil {
+		out.DNSNames = make(map[string]string, len(p.DNSNames))
+		for k, v := range p.DNSNames {
+			out.DNSNames[k] = v
+		}
+	}
+	if p.MaskNames != nil {
+		out.MaskNames = make(map[string]string, len(p.MaskNames))
+		for k, v := range p.MaskNames {
+			out.MaskNames[k] = v
+		}
+	}
+	return out
 }
 
 // NormalizeQuickFillMask validates a dotted mask or a /prefix (or bare prefix
@@ -141,6 +160,50 @@ func normalizeQuickFillList(list []string, max int, normalize func(string) (stri
 	return out
 }
 
+// NormalizeQuickFillName trims a display name and enforces the length bound.
+// Empty input is rejected; callers treat "no custom name" separately.
+func NormalizeQuickFillName(s string) (string, bool) {
+	v := strings.TrimSpace(s)
+	if v == "" || strings.ContainsAny(v, "\r\n\t\x00") {
+		return "", false
+	}
+	if utf8.RuneCountInString(v) > QuickFillMaxNameLen {
+		return "", false
+	}
+	return v, true
+}
+
+func normalizeQuickFillNames(in map[string]string, normalize func(string) (string, bool)) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	// 先排序键，确保重复的规范化键在加载时得到稳定结果。
+	keys := make([]string, 0, len(in))
+	for key := range in {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := map[string]string{}
+	for _, rawKey := range keys {
+		key, ok := normalize(rawKey)
+		if !ok {
+			continue
+		}
+		if _, exists := out[key]; exists {
+			continue
+		}
+		name, ok := NormalizeQuickFillName(in[rawKey])
+		if !ok {
+			continue
+		}
+		out[key] = name
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // Normalize validates, canonicalizes, deduplicates and bounds every list in
 // place.
 func (p *QuickFillPrefs) Normalize() {
@@ -148,6 +211,8 @@ func (p *QuickFillPrefs) Normalize() {
 	p.CustomMasks = normalizeQuickFillList(p.CustomMasks, QuickFillMaxCustom, NormalizeQuickFillMask)
 	p.RecentDNS = normalizeQuickFillList(p.RecentDNS, QuickFillMaxRecent, NormalizeQuickFillDNS)
 	p.RecentMasks = normalizeQuickFillList(p.RecentMasks, QuickFillMaxRecent, NormalizeQuickFillMask)
+	p.DNSNames = normalizeQuickFillNames(p.DNSNames, NormalizeQuickFillDNS)
+	p.MaskNames = normalizeQuickFillNames(p.MaskNames, NormalizeQuickFillMask)
 }
 
 // LoadQuickFill reads the quick_fill namespace of settings.json. A missing or

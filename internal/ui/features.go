@@ -759,6 +759,22 @@ func (a *App) cachedAdapter(adapterName string) (netcfg.Adapter, bool) {
 	return netcfg.Adapter{}, false
 }
 
+func cloneAdapterSnapshot(s AdapterSnapshot) AdapterSnapshot {
+	c := s
+	c.State = s.State.Clone()
+	c.Request = cloneRollbackRequest(s.Request)
+	return c
+}
+
+func cloneRollbackRequest(req netcfg.Request) netcfg.Request {
+	c := req
+	c.IPv4 = append([]string(nil), req.IPv4...)
+	c.Masks = append([]string(nil), req.Masks...)
+	c.Gateways = append([]model.Gateway(nil), req.Gateways...)
+	c.DNS = append([]string(nil), req.DNS...)
+	return c
+}
+
 func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 	a.Snap.mu.Lock()
 	defer a.Snap.mu.Unlock()
@@ -766,7 +782,42 @@ func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 		return AdapterSnapshot{}, false
 	}
 	s, ok := a.snapshots[a.adapter]
-	return s, ok
+	if !ok {
+		return AdapterSnapshot{}, false
+	}
+	return cloneAdapterSnapshot(s), true
+}
+
+// snapshotForAdapter 按快照的网卡身份找最新快照，不依赖当前选中的网卡。
+func (a *App) snapshotForAdapter(guid, name string) (AdapterSnapshot, bool) {
+	a.Snap.mu.Lock()
+	defer a.Snap.mu.Unlock()
+	if len(a.snapshots) == 0 {
+		return AdapterSnapshot{}, false
+	}
+	guid = strings.TrimSpace(guid)
+	if guid != "" {
+		for _, s := range a.snapshots {
+			if strings.EqualFold(strings.TrimSpace(s.GUID), guid) {
+				return cloneAdapterSnapshot(s), true
+			}
+		}
+		// 旧数据可能没有记录 GUID，只按同名且无 GUID 的旧快照兼容查找。
+		if name != "" {
+			if s, ok := a.snapshots[name]; ok && strings.TrimSpace(s.GUID) == "" {
+				return cloneAdapterSnapshot(s), true
+			}
+		}
+		return AdapterSnapshot{}, false
+	}
+	if name == "" {
+		return AdapterSnapshot{}, false
+	}
+	s, ok := a.snapshots[name]
+	if !ok {
+		return AdapterSnapshot{}, false
+	}
+	return cloneAdapterSnapshot(s), true
 }
 
 // rollbackSnapshot restores the adapter to the configuration captured right
@@ -777,7 +828,7 @@ func (a *App) currentSnapshot() (AdapterSnapshot, bool) {
 func (a *App) rollbackSnapshot() {
 	snap, ok := a.currentSnapshot()
 	if !ok {
-		a.setStatus("✗ 当前网卡暂无可回退的历史快照")
+		a.setActionStatus("main", nsLabel("回退上次配置", "Roll back"), "✗ 当前网卡暂无可回退的历史快照")
 		return
 	}
 	req := snap.Request
@@ -789,10 +840,16 @@ func (a *App) rollbackSnapshot() {
 		adapterName = snap.Name
 		req.Adapter = adapterName
 	}
-	ad := a.currentAdapter()
-	if ad.Name != adapterName {
-		ad = netcfg.Adapter{Name: adapterName}
+	// 计划身份取自快照自身，不用当前选中的其他网卡顶替；submitPlan 仍会用
+	// 实时读取的网卡列表核对 GUID 与名称。
+	ad := netcfg.Adapter{GUID: snap.GUID, Name: adapterName}
+	if cached, ok := a.cachedAdapter(adapterName); ok &&
+		(strings.TrimSpace(snap.GUID) == "" || strings.EqualFold(strings.TrimSpace(cached.GUID), strings.TrimSpace(snap.GUID))) {
+		ad = cached
+		ad.Name = adapterName
 	}
+	snapCopy := cloneAdapterSnapshot(snap)
+	snapCopy.Request = cloneRollbackRequest(req)
 	prevStatic := ""
 	if req.ResolveAddress() == model.ModeAuto {
 		prevStatic = a.prevStaticIP(adapterName)
@@ -819,10 +876,10 @@ func (a *App) rollbackSnapshot() {
 		Computer: a.Form.Computer,
 	}
 	job := applyJob{plan: configsvc.NewPlan(in, ad), overwriteForm: true, history: "快照回退",
-		done: fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary)}
+		done: fmt.Sprintf("已回退 [%s] 至 %s", adapterName, snap.Summary), rollback: &snapCopy}
 	if plan := job.plan; plan.NothingToDo {
 		// Already back where the snapshot was taken.
-		a.setStatus("✓ [" + adapterName + "] 已是回退快照的配置，未写入")
+		a.setActionStatus("main", nsLabel("回退上次配置", "Roll back"), "✓ ["+adapterName+"] 已是回退快照的配置，未写入")
 		return
 	}
 	a.submitPlan(job)
@@ -847,15 +904,20 @@ func (a *App) localMACSet() map[string]bool {
 // checkConflictOnly manually probes the IP currently typed in the main form.
 func (a *App) checkConflictOnly() {
 	ip := strings.TrimSpace(a.Form.IP)
+	title := nsLabel("IP 冲突检测", "IP conflict check")
 	if err := model.ValidateIPv4(ip); err != nil {
-		a.setStatus("✗ 请先填写合法的 IPv4 地址")
+		a.setActionStatus("main", title, "✗ "+nsLabel("请先填写合法的 IPv4 地址", "Enter a valid IPv4 address first"))
 		return
 	}
+	check := a.Apply.checkConflict
+	if check == nil {
+		check = netdiag.CheckConflict
+	}
 	localMACs := a.localMACSet()
-	a.async("正在检测 "+ip+" 是否冲突（ARP + ICMP）…", func() (string, error) {
-		res := netdiag.CheckConflict(ip, localMACs, 1200*time.Millisecond)
+	a.asyncAction("main", title, "正在检测 "+ip+" 是否冲突（ARP + ICMP）…", func() (string, error) {
+		res := check(ip, localMACs, 1200*time.Millisecond)
 		if res.Err != nil {
-			return "", res.Err
+			return "", fmt.Errorf("检测失败：%s，%w", ip, res.Err)
 		}
 		if res.Occupied {
 			if res.MAC != "" {
@@ -863,7 +925,7 @@ func (a *App) checkConflictOnly() {
 			}
 			return "", fmt.Errorf("检测到 IP 冲突：%s 有主机响应（ICMP %d ms）", ip, res.RTT.Milliseconds())
 		}
-		return fmt.Sprintf("%s 未检测到冲突，可安全使用", ip), nil
+		return fmt.Sprintf("%s 未检测到冲突", ip), nil
 	})
 }
 
@@ -921,7 +983,11 @@ func (a *App) runBasicDiag() {
 			a.Diag.Running = false
 			a.Diag.Report = report
 			a.Diag.reportAdapter, a.Diag.elapsed = ad.Name, elapsed
-			a.setStatus(fmt.Sprintf("✓ 连通性诊断完成：%d/%d 项正常", okCount, len(report.Items)))
+			prefix := "✓ "
+			if okCount != len(report.Items) || okCount == 0 {
+				prefix = "⚠ "
+			}
+			a.setActionStatus("diag", nsLabel("连通性诊断", "Connectivity"), fmt.Sprintf("%s连通性诊断完成：%d/%d 项正常", prefix, okCount, len(report.Items)))
 		})
 	}()
 }
@@ -933,11 +999,11 @@ func (a *App) runPortProbe(host string, port int) {
 	}
 	host = strings.TrimSpace(host)
 	if host == "" {
-		a.setStatus("✗ 请填写目标主机或 IP")
+		a.setActionStatus("diag", "TCP", "✗ 请填写目标主机或 IP")
 		return
 	}
 	if port < 1 || port > 65535 {
-		a.setStatus("✗ 端口号应在 1..65535 之间")
+		a.setActionStatus("diag", "TCP", "✗ 端口号应在 1..65535 之间")
 		return
 	}
 	a.Diag.PortRunning = true
@@ -951,9 +1017,9 @@ func (a *App) runPortProbe(host string, port int) {
 				a.Diag.PortResults = a.Diag.PortResults[:12]
 			}
 			if res.OK {
-				a.setStatus(fmt.Sprintf("✓ %s %s", res.Target, res.Detail))
+				a.setActionStatus("diag", "TCP", fmt.Sprintf("✓ %s %s", res.Target, res.Detail))
 			} else {
-				a.setStatus(fmt.Sprintf("✗ %s %s", res.Target, res.Detail))
+				a.setActionStatus("diag", "TCP", fmt.Sprintf("✗ %s %s", res.Target, res.Detail))
 			}
 		})
 	}()
@@ -1053,6 +1119,7 @@ func (a *App) useSelectedPingIP() {
 	if strings.TrimSpace(a.Form.Gateway) == "" {
 		a.Form.Gateway = prefix + ".1"
 	}
+	a.showNetworkPage()
 	a.setStatus("✓ 已将 " + ip + " 填入主界面静态 IP")
 }
 

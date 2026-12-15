@@ -332,7 +332,8 @@ func TestAdvancedDNSViewShowsModeOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if app.Form.DNSMode != model.ModeManual || !tt.HasText("DNS 服务器按顺序写入") {
+	assertHoverHelp(t, tt, "DNS 服务器列表说明", "DNS 服务器按顺序写入")
+	if app.Form.DNSMode != model.ModeManual || !tt.HasText("DNS 服务器列表") {
 		t.Fatalf("mode switch: form=%q texts=%v", app.Form.DNSMode, tt.Texts())
 	}
 	if err := tt.Click("DNS 保持不变"); err != nil {

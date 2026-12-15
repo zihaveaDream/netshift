@@ -106,14 +106,26 @@ func (a *App) overviewRefreshTable() {
 // window exists, posting the parsed result back; without a window it is the
 // synchronous read.
 func (a *App) overviewRefreshTableAsync() {
+	a.overviewRefreshFor("")
+}
+
+func (a *App) overviewRefreshFor(window string) {
+	title := nsLabel("刷新默认出口", "Refresh default route")
 	a.overviewEnsureSettings()
 	if a.main == nil {
 		text, err := a.routeReader()()
 		a.overviewSetTable(text, err)
+		if window != "" {
+			if err != nil {
+				a.setActionStatus(window, title, "✗ "+err.Error())
+			} else {
+				a.setActionStatus(window, title, "✓ "+overviewEgressHeadline(a.overviewEgress()))
+			}
+		}
 		return
 	}
 	read := a.routeReader()
-	a.async("正在读取 IPv4 路由表…", func() (string, error) {
+	a.asyncAction(window, title, "正在读取 IPv4 路由表…", func() (string, error) {
 		text, err := read()
 		a.post(func() { a.overviewSetTable(text, err) })
 		if err != nil {

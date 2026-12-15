@@ -349,7 +349,7 @@ func TestApplyRouteRunsCheckedPlanAndRecordsUndo(t *testing.T) {
 	}
 	// The screen shows the result: the adapter, the status, every step read back.
 	tt := ui.NewTester(app.RouteView, 900, 1100)
-	for _, want := range []string{"上次执行结果（网卡 [以太网]）", "已验证", "> route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12", "新增 · 已完成", "回读确认", "删除默认路由 · 已完成", "撤销上次分流", "查看原始输出"} {
+	for _, want := range []string{"上次执行结果（网卡 [以太网]）", "已验证", "> route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12", "新增  已完成", "回读确认", "删除默认路由  已完成", "撤销上次分流", "查看原始输出"} {
 		if !tt.HasText(want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -366,7 +366,7 @@ func TestApplyRouteRunsCheckedPlanAndRecordsUndo(t *testing.T) {
 	// The manager tab names the adapter behind each interface.
 	app.Route.Tab = 1
 	tt.Frame()
-	for _, want := range []string{"网卡 / 接口", "以太网 (192.168.1.10 [12])", "WLAN (192.168.1.11 [15])", "条 · 读取于"} {
+	for _, want := range []string{"网卡 / 接口", "以太网 (192.168.1.10 [12])", "WLAN (192.168.1.11 [15])", "条，读取于"} {
 		if !tt.HasText(want) {
 			t.Errorf("table tab is missing %q: %v", want, tt.Texts())
 		}
@@ -516,7 +516,7 @@ func TestApplyRouteFailureIsCompensatedAndShown(t *testing.T) {
 		t.Errorf("status = %q", app.statusText())
 	}
 	tt := ui.NewTester(app.RouteView, 900, 1100)
-	for _, want := range []string{"失败已补偿", "新增 · 失败", "新增 · 已撤销", "撤销 > route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12", "撤销已回读确认", "删除默认路由 · 未执行"} {
+	for _, want := range []string{"失败已补偿", "新增  失败", "新增  已撤销", "撤销 > route delete 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12", "撤销已回读确认", "删除默认路由  未执行"} {
 		if !tt.HasText(want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -599,7 +599,7 @@ func TestUndoLastRoutePartialKeepsRest(t *testing.T) {
 		t.Errorf("last undo = %+v", app.Route.LastUndo)
 	}
 	tt := ui.NewTester(app.RouteView, 900, 1200)
-	for _, want := range []string{"上次撤销结果", "部分完成", "恢复默认路由 · 失败", "拒绝访问"} {
+	for _, want := range []string{"上次撤销结果", "部分完成", "恢复默认路由  失败", "拒绝访问"} {
 		if !tt.HasText(want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -664,7 +664,7 @@ func TestRouteSecondaryAddressIsDirectInPreview(t *testing.T) {
 	}
 	n := 0
 	for _, s := range tt.Texts() {
-		if s == "直连 · 跳过添加" {
+		if s == "直连，跳过添加" {
 			n++
 		}
 	}

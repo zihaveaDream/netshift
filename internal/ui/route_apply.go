@@ -86,17 +86,22 @@ func (a *App) applyRouteTable(text string) {
 // later re-reads the table and compares the plan with the one shown, so a
 // change in between is caught before any command runs.
 func (a *App) refreshRoutePreview() {
+	a.refreshRoutePreviewFor("")
+}
+
+func (a *App) refreshRoutePreviewFor(window string) {
+	title := tr("route.refresh_preview")
 	if a.main == nil {
 		text, err := a.routeReader()()
 		if err != nil {
-			a.setStatus("✗ " + err.Error())
+			a.setActionStatus(window, title, "✗ "+err.Error())
 			return
 		}
 		a.applyRouteTable(text)
-		a.setStatus(fmt.Sprintf("✓ 预览已刷新（已核对 %d 条路由）", len(a.Route.Entries)))
+		a.setActionStatus(window, title, fmt.Sprintf("✓ 预览已刷新（已核对 %d 条路由）", len(a.Route.Entries)))
 		return
 	}
-	a.async("正在读取 IPv4 路由表…", func() (string, error) {
+	a.asyncAction(window, title, "正在读取 IPv4 路由表…", func() (string, error) {
 		text, err := a.routeReader()()
 		if err != nil {
 			return "", err

@@ -23,8 +23,10 @@ func (a *App) DiagView(c *ui.Context) {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				a.localDiagnosticPanel(c)
-				panelHeader(c, tr("diag.basic.title"), 0, headerRight, func() {
-					hint(c, a.diagnosticContext())
+				nsSection(c, "network", tr("diag.basic.title"), nsLabel("测试网关、DNS 解析与外网连通性；结果使用系统路由与解析器，未绑定到单张网卡，无应答时状态为未知。", "Tests gateway, DNS resolution and internet connectivity; results use the system routing table and resolver rather than a single adapter, and no reply is reported as unknown."), headerRight, func() {
+					if ctx := a.diagnosticContext(); ctx != "" {
+						hint(c, ctx)
+					}
 					pairRow(c, tr("diag.dns"), func() {
 						textField(c, &a.Diag.DNSArg, 0).Grow(1).Placeholder("www.baidu.com")
 					}, tr("diag.internet"), 64, func() {
@@ -37,7 +39,7 @@ func (a *App) DiagView(c *ui.Context) {
 					})
 					ui.Divider(c)
 					if len(a.Diag.Report.Items) == 0 {
-						hint(c, "点击「一键开始诊断」将并发测试网关、DNS 解析与外网连通性。")
+						hint(c, "尚未执行诊断。")
 					} else {
 						ui.Column(c).Gap(6).Children(func() {
 							for _, it := range a.Diag.Report.Items {
@@ -57,7 +59,7 @@ func (a *App) DiagView(c *ui.Context) {
 					}
 				})
 
-				panel(c, tr("diag.tcp.title"), 0, func() {
+				nsSection(c, "port", tr("diag.tcp.title"), nsLabel("对指定主机与端口发起 TCP 连接探测；结果仅表示探测当时该端口是否可连接。", "Probes TCP connectivity to the given host and port; the result only reports whether the port was connectable at that moment."), nil, func() {
 					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, tr("diag.host")).Width(72).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						textField(c, &a.Diag.PortHost, 0).Grow(1).Placeholder("IP 或域名，如 192.168.1.1")

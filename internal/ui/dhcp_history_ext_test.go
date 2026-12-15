@@ -41,12 +41,12 @@ func TestDHCPHistoryRowShowsLeaseSummaryAndUnknown(t *testing.T) {
 	}
 	tt := ui.NewTester(app.DHCPHistoryView, 920, 700)
 	for _, want := range []string{
-		"首次 2026-12-14 08:00:00 · 最近 2026-12-14 10:00:00 · 共 3 次",
-		"DHCP 服务器: 192.168.1.254 · 租约到期: 2026-12-15 08:00:00",
-		"GUID: G-1 · 备注: 会议室临时",
-		"GUID: 未记录（旧记录按网卡名关联） · 备注: -",
-		"DHCP 服务器: 未知 · 租约到期: 未知",
-		"首次 2026-12-14 08:00:00 · 最近 2026-12-14 08:00:00 · 共 1 次",
+		"首次 2026-12-14 08:00:00  最近 2026-12-14 10:00:00  共 3 次",
+		"DHCP 服务器: 192.168.1.254  租约到期: 2026-12-15 08:00:00",
+		"GUID: G-1  备注: 会议室临时",
+		"GUID: 未记录（旧记录按网卡名关联）  备注: -",
+		"DHCP 服务器: 未知  租约到期: 未知",
+		"首次 2026-12-14 08:00:00  最近 2026-12-14 08:00:00  共 1 次",
 		"收藏 1 条（不参与裁剪）", "取消收藏", "备注", "存为方案", "填入静态", "复制", "删除",
 	} {
 		if !tt.HasText(want) {
@@ -231,20 +231,20 @@ func TestDHCPHistoryMergeAndFilters(t *testing.T) {
 	tt := ui.NewTester(app.DHCPHistoryView, 920, 700)
 	// 5 records, 3 configurations: G-1/10.0.0.5 (3 records, renamed),
 	// G-3/10.0.0.5 (same name, another GUID) and G-2/WLAN.
-	if !tt.HasText("筛选出 5 条 · 合并为 3 组") {
+	if !tt.HasText("筛选出 5 条，合并为 3 组") {
 		t.Errorf("merged header = %v", tt.Texts())
 	}
-	if !tt.HasText("首次 2026-12-14 08:00:00 · 最近 2026-12-14 08:04:00 · 共 3 次") {
+	if !tt.HasText("首次 2026-12-14 08:00:00  最近 2026-12-14 08:04:00  共 3 次") {
 		t.Errorf("merged summary missing: %v", tt.Texts())
 	}
-	if !tt.HasText("首次 2026-12-14 08:03:00 · 最近 2026-12-14 08:03:00 · 共 1 次") {
+	if !tt.HasText("首次 2026-12-14 08:03:00  最近 2026-12-14 08:03:00  共 1 次") {
 		t.Errorf("same-name replacement merged with the old adapter: %v", tt.Texts())
 	}
 	// Search still covers the new fields; the filter narrows to the renamed
 	// adapter's GUID identity, including its old name.
 	app.DHCPHist.Query = "G-1"
 	tt.Frame()
-	if !tt.HasText("筛选出 3 条 · 合并为 1 组") {
+	if !tt.HasText("筛选出 3 条，合并为 1 组") {
 		t.Errorf("GUID search header = %v", tt.Texts())
 	}
 	// Adapter filter with the new name resolves by GUID and shows all 4 G-1/G-3?
@@ -253,7 +253,7 @@ func TestDHCPHistoryMergeAndFilters(t *testing.T) {
 	app.DHCPHist.Query = ""
 	app.DHCPHist.AdapterFilter = "以太网 2"
 	tt.Frame()
-	if !tt.HasText("筛选出 3 条 · 合并为 1 组") {
+	if !tt.HasText("筛选出 3 条，合并为 1 组") {
 		t.Errorf("adapter filter by GUID = %v", tt.Texts())
 	}
 	if opts := app.dhcpHistoryAdapterOptions(); len(opts) != 3 || opts[0] != dhcpAdapterFilterAll {
@@ -263,7 +263,7 @@ func TestDHCPHistoryMergeAndFilters(t *testing.T) {
 	app.DHCPHist.AdapterFilter = dhcpAdapterFilterAll
 	app.DHCPHist.FavoritesOnly = true
 	tt.Frame()
-	if !tt.HasText("筛选出 0 条 · 合并为 0 组") || !tt.HasText("没有匹配当前筛选条件的记录。") {
+	if !tt.HasText("筛选出 0 条，合并为 0 组") || !tt.HasText("没有匹配当前筛选条件的记录。") {
 		t.Errorf("favorites filter should be empty: %v", tt.Texts())
 	}
 	app.DHCPHist.FavoritesOnly = false
@@ -273,7 +273,7 @@ func TestDHCPHistoryMergeAndFilters(t *testing.T) {
 	app.dhcpHistory.SetFavorite(app.dhcpHistory.Entries[0], true)
 	app.DHCPHist.FavoritesOnly = true
 	tt.Frame()
-	if !tt.HasText("筛选出 1 条 · 合并为 1 组") || !tt.HasText("共 3 次") {
+	if !tt.HasText("筛选出 1 条，合并为 1 组") || !tt.HasText("共 3 次") {
 		t.Errorf("favorites filter = %v", tt.Texts())
 	}
 	// Toggling the merge or the favorite filter resets the page.

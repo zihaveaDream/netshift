@@ -49,7 +49,7 @@ func TestAppearanceStartupSourceBeforeReadyAndFirstFrameSystemDark(t *testing.T)
 	// WhenReady re-resolves the system preference before the first window.
 	ready = true
 	app.RefreshAppearanceAfterReady()
-	if !app.Appearance.SystemDark || !activePalette.Dark || colBackground != ui.Hex("#0f141a") {
+	if !app.Appearance.SystemDark || !activePalette.Dark || colBackground != ui.Hex("#101620") {
 		t.Fatalf("first frame system dark not applied: systemDark=%v activeDark=%v bg=%v", app.Appearance.SystemDark, activePalette.Dark, colBackground)
 	}
 	if source != "system" {

@@ -288,7 +288,7 @@ func (a *App) subnetRecordCalc() bool {
 		a.setStatus("✗ 当前没有有效的子网计算结果")
 		return false
 	}
-	summary := fmt.Sprintf("%s · 可用 %d 个地址", subnetInfoCIDR(a.Sub.Info), a.Sub.Info.Hosts)
+	summary := fmt.Sprintf("%s，可用 %d 个地址", subnetInfoCIDR(a.Sub.Info), a.Sub.Info.Hosts)
 	rec := store.SubnetRecent{Kind: "calc", IP: a.Sub.Info.IP, Prefix: a.Sub.Info.Prefix, Summary: summary}
 	return a.addSubnetRecent(rec, "✓ 已记录当前子网计算："+summary)
 }
@@ -362,25 +362,25 @@ func subnetRecentText(rec store.SubnetRecent) string {
 	case "calc":
 		base := fmt.Sprintf("%s/%d", rec.IP, rec.Prefix)
 		if rec.Summary != "" {
-			return "计算 " + base + " · " + rec.Summary
+			return "计算 " + base + "  " + rec.Summary
 		}
 		return "计算 " + base
 	case "range":
 		text := "范围 " + rec.IP + " - " + rec.Extra
 		if rec.Summary != "" {
-			text += " · " + rec.Summary
+			text += "  " + rec.Summary
 		}
 		return text
 	case "split":
 		text := fmt.Sprintf("拆分 %s/%d → /%s", rec.IP, rec.Prefix, rec.Extra)
 		if rec.Summary != "" {
-			text += " · " + rec.Summary
+			text += "  " + rec.Summary
 		}
 		return text
 	case "relation":
 		text := "关系 " + rec.IP + " ↔ " + rec.Extra
 		if rec.Summary != "" {
-			text += " · " + rec.Summary
+			text += "  " + rec.Summary
 		}
 		return text
 	}

@@ -22,10 +22,16 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 		mode = "安装版"
 	}
 	if strings.EqualFold(loc.UserDir, a.store.Dir) {
-		mode += " · 当前账户"
+		mode += "（当前账户）"
 	}
-	panel(c, tr("data.title"), 0, func() {
-		hint(c, mode+"："+loc.Dir)
+	help := nsLabel(
+		"数据目录保存方案、设置、租约历史、环境与快照。迁移仅安排下次启动前复制，校验通过后才切换，原文件保留。",
+		"The data directory stores profiles, settings, lease history, environments and snapshots. Migration copies on next launch and switches only after verification; original files are kept.")
+	nsSection(c, "box", tr("data.title"), help, nil, func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, mode).FontSize(hintSize).FontWeight(weightMedium).TextColor(colLabel).Shrink(0)
+			longNameText(c, loc.Dir, monoFont, hintSize, colText).Grow(1)
+		})
 		if loc.Problem != "" {
 			note(c, loc.Problem)
 		}

@@ -207,6 +207,11 @@ func TestEnvironmentEditorCreateEditCopyDelete(t *testing.T) {
 	}
 	// 新建并保存。
 	app.envStartNew()
+	editor := ui.NewTester(app.EnvironmentsView, 1020, 720)
+	assertHoverHelp(t, editor, "以太网标识说明", envGUIDEth)
+	if editor.HasText("暂无网络环境") || editor.HasText("点击「新建环境」") {
+		t.Fatal("开始编辑后还在提示新建环境")
+	}
 	if app.Env.Draft == nil || len(app.Env.Draft.Adapters) != 2 {
 		t.Fatalf("新建草稿应列出两张网卡：%+v", app.Env.Draft)
 	}
@@ -307,7 +312,8 @@ func TestEnvironmentPreviewConfirmApplyAndExitRestore(t *testing.T) {
 	}
 	// 渲染预览面板，确认界面可构建且列出确认按钮。
 	tt := ui.NewTester(app.EnvironmentsView, 1020, 720)
-	for _, want := range []string{"网络环境（多网卡组合，按网卡 GUID）", "客户现场", "组合差异预览 — 确认后才会写入", "确认执行", "取消"} {
+	assertHoverHelp(t, tt, "网络环境说明", "预设方案用于单张网卡", "按网卡 GUID 组合多张网卡")
+	for _, want := range []string{"网络环境", "客户现场", "组合差异预览 — 确认后才会写入", "确认执行", "取消"} {
 		if !tt.HasText(want) {
 			t.Errorf("预览界面缺少 %q", want)
 		}

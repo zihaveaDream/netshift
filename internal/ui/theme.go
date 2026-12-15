@@ -21,22 +21,26 @@ var (
 	panelHeaderH float32 = 36
 	panelPad     float32 = 13
 	statusH      float32 = 30
-	cardRadius   float32 = 6
-	ctrlRadius   float32 = 4
+	cardRadius   float32 = 14
+	ctrlRadius   float32 = 8
 )
 
-// High-legibility type scale tuned for Source Han Serif SC (思源宋体).
-// Strictly two weights across the entire app (500 Medium / 700 Bold) for
-// crisp stroke density and effortless long-session readability.
+// Type scale tuned for the default system sans-serif UI (Segoe UI / YaHei UI).
+// Chinese body text is 14 DIP, hints 12 DIP and titles 16 DIP; the weight
+// tokens below switch with the appearance setting (bold accents / all bold).
 var (
-	bodySize  float32 = 13.5
+	bodySize  float32 = 14
 	hintSize  float32 = 12
-	titleSize float32 = 14
+	titleSize float32 = 16
 )
 
-const (
-	weightRegular = 500
-	weightHeading = 700
+// Weight tokens are variables because the appearance setting can raise every
+// level at once; appearance_tokens.go writes them from one table.
+var (
+	weightRegular = 400
+	weightMedium  = 500
+	weightHeading = 650
+	weightInput   = 400
 )
 
 // High-contrast palette: crisp obsidian ink on pure white cards over a defined
@@ -51,6 +55,7 @@ var (
 	colSurfacePressed ui.Color
 	colBorder         ui.Color
 	colBorderSoft     ui.Color
+	colControlBorder  ui.Color
 	colText           ui.Color
 	colLabel          ui.Color
 	colTextMuted      ui.Color
@@ -58,6 +63,12 @@ var (
 	colAccentHover    ui.Color
 	colAccentPressed  ui.Color
 	colAccentText     ui.Color
+	colAccentSoft     ui.Color
+	colAccentSoftText ui.Color
+	colPrimary        ui.Color
+	colPrimaryHover   ui.Color
+	colPrimaryPressed ui.Color
+	colPrimaryText    ui.Color
 	colPanelHeader    ui.Color
 	colStatusBar      ui.Color
 	colShadow         ui.Color
@@ -104,7 +115,7 @@ func buildAppTheme() *ui.Theme {
 	t.Surface = colSurface
 	t.SurfaceHover = colSurfaceHover
 	t.SurfacePressed = colSurfacePressed
-	t.Border = colBorder
+	t.Border = colControlBorder
 	t.Text = colText
 	t.TextMuted = colTextMuted
 	t.Accent = colAccent
@@ -168,7 +179,7 @@ func panelHeader(c *ui.Context, title string, width float32, right func(), fn fu
 func pill(c *ui.Context, text string, fg, bg, border ui.Color) ui.Element {
 	return ui.Row(c).Height(22).PaddingX(8).AlignItems(ui.Center).
 		Background(bg).Border(1, border).Radius(11).Children(func() {
-		ui.Text(c, text).FontSize(hintSize).FontWeight(weightRegular).TextColor(fg).SingleLine()
+		ui.Text(c, text).FontSize(hintSize).FontWeight(weightMedium).TextColor(fg).SingleLine()
 	})
 }
 
@@ -195,7 +206,7 @@ func styledChip(c *ui.Context, label string, fg ui.Color, disabled bool, onClick
 		}
 	}
 	b.OnClick(onClick).Children(func() {
-		ui.Text(c, label).FontSize(hintSize).FontWeight(weightRegular).TextColor(fg).SingleLine()
+		ui.Text(c, label).FontSize(hintSize).FontWeight(weightMedium).TextColor(fg).SingleLine()
 	})
 	return b
 }
@@ -208,7 +219,7 @@ func formRow(c *ui.Context, label string, fn func()) {
 // formRowW is formRow with another label width.
 func formRowW(c *ui.Context, label string, width float32, fn func()) {
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).Width(width).FontSize(bodySize).FontWeight(weightRegular).TextColor(colLabel).SingleLine()
+		ui.Text(c, label).Width(width).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
 		fn()
 	})
 }
@@ -216,9 +227,9 @@ func formRowW(c *ui.Context, label string, width float32, fn func()) {
 // pairRow is a row of two labelled fields that fill the row evenly.
 func pairRow(c *ui.Context, label1 string, fn1 func(), label2 string, label2W float32, fn2 func()) {
 	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label1).Width(labelW).FontSize(bodySize).FontWeight(weightRegular).TextColor(colLabel).SingleLine()
+		ui.Text(c, label1).Width(labelW).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
 		fn1()
-		ui.Text(c, label2).Width(label2W).FontSize(bodySize).FontWeight(weightRegular).TextColor(colLabel).SingleLine()
+		ui.Text(c, label2).Width(label2W).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
 		fn2()
 	})
 }
@@ -230,7 +241,7 @@ func actionRow(c *ui.Context, fn func()) {
 
 // button is a crisp action button; width <= 0 lets it grow flexibly.
 func button(c *ui.Context, label string, width float32, onClick func()) ui.Element {
-	b := ui.Button(c, label).Height(buttonH).FontSize(bodySize).FontWeight(weightRegular).OnClick(onClick)
+	b := ui.Button(c, label).Height(buttonH).FontSize(bodySize).FontWeight(weightMedium).OnClick(onClick)
 	if width > 0 {
 		b = b.Width(width)
 	}
@@ -239,7 +250,8 @@ func button(c *ui.Context, label string, width float32, onClick func()) ui.Eleme
 
 // primaryButton is the high-contrast accent primary action button.
 func primaryButton(c *ui.Context, label string, width float32, onClick func()) ui.Element {
-	b := ui.PrimaryButton(c, label).Height(buttonH).FontSize(bodySize).FontWeight(weightRegular).OnClick(onClick)
+	b := ui.PrimaryButton(c, label).Height(buttonH).FontSize(bodySize).FontWeight(weightHeading).OnClick(onClick)
+	b = b.Background(colPrimary).BorderColor(colPrimaryPressed).TextColor(colPrimaryText)
 	if width > 0 {
 		b = b.Width(width)
 	}
@@ -248,7 +260,7 @@ func primaryButton(c *ui.Context, label string, width float32, onClick func()) u
 
 // dangerButton is a clear destructive-tinted button.
 func dangerButton(c *ui.Context, label string, width float32, onClick func()) ui.Element {
-	b := ui.Button(c, label).Height(buttonH).FontSize(bodySize).FontWeight(weightRegular).TextColor(colDanger).OnClick(onClick)
+	b := ui.Button(c, label).Height(buttonH).FontSize(bodySize).FontWeight(weightMedium).TextColor(colDanger).OnClick(onClick)
 	if width > 0 {
 		b = b.Width(width)
 	}
@@ -259,7 +271,7 @@ func dangerButton(c *ui.Context, label string, width float32, onClick func()) ui
 // Vertical padding is zeroed so mygo's single-line editor centers glyphs precisely
 // along the input's vertical midline instead of pushing text toward the bottom border.
 func textField(c *ui.Context, value *string, width float32) ui.Element {
-	in := ui.TextInput(c, value).Height(rowH-2).Padding(0, 10).FontSize(bodySize).FontWeight(weightRegular)
+	in := ui.TextInput(c, value).Height(rowH-2).Padding(0, 10).FontSize(bodySize).FontWeight(weightInput)
 	if width > 0 {
 		in = in.Width(width)
 	}
@@ -268,7 +280,7 @@ func textField(c *ui.Context, value *string, width float32) ui.Element {
 
 // inlineField is a compact single-line table input with exact vertical text centering.
 func inlineField(c *ui.Context, value *string, width, height, fontSize float32) ui.Element {
-	in := ui.TextInput(c, value).Height(height).Padding(0, 8).FontSize(fontSize).FontWeight(weightRegular)
+	in := ui.TextInput(c, value).Height(height).Padding(0, 8).FontSize(fontSize).FontWeight(weightInput)
 	if width > 0 {
 		in = in.Width(width)
 	}
@@ -277,13 +289,12 @@ func inlineField(c *ui.Context, value *string, width, height, fontSize float32) 
 
 // searchField is a single-line search input with centered icon and text.
 func searchField(c *ui.Context, query *string, placeholder string) ui.Element {
-	return ui.SearchField(c, query).Height(rowH-2).Padding(0, 8).FontSize(bodySize).FontWeight(weightRegular).Placeholder(placeholder)
+	return ui.SearchField(c, query).Height(rowH-2).Padding(0, 8).FontSize(bodySize).FontWeight(weightInput).Placeholder(placeholder)
 }
 
-// monoField uses the unified app font so IP/MAC inputs match every adjacent
-// label, select and text input in stroke weight and optical size.
+// monoField 使用等宽字体显示 IP/MAC 等地址输入，与普通输入框保持同样高度与字重。
 func monoField(c *ui.Context, value *string, width float32) ui.Element {
-	return textField(c, value, width)
+	return textField(c, value, width).Font(monoFont)
 }
 
 // hint is the readable secondary line under a group.
@@ -298,7 +309,7 @@ func note(c *ui.Context, text string) {
 	}
 	ui.Row(c).PaddingX(9).PaddingY(5).Background(colDangerBg).Border(1, colDangerBorder).Radius(ctrlRadius).
 		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, text).FontSize(hintSize).TextColor(colDanger)
+		ui.Text(c, text).FontSize(hintSize).FontWeight(weightRegular).TextColor(colDanger)
 	})
 }
 
@@ -326,7 +337,7 @@ func statusBar(c *ui.Context, text, version string, busy bool) {
 		if busy {
 			ui.Spinner(c).Size(13, 13)
 		}
-		ui.Text(c, text).SingleLine().Grow(1).FontSize(hintSize).TextColor(fg)
+		ui.Text(c, text).SingleLine().Grow(1).FontSize(hintSize).FontWeight(weightRegular).TextColor(fg)
 		if version != "" {
 			v := strings.TrimPrefix(version, "v")
 			ui.Text(c, "Crafted By OAyy").FontSize(hintSize).TextColor(colTextMuted).SingleLine()

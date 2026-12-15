@@ -58,7 +58,7 @@ func TestLocaleSwitchPersistsRepeatedlyAndKeepsOtherSections(t *testing.T) {
 	if got := app.localeWindowTitle("toolbox", "工具箱 - NetShift"); got != "Toolbox - NetShift" {
 		t.Errorf("English toolbox title = %q", got)
 	}
-	if len(titles) == 0 || titles[len(titles)-1] != "main=NetShift · Network Configuration Toolbox" {
+	if len(titles) == 0 || titles[len(titles)-1] != "main=NetShift — Network Configuration Toolbox" {
 		t.Errorf("title updates = %v", titles)
 	}
 	if !strings.Contains(app.statusText(), "Interface language") {
@@ -137,7 +137,7 @@ func TestLocaleEnsureLoadedReadsSavedLanguageAndTitles(t *testing.T) {
 	if currentUILanguage() != locale.English {
 		t.Fatalf("UI language = %q", currentUILanguage())
 	}
-	if len(titles) != 1 || titles[0] != "main=NetShift · Network Configuration Toolbox" {
+	if len(titles) != 1 || titles[0] != "main=NetShift — Network Configuration Toolbox" {
 		t.Errorf("startup title = %v", titles)
 	}
 	// A second load is a no-op and does not re-read or re-title.

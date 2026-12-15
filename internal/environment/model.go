@@ -244,7 +244,7 @@ func (e *Environment) Summary() string {
 	if e.Proxy != nil && e.Proxy.Action.Effective() != ActionKeep {
 		parts = append(parts, "系统代理")
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "  ")
 }
 
 // Validate checks the whole environment before it is saved or executed; it

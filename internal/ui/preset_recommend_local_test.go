@@ -428,8 +428,17 @@ func TestOptionalLocalReadFeedsRecommendationAndMainEntry(t *testing.T) {
 		return netcfg.LocalInterfaceInfo{}
 	}
 	tt := ui.NewTester(app.MainView, 1020, 620)
-	if !tt.HasText("推荐：绑定WiFi") || !strings.Contains(strings.Join(tt.Texts(), " "), "绑定 SSID OfficeWiFi") {
-		t.Errorf("main window recommendation missing: %v", tt.Texts())
+	texts := tt.Texts()
+	hasExact := func(want string) bool {
+		for _, s := range texts {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+	if _, ok := tt.Find("查看推荐"); !ok || !hasExact("推荐") || !hasExact("绑定WiFi") {
+		t.Errorf("main window recommendation missing: %v", texts)
 	}
 	if beforeCalls != 0 {
 		t.Errorf("main window rendering started a local read: %d", beforeCalls)

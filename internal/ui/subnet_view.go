@@ -45,20 +45,21 @@ func (a *App) SubnetView(c *ui.Context) {
 		footerBar(c, func() {
 			button(c, tr("subnet.fill_main"), 140, func() {
 				if a.Sub.Info.Mask == "" {
-					a.setStatus("✗ 当前没有有效子网掩码")
+					a.setActionStatus("subnet", nsLabel("子网计算", "Subnet calculator"), "✗ 当前没有有效子网掩码")
 					return
 				}
 				// 只更新掩码字段，保留主窗当前地址模式与其他草稿字段。
 				a.Form.Mask = a.Sub.Info.Mask
-				a.setStatus("✓ 已将掩码 " + a.Sub.Info.Mask + " 填入主界面（保留当前地址模式与草稿）")
+				a.showNetworkPage()
+				a.setActionStatus("subnet", nsLabel("子网计算", "Subnet calculator"), "✓ 已将掩码 "+a.Sub.Info.Mask+" 填入主界面（保留当前地址模式与草稿）")
 			})
 			button(c, tr("subnet.copy_hosts"), 126, func() {
 				text := a.Sub.Info.Range()
 				if text == "" {
-					a.setStatus("✗ 没有可复制的主机范围")
+					a.setActionStatus("subnet", nsLabel("子网计算", "Subnet calculator"), "✗ 没有可复制的主机范围")
 					return
 				}
-				c.WriteClipboard(text)
+				copyWithNotice(c, text, nsLabel("主机范围", "Host range"))
 				a.setStatus("✓ 已复制主机范围 " + text)
 			})
 			ui.Spacer(c).Grow(1)
@@ -69,7 +70,7 @@ func (a *App) SubnetView(c *ui.Context) {
 }
 
 func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
-	panel(c, tr("subnet.main.title"), 0, func() {
+	nsSection(c, "calc", tr("subnet.main.title"), nsLabel("输入 IP 或 CIDR、掩码或前缀长度即可联动计算网段信息；支持 CIDR（如 10.0.0.1/22）与点分掩码输入。", "Enter an IP or CIDR, mask or prefix to calculate subnet details; supports CIDR (e.g. 10.0.0.1/22) and dotted masks."), nil, func() {
 		formRow(c, "IP / CIDR:", func() {
 			in := monoField(c, &a.Sub.IP, 0).Grow(1).Placeholder("如 192.168.1.10 或 192.168.1.10/24")
 			if in.Changed() {
@@ -130,7 +131,7 @@ func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
 			hint(c, a.Sub.Note)
 		}
 	})
-	panel(c, tr("subnet.result.title"), 0, func() {
+	nsSection(c, "layers", tr("subnet.result.title"), nsLabel("网段、掩码、地址范围与主机数；/31 计 2 个可用地址，/32 计 1 个。", "Network, mask, address range and host count; /31 has 2 usable addresses and /32 has 1."), nil, func() {
 		result := func(label, value string) {
 			ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, label).Width(labelW).FontSize(bodySize).TextColor(colLabel).SingleLine()
@@ -145,13 +146,11 @@ func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
 		result("结束地址:", a.Sub.Info.Last)
 		result("可用主机数:", fmt.Sprintf("%d", a.Sub.Info.Hosts))
 		result("地址总数:", fmt.Sprintf("%d", a.Sub.Info.Total))
-		ui.Divider(c)
-		hint(c, "支持直接输入 CIDR（如 10.0.0.1/22）或点分掩码；/31 计 2 个可用地址，/32 计 1 个。")
 	})
 }
 
 func (a *App) subnetRelationPanel(c *ui.Context) {
-	panelHeader(c, tr("subnet.relation.title"), 0, func() {
+	nsSection(c, "layers", tr("subnet.relation.title"), nsLabel("填写归属 IP 判断它是否属于当前网段及地址角色；填写对比 IP/CIDR 判断是否同网段；输入网段 A/B 查看包含、重叠、相邻与合并关系。", "Enter a member IP to classify it inside the current subnet, a compare IP/CIDR to test the same network, or networks A/B to see containment, overlap, adjacency and merge relations."), func() {
 		quickChip(c, "当前网段→A", a.Sub.Info.Network == "", func() {
 			a.Sub.PairA = subnetInfoCIDR(a.Sub.Info)
 		}).Tooltip("把当前计算结果的网段填入下方网段 A")
@@ -162,35 +161,35 @@ func (a *App) subnetRelationPanel(c *ui.Context) {
 		formRowW(c, "归属 IP:", labelWNarrow, func() {
 			monoField(c, &a.Sub.MemberIP, 0).Grow(1).Placeholder("如 192.168.1.200")
 		})
-		if strings.TrimSpace(a.Sub.MemberIP) == "" {
-			hint(c, "输入 IP 检查它是否属于当前网段，以及它是网络地址、广播地址还是可用主机地址。")
-		} else if a.Sub.Info.Network == "" {
-			hint(c, "归属检查：请先完成上方有效的子网计算。")
-		} else if role, inside, err := subnet.ClassifyIP(a.Sub.Info, a.Sub.MemberIP); err != nil {
-			note(c, "归属检查："+err.Error())
-		} else if inside {
-			hint(c, "归属结果：属于当前网段（"+role+"）")
-		} else {
-			hint(c, "归属结果：不属于当前网段（"+role+"）")
+		if strings.TrimSpace(a.Sub.MemberIP) != "" {
+			if a.Sub.Info.Network == "" {
+				hint(c, "归属检查：请先完成上方有效的子网计算。")
+			} else if role, inside, err := subnet.ClassifyIP(a.Sub.Info, a.Sub.MemberIP); err != nil {
+				note(c, "归属检查："+err.Error())
+			} else if inside {
+				hint(c, "归属结果：属于当前网段（"+role+"）")
+			} else {
+				hint(c, "归属结果：不属于当前网段（"+role+"）")
+			}
 		}
 		formRowW(c, "对比 IP/CIDR:", labelWNarrow, func() {
 			monoField(c, &a.Sub.CompareIP, 0).Grow(1).Placeholder("如 192.168.1.200 或 10.0.0.0/24")
 		})
 		raw := strings.TrimSpace(a.Sub.CompareIP)
-		if raw == "" {
-			hint(c, "输入另一个 IP 或 CIDR，与当前网段比较是否同网段。")
-		} else if a.Sub.Info.Network == "" {
-			hint(c, "同网段判断：请先完成上方有效的子网计算。")
-		} else {
-			ip, prefix, err := subnet.ParseCalcInput(raw, a.Sub.Info.Prefix)
-			if err != nil {
-				note(c, "对比地址："+err.Error())
-			} else if other, err := subnet.ComputePrefix(ip, prefix); err != nil {
-				note(c, "对比地址："+err.Error())
-			} else if subnet.SameNetwork(a.Sub.Info, other) {
-				hint(c, "同网段判断：同网段（"+subnetInfoCIDR(other)+"）")
+		if raw != "" {
+			if a.Sub.Info.Network == "" {
+				hint(c, "同网段判断：请先完成上方有效的子网计算。")
 			} else {
-				hint(c, "同网段判断：不同网段（当前 "+subnetInfoCIDR(a.Sub.Info)+"，对比 "+subnetInfoCIDR(other)+"）")
+				ip, prefix, err := subnet.ParseCalcInput(raw, a.Sub.Info.Prefix)
+				if err != nil {
+					note(c, "对比地址："+err.Error())
+				} else if other, err := subnet.ComputePrefix(ip, prefix); err != nil {
+					note(c, "对比地址："+err.Error())
+				} else if subnet.SameNetwork(a.Sub.Info, other) {
+					hint(c, "同网段判断：同网段（"+subnetInfoCIDR(other)+"）")
+				} else {
+					hint(c, "同网段判断：不同网段（当前 "+subnetInfoCIDR(a.Sub.Info)+"，对比 "+subnetInfoCIDR(other)+"）")
+				}
 			}
 		}
 		ui.Divider(c)
@@ -203,9 +202,7 @@ func (a *App) subnetRelationPanel(c *ui.Context) {
 		var infoA, infoB subnet.Info
 		pairErr := error(nil)
 		canMerge := false
-		if strings.TrimSpace(a.Sub.PairA) == "" && strings.TrimSpace(a.Sub.PairB) == "" {
-			hint(c, "输入两个 CIDR（或 IP 掩码）查看相同、包含、重叠、相邻与合并关系。")
-		} else {
+		if strings.TrimSpace(a.Sub.PairA) != "" || strings.TrimSpace(a.Sub.PairB) != "" {
 			infoA, infoB, pairErr = parseSubnetPair(a.Sub.PairA, a.Sub.PairB)
 			if pairErr != nil {
 				note(c, pairErr.Error())
@@ -222,7 +219,7 @@ func (a *App) subnetRelationPanel(c *ui.Context) {
 }
 
 func (a *App) subnetSplitPanel(c *ui.Context) {
-	panel(c, tr("subnet.split.title"), 0, func() {
+	nsSection(c, "split", tr("subnet.split.title"), nsLabel("按目标前缀把当前网段均匀拆分，结果分页显示并自动记录到最近记录。", "Splits the current network evenly by target prefix, paginates the results and records them in recent history."), nil, func() {
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "目标前缀:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			if monoField(c, &a.Sub.SplitPrefixText, 72).Placeholder("如 26").Changed() {
@@ -265,7 +262,7 @@ func (a *App) subnetSplitPanel(c *ui.Context) {
 }
 
 func (a *App) subnetRangePanel(c *ui.Context) {
-	panel(c, tr("subnet.range.title"), 0, func() {
+	nsSection(c, "arrow", tr("subnet.range.title"), nsLabel("把连续 IPv4 地址范围合并为最少 CIDR 块。", "Converts a contiguous IPv4 address range into the minimum number of CIDR blocks."), nil, func() {
 		formRowW(c, "起始 IP:", labelWNarrow, func() {
 			if monoField(c, &a.Sub.RangeStart, 0).Grow(1).Placeholder("如 10.0.0.1").Changed() {
 				a.Sub.clearRange()
@@ -290,18 +287,17 @@ func (a *App) subnetRangePanel(c *ui.Context) {
 				}
 			})
 		}
-		hint(c, fmt.Sprintf("将连续 IPv4 范围合并为最少 CIDR 块；单次最多输出 %d 个，超出会报错而不截断。", subnet.DefaultRangeCIDRLimit))
+		hint(c, fmt.Sprintf("单次最多输出 %d 个 CIDR 块，超出会报错而不截断。", subnet.DefaultRangeCIDRLimit))
 	})
 }
 
 func (a *App) subnetRecentPanel(c *ui.Context) {
-	panelHeader(c, tr("subnet.recent.title"), 0, func() {
+	nsSection(c, "history", tr("subnet.recent.title"), fmt.Sprintf(nsLabel("拆分和范围转换会自动记录；网段对比请用「记录关系」。最多保留 %d 条。", "Splits and range conversions are recorded automatically; use Record relation for network comparisons. Keeps up to %d entries."), subnetRecentDisplayMax), func() {
 		pill(c, fmt.Sprintf("%d/%d", len(a.Sub.Recent), subnetRecentDisplayMax), colTextMuted, colSurfaceSubtle, colBorderSoft)
 		quickChip(c, tr("subnet.clear_recent"), len(a.Sub.Recent) == 0 || a.busyNow(), func() { a.clearSubnetRecent() })
 	}, func() {
 		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			button(c, tr("subnet.record_current"), 124, func() { a.subnetRecordCalc() }).Disabled(a.Sub.Info.Network == "")
-			hint(c, fmt.Sprintf("拆分和范围转换会自动记录。网段对比请点「记录关系」。最多保留 %d 条。", subnetRecentDisplayMax))
 		})
 		if a.Sub.RecentErr != "" {
 			note(c, "最近记录读取/保存异常："+a.Sub.RecentErr)

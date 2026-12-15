@@ -237,14 +237,26 @@ func TestMainViewDNSChoice(t *testing.T) {
 	useAdapter(app, "以太网", true, nil, netcfg.DNSConfig{}, netcfg.InterfaceMetric{})
 	app.Form = Form{Mode: formAddressAuto, DNSMode: model.ModeAuto, DNS1: "1.1.1.1"}
 	tt := ui.NewTester(app.MainView, 1020, 620)
-	for _, want := range []string{"自动获取地址", "使用以下地址", "地址保持不变", "自动获取 DNS", "使用以下 DNS", "DNS 保持不变"} {
+	for _, want := range []string{"IP 地址分配", "DNS 服务器", "自动获取", "手动设置", "保持不变"} {
 		if !tt.HasText(want) {
 			t.Errorf("main window lacks %q", want)
 		}
 	}
-	if err := tt.Click("使用以下 DNS"); err != nil {
-		t.Fatal(err)
+	// 地址与 DNS 两组分段控件共用同名文字，按各自标题行的高度定位并真实点击。
+	clickSegment := func(title, label string) {
+		t.Helper()
+		tb, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("main window lacks group title %q", title)
+		}
+		lb, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("main window lacks segment %q", label)
+		}
+		tt.ClickAt(lb.X+lb.W/2, tb.Y+tb.H/2)
+		tt.Frame()
 	}
+	clickSegment("DNS 服务器", "手动设置")
 	if app.Form.DNSMode != model.ModeManual || app.Form.Mode != formAddressAuto {
 		t.Errorf("after 使用以下 DNS: dns %q address %d", app.Form.DNSMode, app.Form.Mode)
 	}
@@ -264,15 +276,13 @@ func TestMainViewDNSChoice(t *testing.T) {
 	if err := app.formError(); err != nil {
 		t.Errorf("formError() with a third-row server = %v", err)
 	}
-	if err := tt.Click("DNS 保持不变"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Frame()
+	clickSegment("DNS 服务器", "保持不变")
 	if app.Form.DNSMode != model.ModeKeep || app.formError() != nil {
 		t.Errorf("after DNS 保持不变: dns %q, error %v", app.Form.DNSMode, app.formError())
 	}
-	if err := tt.Click("地址保持不变"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Frame()
+	clickSegment("IP 地址分配", "保持不变")
 	if app.Form.Mode != formAddressKeep {
 		t.Errorf("after 地址保持不变: address %d", app.Form.Mode)
 	}
@@ -308,7 +318,7 @@ func TestPresetEditorRecordsModesAndMetric(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The DNS radios sit above the lists; the address stays automatic.
-	if err := tt.Click("使用以下 DNS"); err != nil {
+	if err := tt.Click("DNS 设置：手动设置"); err != nil {
 		t.Fatal(err)
 	}
 	if app.Pre.Edit.DNSMode != model.ModeManual || app.Pre.Edit.Mode != formAddressAuto || app.Pre.Draft.InterfaceMetric.Mode != model.ModeAuto {
@@ -392,7 +402,8 @@ func TestLoadInterfaceMetricHeadless(t *testing.T) {
 	app.adoptAdapter(app.currentAdapter())
 	app.Adv.Tab = 3
 	tt := ui.NewTester(app.AdvancedView, 760, 600)
-	for _, want := range []string{"当前实际值:", "未知", "读取当前跃点", "接口跃点数是网卡自身的优先级"} {
+	assertHoverHelp(t, tt, "接口跃点说明", "接口跃点数是网卡自身的优先级")
+	for _, want := range []string{"当前实际值:", "未知", "读取当前跃点", "接口跃点说明"} {
 		if !tt.HasText(want) {
 			t.Errorf("metric page lacks %q: %v", want, tt.Texts())
 		}

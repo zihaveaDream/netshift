@@ -111,6 +111,9 @@ func TestProxyPageReadsBothScopesAndRefreshKeepsHostsDraft(t *testing.T) {
 	}
 	readsAfterLoad := f.reads
 	tt := ui.NewTester(app.SysNetView, 900, 860)
+	assertHoverHelp(t, tt, "Windows 系统代理说明", "WinINet 作用于当前用户", "不保存口令")
+	assertHoverHelp(t, tt, "例外列表说明", "用分号分隔")
+	assertHoverHelp(t, tt, "PAC 文本说明", "WinHTTP 不支持 PAC")
 	for _, want := range []string{
 		"操作账户：DOM\\alice（管理员权限）", "登录会话 DOM\\alice",
 		"用户 WinINet 状态：启用 127.0.0.1:7890", "WinHTTP 状态：启用 corp:3128",

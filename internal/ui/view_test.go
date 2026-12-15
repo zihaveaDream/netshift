@@ -25,81 +25,107 @@ func newTestApp(t *testing.T) *App {
 }
 
 func TestMainViewBuilds(t *testing.T) {
-	app := newTestApp(t)
+	app := newLayoutApp(t)
 	tt := ui.NewTester(app.MainView, 1020, 620)
 	for _, want := range []string{
-		"选择硬件", "网络适配器:", "启用网卡", "禁用网卡", "刷新数据",
-		"真实配置", "常用方案", "草稿差异", "系统设置", "计算机与 MAC 系统设置",
-		"IPv4 与 DNS", "自动获取地址", "使用以下地址",
-		"IP 地址:", "子网掩码:", "默认网关:", "首选 DNS:", "备用 DNS:",
-		"应用配置", "恢复自动获取", "导入配置", "保存当前配置", "高级选项", "工具箱", "DHCP 历史",
-		"智能粘贴…", "放弃全部修改",
+		"以太网", "已连接", "静态 IP", "刷新", "网卡开关", "网卡总览", "计算机与网卡",
+		"当前配置", "回退上次配置", "子网掩码", "默认网关", "首选 DNS", "备用 DNS",
+		"常用方案", "全部方案", "IPv4 与 DNS", "智能粘贴", "高级选项",
+		"IP 地址分配", "DNS 服务器", "自动获取", "手动设置", "保持不变",
+		"IP 地址：", "子网掩码：", "默认网关：", "首选 DNS：", "备用 DNS：",
+		"应用前检测 IP 冲突", "恢复自动获取", "DHCP 历史", "重置", "存为方案", "预览变更",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("main window is missing %q", want)
 		}
 	}
-	// Computer name, workgroup and MAC live in the folded system settings.
-	tt.Scroll(200, 300, 0, 700)
-	tt.Frame()
-	if err := tt.Click("计算机与 MAC 系统设置"); err != nil {
+	if tt.HasText("智能粘贴…") {
+		t.Error("main window still shows the old ellipsis paste label")
+	}
+	// 计算机名、工作组和 MAC 在独立的“计算机与网卡”弹窗中编辑。
+	if err := tt.Click("计算机与网卡"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if !app.work.SystemOpen {
+		t.Fatal("clicking 计算机与网卡 did not open the system dialog")
+	}
 	for _, want := range []string{
-		"计算机信息", "计算机名:", "工作组:", "修改计算机名", "修改工作组",
-		"网卡 MAC 地址管理", "MAC 地址:", "随机生成MAC地址", "还原MAC地址",
+		"计算机与网卡", "计算机名", "工作组", "随机",
+		"MAC 地址", "还原原始 MAC", "随机生成", "预览变更", "重启电脑",
 	} {
 		if !tt.HasText(want) {
-			t.Errorf("expanded system settings are missing %q", want)
+			t.Errorf("system dialog is missing %q", want)
 		}
 	}
 }
 
 func TestRandomMACButton(t *testing.T) {
-	app := newTestApp(t)
-	app.work.SystemOpen = true
+	app := newLayoutApp(t)
+	origFormMAC := app.Form.MAC
 	tt := ui.NewTester(app.MainView, 1020, 620)
-	tt.Scroll(200, 300, 0, 900)
-	tt.Frame()
-	if err := tt.Click("随机生成MAC地址"); err != nil {
+	if err := tt.Click("计算机与网卡"); err != nil {
 		t.Fatal(err)
 	}
-	if app.Form.MAC == "" {
-		t.Fatal("the MAC field stayed empty")
+	tt.Frame()
+	d := &app.work.Devices
+	orig := d.systemMAC
+	if orig == "" {
+		t.Fatal("the system dialog did not load the adapter MAC")
 	}
-	if len(strings.ReplaceAll(app.Form.MAC, "-", "")) != 12 {
-		t.Errorf("generated MAC %q is not 12 hex digits", app.Form.MAC)
+	for i := 0; i < 5 && d.systemMAC == orig; i++ {
+		if err := tt.Click("随机生成"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if d.systemMAC == "" || d.systemMAC == orig {
+		t.Fatalf("the MAC field stayed unchanged: %q", d.systemMAC)
+	}
+	if len(strings.ReplaceAll(d.systemMAC, "-", "")) != 12 {
+		t.Errorf("generated MAC %q is not 12 hex digits", d.systemMAC)
+	}
+	if app.Form.MAC != origFormMAC {
+		t.Errorf("random MAC polluted the main draft: %q", app.Form.MAC)
 	}
 }
 
 func TestRandomComputerNameButton(t *testing.T) {
-	app := newTestApp(t)
-	app.work.SystemOpen = true
+	app := newLayoutApp(t)
+	origFormComputer := app.Form.Computer
 	tt := ui.NewTester(app.MainView, 1020, 620)
-	tt.Scroll(200, 300, 0, 900)
-	tt.Frame()
-	if err := tt.Click("随机生成计算机名"); err != nil {
+	if err := tt.Click("计算机与网卡"); err != nil {
 		t.Fatal(err)
 	}
-	if app.Form.Computer == "" {
+	tt.Frame()
+	d := &app.work.Devices
+	if err := tt.Click("随机"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if d.systemComputer == "" {
 		t.Error("the computer name stayed empty")
+	}
+	if app.Form.Computer != origFormComputer {
+		t.Errorf("random computer name polluted the main draft: %q", app.Form.Computer)
 	}
 }
 
 func TestModeRadioSwitches(t *testing.T) {
-	app := newTestApp(t)
+	app := newLayoutApp(t)
 	app.Form.Mode = 1
 	tt := ui.NewTester(app.MainView, 820, 460)
-	if err := tt.Click("自动获取地址"); err != nil {
-		t.Fatal(err)
-	}
+	ipTitle := bounds(t, tt, "IP 地址分配")
+	auto := bounds(t, tt, "自动获取")
+	tt.ClickAt(auto.X+auto.W/2, ipTitle.Y+ipTitle.H/2)
+	tt.Frame()
 	if app.Form.Mode != 0 {
 		t.Errorf("mode = %d, want 0", app.Form.Mode)
 	}
-	if err := tt.Click("使用以下地址"); err != nil {
-		t.Fatal(err)
-	}
+	ipTitle = bounds(t, tt, "IP 地址分配")
+	manual := bounds(t, tt, "手动设置")
+	tt.ClickAt(manual.X+manual.W/2, ipTitle.Y+ipTitle.H/2)
+	tt.Frame()
 	if app.Form.Mode != 1 {
 		t.Errorf("mode = %d, want 1", app.Form.Mode)
 	}
@@ -135,7 +161,8 @@ func TestAdvancedViewTabs(t *testing.T) {
 	}
 	app.Adv.Tab = 1
 	tt.Frame()
-	if !tt.HasText("第一个网关写入主界面") {
+	assertHoverHelp(t, tt, "网关地址列表说明", "第一个网关写入主界面")
+	if !tt.HasText("网关地址列表") {
 		t.Errorf("gateway page not shown, texts: %v", tt.Texts())
 	}
 	app.Adv.Tab = 3
@@ -262,10 +289,20 @@ func TestInheritFromLocation(t *testing.T) {
 func TestToolboxView(t *testing.T) {
 	app := newTestApp(t)
 	tt := ui.NewTester(app.ToolboxView, 480, 560)
-	for _, want := range []string{"C网群Ping器", "网络连通性诊断", "子网掩码计算器", "内网分流路由", "DHCP 历史记录", "代理与 Hosts 管理", "操作日志", "打开网络连接", "关于"} {
+	for _, want := range []string{
+		"C网群Ping器", "网络连通性诊断", "网卡总览", "子网掩码计算器", "打开网络连接",
+		"内网分流路由", "DHCP 历史记录", "网络环境", "配置历史与恢复", "备份与导入",
+		"代理与 Hosts 管理", "IPv6 地址与 DNS", "外观与窗口", "操作日志",
+	} {
 		if !tt.HasText(want) {
 			t.Errorf("toolbox is missing %q", want)
 		}
+	}
+	if _, ok := tt.Find("关于"); ok {
+		t.Error("toolbox should not show the About entry")
+	}
+	if _, ok := tt.Find("关于说明"); ok {
+		t.Error("toolbox should not show the About help button")
 	}
 }
 
@@ -565,19 +602,36 @@ func TestVirtualAdaptersHiddenByDefault(t *testing.T) {
 // virtual adapter behind the physical one, and the next click hides it again,
 // moving the selection back to a physical adapter.
 func TestVirtualVPNSwitchDialogFlow(t *testing.T) {
-	app := newTestApp(t)
+	app := newLayoutApp(t)
 	vm := syntheticAdapter("VMware Network Adapter VMnet8", "192.168.56.1", "000C29AABBCC", netcfg.CategoryVirtual)
 	eth := syntheticAdapter("以太网", "192.168.1.10", "AABBCCDDEEFF", netcfg.CategoryEthernet)
 	useAdapters(app, []netcfg.Adapter{vm, eth})
 	tt := ui.NewTester(app.MainView, 900, 620)
 
+	openPicker := func() {
+		t.Helper()
+		name := app.currentAdapter().Name
+		if err := tt.Click(name); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !app.work.AdaptersOpen {
+			t.Fatalf("clicking %q did not open the adapter picker", name)
+		}
+	}
+
+	// 虚拟/VPN 开关在选择网卡弹窗里；点击网卡名打开选择器。
+	openPicker()
 	if err := tt.Click(app.virtualToggleButtonLabel()); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.work.AdaptersOpen {
+		t.Error("the adapter picker did not close before the confirmation")
 	}
 	if !app.ConfirmShowVirtual {
 		t.Fatal("clicking the switch did not ask before showing the adapters")
 	}
-	tt.Frame()
 	if !tt.HasText("获取并显示") || !tt.HasText("保持屏蔽") {
 		t.Fatalf("the confirmation dialog is not shown: %v", tt.Texts())
 	}
@@ -585,6 +639,7 @@ func TestVirtualVPNSwitchDialogFlow(t *testing.T) {
 	if err := tt.Click("保持屏蔽"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
 	if app.ConfirmShowVirtual || app.ShowVirtualVPN {
 		t.Error("保持屏蔽 must close the dialog and leave the list alone")
 	}
@@ -592,6 +647,7 @@ func TestVirtualVPNSwitchDialogFlow(t *testing.T) {
 		t.Errorf("keeping the filter changed the list: %+v", app.adapters)
 	}
 
+	openPicker()
 	if err := tt.Click(app.virtualToggleButtonLabel()); err != nil {
 		t.Fatal(err)
 	}
@@ -599,6 +655,7 @@ func TestVirtualVPNSwitchDialogFlow(t *testing.T) {
 	if err := tt.Click("获取并显示"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
 	if !app.ShowVirtualVPN {
 		t.Fatal("获取并显示 did not show the virtual/VPN adapters")
 	}
@@ -609,15 +666,23 @@ func TestVirtualVPNSwitchDialogFlow(t *testing.T) {
 		t.Errorf("status = %q", got)
 	}
 
-	// Select the virtual adapter, then hide it again with one click.
-	app.selectAdapterByLabel(app.adapters[1].Label())
+	// 在选择网卡弹窗中切换到虚拟网卡，再打开选择器一键屏蔽。
+	openPicker()
+	if err := tt.Click("切换"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
+	if app.work.AdaptersOpen {
+		t.Error("the adapter picker stayed open after switching")
+	}
 	if app.adapter != vm.Name {
 		t.Fatalf("selected adapter = %q, want the virtual one", app.adapter)
 	}
+	openPicker()
 	if err := tt.Click("屏蔽虚拟/VPN"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
 	if app.ShowVirtualVPN || len(app.adapters) != 1 || app.adapter != "以太网" {
 		t.Errorf("hiding did not fall back to the physical adapter: shown=%v adapter=%q list=%+v",
 			app.ShowVirtualVPN, app.adapter, app.adapters)
@@ -688,7 +753,7 @@ func TestPresetsChineseNamesAndSearch(t *testing.T) {
 		{Name: "上海机房-核心网", Location: "上海机房", IPv4: []string{"10.20.30.40"}, Masks: []string{"255.255.252.0"}, Usage: 7},
 	}
 	tt := ui.NewTester(app.PresetsView, 760, 560)
-	for _, want := range []string{"北京总部-办公", "北京总部 · 192.168.1.10", "上海机房-核心网", "上海机房 · 10.20.30.40"} {
+	for _, want := range []string{"北京总部-办公", "北京总部  192.168.1.10", "上海机房-核心网", "上海机房  10.20.30.40"} {
 		if !tt.HasText(want) {
 			t.Errorf("presets list is missing %q: %v", want, tt.Texts())
 		}
@@ -1061,7 +1126,7 @@ func TestDHCPHistoryLimitChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("已记录 90 条 · 无限制") {
+	if !tt.HasText("已记录 90 条（无限制）") {
 		t.Errorf("badge = %v", tt.Texts())
 	}
 	loaded, _ = app.store.LoadDHCPHistory()
@@ -1267,37 +1332,55 @@ func TestDHCPHistoryLoadedOnStartup(t *testing.T) {
 }
 
 // TestMainViewHistoryChipFits checks the IPv4 panel keeps its full title next
-// to 回退上次 while DHCP 历史 sits cleanly left of 检测冲突 on the conflict row
-// with no overlap or overflow.
+// to 智能粘贴 and 高级选项 while 应用前检测 IP 冲突、恢复自动获取 and DHCP 历史 fit
+// on the small-actions row without overlap or overflow.
 func TestMainViewHistoryChipFits(t *testing.T) {
-	app := newTestApp(t)
+	app := newLayoutApp(t)
 	for i := 0; i < 3; i++ {
 		app.dhcpHistory.Record(model.DHCPHistoryEntry{Adapter: "以太网", IP: "10.0.0." + strconv.Itoa(i)}, true)
 	}
 	tt := ui.NewTester(app.MainView, 1020, 620)
 	title := bounds(t, tt, "IPv4 与 DNS")
-	rollback := bounds(t, tt, "回退上次")
-	precheck := bounds(t, tt, "应用前预检 IP 冲突")
+	paste := bounds(t, tt, "智能粘贴")
+	advanced := bounds(t, tt, "高级选项")
+	live := bounds(t, tt, "当前配置")
+	rollback := bounds(t, tt, "回退上次配置")
+	precheck := bounds(t, tt, "应用前检测 IP 冲突")
 	hist := bounds(t, tt, "DHCP 历史 (3)")
 	detect := bounds(t, tt, "检测冲突")
-	if rollback.X <= title.X || !nearly(title.Y+title.H/2, rollback.Y+rollback.H/2) {
-		t.Errorf("title strip off-line: title %v rollback %v", title, rollback)
+	if !nearly(title.Y+title.H/2, paste.Y+paste.H/2) || !nearly(title.Y+title.H/2, advanced.Y+advanced.H/2) {
+		t.Errorf("title strip off-line: title %v paste %v advanced %v", title, paste, advanced)
 	}
-	if title.X+title.W > rollback.X {
-		t.Errorf("title overlaps 回退上次: %v vs %v", title, rollback)
+	if paste.X <= title.X || advanced.X <= paste.X {
+		t.Errorf("title strip out of order: title %v paste %v advanced %v", title, paste, advanced)
 	}
-	if hist.X <= precheck.X || detect.X <= hist.X {
-		t.Errorf("conflict row out of order: precheck %v hist %v detect %v", precheck, hist, detect)
+	if title.X+title.W > paste.X || paste.X+paste.W > advanced.X {
+		t.Errorf("title strip overlaps: title %v paste %v advanced %v", title, paste, advanced)
 	}
-	if !nearly(hist.Y+hist.H/2, precheck.Y+precheck.H/2) || !nearly(hist.Y+hist.H/2, detect.Y+detect.H/2) {
-		t.Errorf("DHCP 历史 is not on the conflict row: precheck %v hist %v detect %v", precheck, hist, detect)
+	if !nearly(live.Y+live.H/2, rollback.Y+rollback.H/2) || rollback.X <= live.X {
+		t.Errorf("live header off-line: live %v rollback %v", live, rollback)
 	}
-	panelRight := title.X - 13 + 382
-	if detect.X+detect.W > panelRight || rollback.X+rollback.W > panelRight {
-		t.Errorf("chips exceed panel right edge %v: rollback %v detect %v", panelRight, rollback, detect)
+	if rollback.X+rollback.W > 16+405 {
+		t.Errorf("rollback chip exceeds left column: rollback %v", rollback)
 	}
-	if hist.X+hist.W > detect.X {
-		t.Errorf("the history chip overlaps 检测冲突: %v vs %v", hist, detect)
+	restore := bounds(t, tt, "恢复自动获取")
+	if !nearly(hist.Y+hist.H/2, precheck.Y+precheck.H/2) || !nearly(hist.Y+hist.H/2, restore.Y+restore.H/2) {
+		t.Errorf("DHCP 历史 is not on the small-actions row: precheck %v restore %v hist %v", precheck, restore, hist)
+	}
+	if restore.X <= precheck.X || hist.X <= restore.X {
+		t.Errorf("small-actions row out of order: precheck %v restore %v hist %v", precheck, restore, hist)
+	}
+	if precheck.X+precheck.W > restore.X || restore.X+restore.W > hist.X {
+		t.Errorf("small-actions row overlaps: precheck %v restore %v hist %v", precheck, restore, hist)
+	}
+	panelRight := float32(16 + 405 + 12 + 571)
+	for _, r := range []ui.Rect{advanced, hist, detect} {
+		if r.X+r.W > panelRight {
+			t.Errorf("control exceeds panel right edge %v: %v", panelRight, r)
+		}
+	}
+	if detect.Y >= precheck.Y {
+		t.Errorf("检测冲突 is not on the IP row above the small-actions row: detect %v precheck %v", detect, precheck)
 	}
 }
 
@@ -1407,10 +1490,11 @@ func TestRouteViewMultiTargetRenders(t *testing.T) {
 	}
 	app.computeRoute()
 	tt := ui.NewTester(app.RouteView, 900, 760)
-	for _, want := range []string{"勾选需要走内网的网段（支持同时多选，如 10 段 + 172.16 段）：", "已选 3 个网段", "清空已选",
+	assertHoverHelp(t, tt, "分流设置说明", "勾选需要走内网的网段", "支持同时多选", "自动跳过当前网卡直连的网段")
+	for _, want := range []string{"已选 3 个网段", "清空已选",
 		"10.0.0.0/8 (255.0.0.0)", "172.16.0.0/12 (255.240.0.0)", "192.168.0.0/16 (255.255.0.0)", "192.168.1.0/24 (255.255.255.0)",
 		"添加网段:", "+ 添加", "下一跳网关:", "#1", "#2", "#3", "10.0.0.0/8", "172.16.0.0/12", "192.168.1.0/24",
-		"直连 · 跳过添加", "移除", "重启后保留这些静态路由（route add … -p）",
+		"直连，跳过添加", "移除", "重启后保留这些静态路由（route add … -p）",
 		"> route delete 0.0.0.0 mask 0.0.0.0 192.168.1.1",
 		"> route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12",
 		"> route add 172.16.0.0 mask 255.240.0.0 192.168.1.1 if 12",
@@ -1422,7 +1506,7 @@ func TestRouteViewMultiTargetRenders(t *testing.T) {
 	// Only one 直连 badge, for the adapter's own network.
 	count := 0
 	for _, s := range tt.Texts() {
-		if s == "直连 · 跳过添加" {
+		if s == "直连，跳过添加" {
 			count++
 		}
 	}

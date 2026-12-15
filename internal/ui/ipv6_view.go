@@ -21,7 +21,7 @@ func (a *App) IPv6View(c *ui.Context) {
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
-				a.ipv6InfoPanel(c, locked)
+				a.ipv6InfoPanel(c)
 				a.ipv6AddressPanel(c, locked)
 				a.ipv6DNSPanel(c, locked)
 				a.ipv6PreviewPanel(c)
@@ -38,7 +38,7 @@ func (a *App) IPv6View(c *ui.Context) {
 	})
 	if st.Confirm && st.Preview != nil {
 		res := ui.AlertDialog(c, &st.Confirm, "确认应用 IPv6 变更",
-			fmt.Sprintf("将修改所选网卡的手动 IPv6 地址或 DNS：\n\n%s\n\n· 只修改上面列出的手动地址和 IPv6 DNS；链路本地与自动地址保持不变，不会关闭 IPv6。\n· 修改前会先把修改前状态写入数据目录 ipv6_restore 的恢复记录并回读校验；写入后会回读验证，失败时按恢复记录回滚。\n\n确定应用吗？", ipv6PlanLines(st.Preview)),
+			fmt.Sprintf("将修改所选网卡的手动 IPv6 地址或 DNS：\n\n%s\n\n- 只修改上面列出的手动地址和 IPv6 DNS；链路本地与自动地址保持不变，不会关闭 IPv6。\n- 修改前会先把修改前状态写入数据目录 ipv6_restore 的恢复记录并回读校验；写入后会回读验证，失败时按恢复记录回滚。\n\n确定应用吗？", ipv6PlanLines(st.Preview)),
 			"取消", "确认应用")
 		switch res {
 		case 1:
@@ -61,9 +61,9 @@ func (a *App) ipv6RenderInitial() {
 	}
 }
 
-func (a *App) ipv6InfoPanel(c *ui.Context, locked bool) {
+func (a *App) ipv6InfoPanel(c *ui.Context) {
 	st := &a.IPv6
-	panelHeader(c, tr("v6.info"), 0, func() {
+	nsSection(c, "monitor", tr("v6.info"), nsLabel("这里显示所选网卡的 IPv6 地址、网关与 DNS 来源，不进行任何主动探测，也不会关闭 IPv6。确认前只编辑草稿。", "IPv6 addresses, gateway and DNS source of the selected interface; no active probes, IPv6 shutdown or configuration changes before confirmation."), func() {
 		if st.Loaded {
 			pill(c, fmt.Sprintf("%d 个地址", len(st.State.Addresses)), colInfo, colInfoBg, colInfoBorder)
 			dnsFg, dnsBg, dnsBorder := colTextMuted, colSurfaceSubtle, colBorderSoft
@@ -72,7 +72,6 @@ func (a *App) ipv6InfoPanel(c *ui.Context, locked bool) {
 			}
 			pill(c, "DNS 来源："+st.State.DNS.StateLabel(), dnsFg, dnsBg, dnsBorder)
 		}
-		quickChip(c, tr("v6.reload"), locked, a.ipv6Refresh)
 	}, func() {
 		row := func(label, value string) {
 			ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
@@ -106,14 +105,13 @@ func (a *App) ipv6InfoPanel(c *ui.Context, locked bool) {
 		if !st.State.DNS.Known() {
 			hint(c, "DNS 来源未知：读取不到自动或手动的来源标签，无法保存 DNS 的恢复记录，因此不会修改 DNS；增删手动地址不受影响。")
 		}
-		hint(c, "只读显示本机所选接口的 IPv6 信息，不进行任何主动探测，也不会关闭 IPv6。")
 		note(c, st.ReadErr)
 	})
 }
 
 func (a *App) ipv6AddressPanel(c *ui.Context, locked bool) {
 	st := &a.IPv6
-	panel(c, "IPv6 地址（只增删你明确选中的手动地址）", 0, func() {
+	nsSection(c, "network", "IPv6 地址", nsLabel("只增删你明确选中的手动地址；链路本地、路由器通告、DHCPv6、链路层自动、随机与来源未知的地址一律保留。仅支持全局单播或唯一本地（ULA）地址，前缀 1~128；IPv4 由主界面管理。", "Only explicitly selected manual addresses are added or removed; link-local, router-advertised, DHCPv6, link-layer automatic, random and unknown-origin addresses are kept. Only global unicast or unique local (ULA) addresses with prefix 1~128 are supported; IPv4 is managed in the main window."), nil, func() {
 		ui.Row(c).Height(24).PaddingX(4).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "地址 / 前缀").Width(210).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
 			ui.Text(c, "作用域").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
@@ -148,7 +146,6 @@ func (a *App) ipv6AddressPanel(c *ui.Context, locked bool) {
 				})
 			})
 		}
-		hint(c, "链路本地、路由器通告、DHCPv6、链路层自动、随机与来源未知的地址一律保留：既不会删除，也不会被改动。")
 		ui.Divider(c)
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tr("v6.address")).Width(localeWidth(120, 136)).FontSize(bodySize).TextColor(colLabel).SingleLine()
@@ -171,13 +168,12 @@ func (a *App) ipv6AddressPanel(c *ui.Context, locked bool) {
 			})
 		}
 		note(c, st.DraftErr)
-		hint(c, "仅支持全局单播或唯一本地（ULA）地址，前缀 1~128；IPv4 由主界面管理，这里不会改动。")
 	})
 }
 
 func (a *App) ipv6DNSPanel(c *ui.Context, locked bool) {
 	st := &a.IPv6
-	panel(c, "IPv6 DNS（保持 / 自动 / 手动）", 0, func() {
+	nsSection(c, "globe", "IPv6 DNS", nsLabel("保持不改动当前 DNS；自动把 IPv6 DNS 交回 DHCP / 路由器通告提供（netsh source=dhcp）；手动按输入顺序写入 DNS 列表，至少一个，不接受 IPv4、链路本地或组播地址。", "Keep leaves DNS unchanged; Auto returns IPv6 DNS to DHCP/router advertisements (netsh source=dhcp); Manual writes the DNS list in input order, requires at least one entry and rejects IPv4, link-local or multicast addresses."), nil, func() {
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "DNS 模式:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			ui.Select(c, &st.DNSChoice, ipv6DNSChoices).Width(240).Height(rowH - 2).FontSize(hintSize)
@@ -191,11 +187,6 @@ func (a *App) ipv6DNSPanel(c *ui.Context, locked bool) {
 				ui.Text(c, "DNS 服务器:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 				monoField(c, &st.DNSServers, 0).Grow(1).Placeholder("IPv6 地址，逗号或空格分隔，如 2001:db8::53, fd00::53").Disabled(locked)
 			})
-			hint(c, "手动：按输入顺序写入 IPv6 DNS 列表，至少一个；不接受 IPv4、链路本地或组播地址。")
-		case ipv6DNSAutoChoice:
-			hint(c, "自动：把 IPv6 DNS 交回 DHCP / 路由器通告提供（netsh source=dhcp），本地不再保留手动列表。")
-		default:
-			hint(c, "保持：不改动当前 IPv6 DNS。")
 		}
 		hint(c, "修改草稿后需要重新「预览变更」；草稿与预览不一致时不会写入。")
 	})
@@ -203,7 +194,7 @@ func (a *App) ipv6DNSPanel(c *ui.Context, locked bool) {
 
 func (a *App) ipv6PreviewPanel(c *ui.Context) {
 	st := &a.IPv6
-	panelHeader(c, "变更预览与结果", 0, func() {
+	nsSection(c, "shield", "变更预览与结果", nsLabel("列出待执行步骤、恢复记录路径与上次执行结果；执行后会逐条回读验证，失败时按恢复记录回滚。", "Lists pending steps, restore record path and last result; execution reads back each change and rolls back from the restore record on failure."), func() {
 		if st.Preview != nil {
 			pill(c, fmt.Sprintf("%d 项待确认", len(st.Preview.Steps)), colWarn, colWarnBg, colWarnBorder)
 		}
@@ -212,7 +203,7 @@ func (a *App) ipv6PreviewPanel(c *ui.Context) {
 		}
 	}, func() {
 		if st.Preview == nil {
-			hint(c, "尚未预览：选择要增删的手动地址或 DNS 模式后点「预览变更」。预览不会写入；确认对话框确认后才会保存恢复记录并写入。")
+			hint(c, "尚未预览。预览不会写入；确认对话框确认后才保存恢复记录并写入。")
 		} else {
 			ui.Scroll(c).Height(112).Background(colCodeBg).Radius(ctrlRadius).Padding(8).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
@@ -221,7 +212,7 @@ func (a *App) ipv6PreviewPanel(c *ui.Context) {
 					}
 				})
 			})
-			hint(c, "以上仅为预览，尚未写入任何配置；点「确认并应用」并在对话框中确认后才会写入。")
+			hint(c, "以上仅为预览，尚未写入任何配置；确认后才会写入。")
 		}
 		if st.RecordPath != "" {
 			hint(c, "最近一次恢复记录："+st.RecordPath)
@@ -230,7 +221,7 @@ func (a *App) ipv6PreviewPanel(c *ui.Context) {
 			hint(c, "上次结果："+st.LastNotice)
 		}
 		for _, line := range st.Report {
-			hint(c, "· "+line)
+			hint(c, "- "+line)
 		}
 		note(c, st.LastErr)
 	})

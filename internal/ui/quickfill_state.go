@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"netshift/internal/model"
 	"netshift/internal/store"
@@ -17,12 +18,14 @@ type quickFillState struct {
 	Prefs  store.QuickFillPrefs
 	Err    string
 
-	MaskInput   string
-	DNSInput    string
-	MaskEditing string
-	DNSEditing  string
-	MaskErr     string
-	DNSErr      string
+	MaskInput     string
+	DNSInput      string
+	MaskNameInput string
+	DNSNameInput  string
+	MaskEditing   string
+	DNSEditing    string
+	MaskErr       string
+	DNSErr        string
 
 	Load func() (store.QuickFillPrefs, error)
 	Save func(store.QuickFillPrefs) error
@@ -89,6 +92,184 @@ func quickFillMaskText(mask string) string {
 
 func quickFillDNSText(entry string) string {
 	return strings.Join(quickFillDNSServers(entry), ", ")
+}
+
+// quickFillMaskDisplayName 返回掩码的自定义显示名称，没有时按内置或默认标签显示。
+func quickFillMaskDisplayName(prefs store.QuickFillPrefs, mask string) string {
+	if name := strings.TrimSpace(prefs.MaskNames[mask]); name != "" {
+		return name
+	}
+	for _, preset := range quickFillBuiltinMasks {
+		if preset.Mask == mask {
+			return preset.Label
+		}
+	}
+	return quickFillMaskLabel(mask)
+}
+
+// quickFillDNSDisplayName 返回 DNS 条目的自定义显示名称，没有时按内置或默认标签显示。
+func quickFillDNSDisplayName(prefs store.QuickFillPrefs, entry string) string {
+	if name := strings.TrimSpace(prefs.DNSNames[entry]); name != "" {
+		return name
+	}
+	for _, preset := range quickFillBuiltinDNS {
+		if preset.Entry == entry {
+			switch preset.Label {
+			case "阿里DNS":
+				return nsLabel("阿里 DNS", "AliDNS")
+			}
+			return preset.Label
+		}
+	}
+	return quickFillDNSLabel(entry)
+}
+
+// validateQuickFillName 允许留空（使用默认标签），非空时限制长度和控制字符。
+func validateQuickFillName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(name, "\r\n\t") || utf8.RuneCountInString(name) > store.QuickFillMaxNameLen {
+		return "", fmt.Errorf(nsLabel("显示名称最多 %d 个字符且不能包含控制字符", "Display name can be at most %d characters and cannot contain control characters"), store.QuickFillMaxNameLen)
+	}
+	return name, nil
+}
+
+// quickFillNameTaken 检查同一类快填中是否已有条目使用该显示名称（忽略大小写）。
+func (a *App) quickFillNameTaken(dns bool, name, exclude string) bool {
+	if name == "" {
+		return false
+	}
+	prefs := a.work.Quick.Prefs
+	seen := map[string]bool{}
+	taken := false
+	check := func(key string) {
+		if taken || key == "" || key == exclude || seen[key] {
+			return
+		}
+		seen[key] = true
+		display := quickFillMaskDisplayName(prefs, key)
+		if dns {
+			display = quickFillDNSDisplayName(prefs, key)
+		}
+		if strings.EqualFold(display, name) {
+			taken = true
+		}
+	}
+	if dns {
+		for _, preset := range quickFillBuiltinDNS {
+			check(preset.Entry)
+		}
+		for _, entry := range prefs.CustomDNS {
+			check(entry)
+		}
+		for _, entry := range prefs.RecentDNS {
+			check(entry)
+		}
+	} else {
+		for _, preset := range quickFillBuiltinMasks {
+			check(preset.Mask)
+		}
+		for _, mask := range prefs.CustomMasks {
+			check(mask)
+		}
+		for _, mask := range prefs.RecentMasks {
+			check(mask)
+		}
+	}
+	return taken
+}
+
+func quickFillMaskBuiltin(mask string) bool {
+	for _, preset := range quickFillBuiltinMasks {
+		if preset.Mask == mask {
+			return true
+		}
+	}
+	return false
+}
+
+func quickFillDNSBuiltin(entry string) bool {
+	for _, preset := range quickFillBuiltinDNS {
+		if preset.Entry == entry {
+			return true
+		}
+	}
+	return false
+}
+
+func quickFillMaskNameReferenced(prefs store.QuickFillPrefs, mask string) bool {
+	if quickFillMaskBuiltin(mask) {
+		return true
+	}
+	for _, v := range prefs.CustomMasks {
+		if v == mask {
+			return true
+		}
+	}
+	for _, v := range prefs.RecentMasks {
+		if v == mask {
+			return true
+		}
+	}
+	return false
+}
+
+func quickFillDNSNameReferenced(prefs store.QuickFillPrefs, entry string) bool {
+	if quickFillDNSBuiltin(entry) {
+		return true
+	}
+	for _, v := range prefs.CustomDNS {
+		if v == entry {
+			return true
+		}
+	}
+	for _, v := range prefs.RecentDNS {
+		if v == entry {
+			return true
+		}
+	}
+	return false
+}
+
+func setQuickFillName(names *map[string]string, key, name string) {
+	if name == "" {
+		if *names != nil {
+			delete(*names, key)
+			if len(*names) == 0 {
+				*names = nil
+			}
+		}
+		return
+	}
+	if *names == nil {
+		*names = map[string]string{}
+	}
+	(*names)[key] = name
+}
+
+// pruneQuickFillNames 清理已经不再被内置、自定义或最近列表引用的名称。
+func pruneQuickFillMaskNames(prefs *store.QuickFillPrefs) {
+	for key := range prefs.MaskNames {
+		if !quickFillMaskNameReferenced(*prefs, key) {
+			delete(prefs.MaskNames, key)
+		}
+	}
+	if len(prefs.MaskNames) == 0 {
+		prefs.MaskNames = nil
+	}
+}
+
+func pruneQuickFillDNSNames(prefs *store.QuickFillPrefs) {
+	for key := range prefs.DNSNames {
+		if !quickFillDNSNameReferenced(*prefs, key) {
+			delete(prefs.DNSNames, key)
+		}
+	}
+	if len(prefs.DNSNames) == 0 {
+		prefs.DNSNames = nil
+	}
 }
 
 func parseQuickFillMaskInput(raw string) (string, error) {
@@ -191,11 +372,11 @@ func (a *App) persistQuickFill(next store.QuickFillPrefs) error {
 
 func (a *App) saveQuickFill(next store.QuickFillPrefs, okMsg string) bool {
 	if err := a.persistQuickFill(next); err != nil {
-		a.setStatus("✗ 快填偏好保存失败：" + err.Error())
+		a.setActionStatus("quickfill", nsLabel("管理快填", "Quick fills"), "✗ 快填偏好保存失败："+err.Error())
 		return false
 	}
 	if okMsg != "" {
-		a.setStatus(okMsg)
+		a.setActionStatus("quickfill", nsLabel("管理快填", "Quick fills"), okMsg)
 	}
 	return true
 }
@@ -258,7 +439,13 @@ func (a *App) quickFillAddMask() bool {
 	mask, err := parseQuickFillMaskInput(a.work.Quick.MaskInput)
 	if err != nil {
 		a.work.Quick.MaskErr = err.Error()
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ "+err.Error())
+		return false
+	}
+	name, err := validateQuickFillName(a.work.Quick.MaskNameInput)
+	if err != nil {
+		a.work.Quick.MaskErr = err.Error()
+		a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ "+err.Error())
 		return false
 	}
 	next := a.work.Quick.Prefs.Clone()
@@ -268,7 +455,7 @@ func (a *App) quickFillAddMask() bool {
 		for i, v := range next.CustomMasks {
 			if v == mask && v != editing {
 				a.work.Quick.MaskErr = "该掩码已在自定义列表中"
-				a.setStatus("✗ 该掩码已在自定义列表中")
+				a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ 该掩码已在自定义列表中")
 				return false
 			}
 			if v == editing {
@@ -278,21 +465,34 @@ func (a *App) quickFillAddMask() bool {
 		}
 		if !found {
 			a.work.Quick.MaskErr = "正在编辑的掩码已不存在"
-			a.setStatus("✗ 正在编辑的掩码已不存在")
+			a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ 正在编辑的掩码已不存在")
 			return false
 		}
 	} else {
 		if containsQuickFill(next.CustomMasks, mask) {
 			a.work.Quick.MaskErr = "该掩码已在自定义列表中"
-			a.setStatus("✗ 该掩码已在自定义列表中")
+			a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ 该掩码已在自定义列表中")
 			return false
 		}
 		if len(next.CustomMasks) >= store.QuickFillMaxCustom {
 			a.work.Quick.MaskErr = fmt.Sprintf("自定义掩码最多 %d 个，请先删除不用的条目", store.QuickFillMaxCustom)
-			a.setStatus("✗ " + a.work.Quick.MaskErr)
+			a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ "+a.work.Quick.MaskErr)
 			return false
 		}
 		next.CustomMasks = append(next.CustomMasks, mask)
+	}
+	if a.quickFillNameTaken(false, name, editing) {
+		a.work.Quick.MaskErr = nsLabel("该显示名称已被使用，请换一个", "That display name is already in use")
+		a.setActionStatus("quickfill", nsLabel("自定义掩码", "Custom mask"), "✗ "+a.work.Quick.MaskErr)
+		return false
+	}
+	if editing != "" && editing != mask && !quickFillMaskBuiltin(editing) {
+		setQuickFillName(&next.MaskNames, editing, "")
+	}
+	if name != "" {
+		setQuickFillName(&next.MaskNames, mask, name)
+	} else if editing == mask {
+		setQuickFillName(&next.MaskNames, mask, "")
 	}
 	next.Normalize()
 	msg := "✓ 已添加自定义掩码 " + mask
@@ -303,6 +503,7 @@ func (a *App) quickFillAddMask() bool {
 		return false
 	}
 	a.work.Quick.MaskInput = ""
+	a.work.Quick.MaskNameInput = ""
 	a.work.Quick.MaskEditing = ""
 	a.work.Quick.MaskErr = ""
 	return true
@@ -311,6 +512,7 @@ func (a *App) quickFillAddMask() bool {
 func (a *App) quickFillEditMask(mask string) {
 	a.work.Quick.MaskEditing = mask
 	a.work.Quick.MaskInput = mask
+	a.work.Quick.MaskNameInput = a.work.Quick.Prefs.MaskNames[mask]
 	a.work.Quick.MaskErr = ""
 	a.setStatus("已载入自定义掩码 " + mask + "，修改后点击「保存修改」")
 }
@@ -318,6 +520,7 @@ func (a *App) quickFillEditMask(mask string) {
 func (a *App) quickFillCancelMaskEdit() {
 	a.work.Quick.MaskEditing = ""
 	a.work.Quick.MaskInput = ""
+	a.work.Quick.MaskNameInput = ""
 	a.work.Quick.MaskErr = ""
 }
 
@@ -329,6 +532,11 @@ func (a *App) quickFillDeleteMask(mask string) bool {
 		return false
 	}
 	next.CustomMasks = list
+	if quickFillMaskBuiltin(mask) {
+		pruneQuickFillMaskNames(&next)
+	} else {
+		setQuickFillName(&next.MaskNames, mask, "")
+	}
 	if !a.saveQuickFill(next, "✓ 已删除自定义掩码 "+mask) {
 		return false
 	}
@@ -343,7 +551,13 @@ func (a *App) quickFillAddDNS() bool {
 	entry, err := parseQuickFillDNSInput(a.work.Quick.DNSInput)
 	if err != nil {
 		a.work.Quick.DNSErr = err.Error()
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ "+err.Error())
+		return false
+	}
+	name, err := validateQuickFillName(a.work.Quick.DNSNameInput)
+	if err != nil {
+		a.work.Quick.DNSErr = err.Error()
+		a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ "+err.Error())
 		return false
 	}
 	next := a.work.Quick.Prefs.Clone()
@@ -353,7 +567,7 @@ func (a *App) quickFillAddDNS() bool {
 		for i, v := range next.CustomDNS {
 			if v == entry && v != editing {
 				a.work.Quick.DNSErr = "该 DNS 组合已在自定义列表中"
-				a.setStatus("✗ 该 DNS 组合已在自定义列表中")
+				a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ 该 DNS 组合已在自定义列表中")
 				return false
 			}
 			if v == editing {
@@ -363,21 +577,34 @@ func (a *App) quickFillAddDNS() bool {
 		}
 		if !found {
 			a.work.Quick.DNSErr = "正在编辑的 DNS 条目已不存在"
-			a.setStatus("✗ 正在编辑的 DNS 条目已不存在")
+			a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ 正在编辑的 DNS 条目已不存在")
 			return false
 		}
 	} else {
 		if containsQuickFill(next.CustomDNS, entry) {
 			a.work.Quick.DNSErr = "该 DNS 组合已在自定义列表中"
-			a.setStatus("✗ 该 DNS 组合已在自定义列表中")
+			a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ 该 DNS 组合已在自定义列表中")
 			return false
 		}
 		if len(next.CustomDNS) >= store.QuickFillMaxCustom {
 			a.work.Quick.DNSErr = fmt.Sprintf("自定义 DNS 最多 %d 条，请先删除不用的条目", store.QuickFillMaxCustom)
-			a.setStatus("✗ " + a.work.Quick.DNSErr)
+			a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ "+a.work.Quick.DNSErr)
 			return false
 		}
 		next.CustomDNS = append(next.CustomDNS, entry)
+	}
+	if a.quickFillNameTaken(true, name, editing) {
+		a.work.Quick.DNSErr = nsLabel("该显示名称已被使用，请换一个", "That display name is already in use")
+		a.setActionStatus("quickfill", nsLabel("自定义 DNS", "Custom DNS"), "✗ "+a.work.Quick.DNSErr)
+		return false
+	}
+	if editing != "" && editing != entry && !quickFillDNSBuiltin(editing) {
+		setQuickFillName(&next.DNSNames, editing, "")
+	}
+	if name != "" {
+		setQuickFillName(&next.DNSNames, entry, name)
+	} else if editing == entry {
+		setQuickFillName(&next.DNSNames, entry, "")
 	}
 	next.Normalize()
 	msg := "✓ 已添加自定义 DNS " + quickFillDNSText(entry)
@@ -388,6 +615,7 @@ func (a *App) quickFillAddDNS() bool {
 		return false
 	}
 	a.work.Quick.DNSInput = ""
+	a.work.Quick.DNSNameInput = ""
 	a.work.Quick.DNSEditing = ""
 	a.work.Quick.DNSErr = ""
 	return true
@@ -396,6 +624,7 @@ func (a *App) quickFillAddDNS() bool {
 func (a *App) quickFillEditDNS(entry string) {
 	a.work.Quick.DNSEditing = entry
 	a.work.Quick.DNSInput = quickFillDNSText(entry)
+	a.work.Quick.DNSNameInput = a.work.Quick.Prefs.DNSNames[entry]
 	a.work.Quick.DNSErr = ""
 	a.setStatus("已载入自定义 DNS，修改后点击「保存修改」")
 }
@@ -403,6 +632,7 @@ func (a *App) quickFillEditDNS(entry string) {
 func (a *App) quickFillCancelDNSEdit() {
 	a.work.Quick.DNSEditing = ""
 	a.work.Quick.DNSInput = ""
+	a.work.Quick.DNSNameInput = ""
 	a.work.Quick.DNSErr = ""
 }
 
@@ -414,6 +644,11 @@ func (a *App) quickFillDeleteDNS(entry string) bool {
 		return false
 	}
 	next.CustomDNS = list
+	if quickFillDNSBuiltin(entry) {
+		pruneQuickFillDNSNames(&next)
+	} else {
+		setQuickFillName(&next.DNSNames, entry, "")
+	}
 	if !a.saveQuickFill(next, "✓ 已删除自定义 DNS "+quickFillDNSText(entry)) {
 		return false
 	}
@@ -430,6 +665,7 @@ func (a *App) quickFillClearRecentMasks() bool {
 	}
 	next := a.work.Quick.Prefs.Clone()
 	next.RecentMasks = nil
+	pruneQuickFillMaskNames(&next)
 	return a.saveQuickFill(next, "✓ 已清空最近使用的掩码")
 }
 
@@ -440,6 +676,7 @@ func (a *App) quickFillClearRecentDNS() bool {
 	}
 	next := a.work.Quick.Prefs.Clone()
 	next.RecentDNS = nil
+	pruneQuickFillDNSNames(&next)
 	return a.saveQuickFill(next, "✓ 已清空最近使用的 DNS")
 }
 
@@ -451,6 +688,7 @@ func (a *App) quickFillRemoveRecentMask(mask string) bool {
 		return false
 	}
 	next.RecentMasks = list
+	pruneQuickFillMaskNames(&next)
 	return a.saveQuickFill(next, "已从最近使用中移除掩码 "+mask)
 }
 
@@ -462,6 +700,7 @@ func (a *App) quickFillRemoveRecentDNS(entry string) bool {
 		return false
 	}
 	next.RecentDNS = list
+	pruneQuickFillDNSNames(&next)
 	return a.saveQuickFill(next, "已从最近使用中移除 DNS "+quickFillDNSText(entry))
 }
 
@@ -491,23 +730,28 @@ func (a *App) recordQuickFillRecent(mask, dns string) error {
 // explicitly manual. It never writes to the system and records the mask as
 // recently used.
 func (a *App) quickFillUsesMask(mask string) bool {
+	return a.quickFillMaskFrom("main", mask)
+}
+
+func (a *App) quickFillMaskFrom(window, mask string) bool {
+	title := nsLabel("掩码快填", "Mask fill")
 	normalized, ok := store.NormalizeQuickFillMask(mask)
 	if !ok {
-		a.setStatus("✗ 掩码无效，未填入")
+		a.setActionStatus(window, title, "✗ 掩码无效，未填入")
 		return false
 	}
 	if a.Form.Mode != formAddressManual {
-		a.setStatus("✗ 当前地址模式不是「使用以下地址」，掩码快填已禁用")
+		a.setActionStatus(window, title, "✗ 当前地址模式不是「使用以下地址」，掩码快填已禁用")
 		return false
 	}
 	a.Form.Mask = normalized
 	a.work.Quick.MaskEditing = ""
 	a.work.Quick.MaskErr = ""
 	if err := a.recordQuickFillRecent(normalized, ""); err != nil {
-		a.setStatus("⚠ 已填入子网掩码 " + normalized + "（仅草稿，未写入系统），但最近使用保存失败：" + err.Error())
+		a.setActionStatus(window, title, "⚠ 已填入子网掩码 "+normalized+"（仅草稿，未写入系统），但最近使用保存失败："+err.Error())
 		return true
 	}
-	a.setStatus("✓ 已填入子网掩码 " + normalized + "（仅表单草稿，未写入系统）")
+	a.setActionStatus(window, title, "✓ 已填入子网掩码 "+normalized+"（仅表单草稿，未写入系统）")
 	return true
 }
 
@@ -515,13 +759,18 @@ func (a *App) quickFillUsesMask(mask string) bool {
 // manual. It never touches address, mask or gateway, and never writes to the
 // system.
 func (a *App) quickFillUsesDNS(entry string) bool {
+	return a.quickFillDNSFrom("main", entry)
+}
+
+func (a *App) quickFillDNSFrom(window, entry string) bool {
+	title := nsLabel("DNS 快填", "DNS fill")
 	normalized, ok := store.NormalizeQuickFillDNS(entry)
 	if !ok {
-		a.setStatus("✗ DNS 快填内容无效，未填入")
+		a.setActionStatus(window, title, "✗ DNS 快填内容无效，未填入")
 		return false
 	}
 	if a.Form.DNSChoice() != model.ModeManual {
-		a.setStatus("✗ 当前 DNS 模式不是「使用以下 DNS」，DNS 快填已禁用")
+		a.setActionStatus(window, title, "✗ 当前 DNS 模式不是「使用以下 DNS」，DNS 快填已禁用")
 		return false
 	}
 	servers := strings.Split(normalized, ",")
@@ -541,10 +790,10 @@ func (a *App) quickFillUsesDNS(entry string) bool {
 	a.work.Quick.DNSEditing = ""
 	a.work.Quick.DNSErr = ""
 	if err := a.recordQuickFillRecent("", normalized); err != nil {
-		a.setStatus("⚠ 已填入 DNS " + strings.Join(servers, "、") + "（仅草稿，未写入系统），但最近使用保存失败：" + err.Error())
+		a.setActionStatus(window, title, "⚠ 已填入 DNS "+strings.Join(servers, "、")+"（仅草稿，未写入系统），但最近使用保存失败："+err.Error())
 		return true
 	}
-	a.setStatus("✓ 已填入 DNS " + strings.Join(servers, "、") + "（仅表单草稿，未写入系统）")
+	a.setActionStatus(window, title, "✓ 已填入 DNS "+strings.Join(servers, "、")+"（仅表单草稿，未写入系统）")
 	return true
 }
 

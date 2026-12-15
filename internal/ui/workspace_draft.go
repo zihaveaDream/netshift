@@ -15,18 +15,31 @@ import (
 // sample carries no GUID), so switching adapters never carries one adapter's
 // uncommitted edits to another.
 type workspaceState struct {
-	drafts       map[string]*adapterDraft
-	externalNote map[string]bool
-	SystemOpen   bool
-	PresetQuery  string
-	SearchFocus  bool
-	ipEditing    bool
-	maskEditing  bool
-	Layout       workspaceLayout
-	Quick        quickFillState
-	LeftScroll   ui.ScrollState
-	RightScroll  ui.ScrollState
-	SingleScroll ui.ScrollState
+	page           networkPage
+	historyVisited bool
+	historyAdapter string
+	drafts         map[string]*adapterDraft
+	externalNote   map[string]bool
+	SystemOpen     bool
+	AdaptersOpen   bool
+	LiveOpen       bool
+	SwitchOpen     bool
+	Devices        deviceDialogState
+	SearchOpen     bool
+	DiffOpen       bool
+	ResetOpen      bool
+	KeysOpen       bool
+	resetKey       string
+	beforeContrast string
+	PresetQuery    string
+	SearchFocus    bool
+	ipEditing      bool
+	maskEditing    bool
+	Layout         workspaceLayout
+	Quick          quickFillState
+	LeftScroll     ui.ScrollState
+	RightScroll    ui.ScrollState
+	SingleScroll   ui.ScrollState
 }
 
 // workspaceLayout records the responsive breakpoint of the last main frame.
@@ -466,7 +479,7 @@ func (a *App) restoreDraftFor(ad netcfg.Adapter) bool {
 func (a *App) discardCurrentDraft() {
 	ad, ok := a.currentAdapterOK()
 	if !ok {
-		a.setStatus("✗ 没有可用的网卡")
+		a.setActionStatus("main", nsLabel("重置草稿", "Reset draft"), "✗ 没有可用的网卡")
 		return
 	}
 	key := draftKey(ad)
@@ -478,7 +491,7 @@ func (a *App) discardCurrentDraft() {
 		delete(a.work.externalNote, key)
 	}
 	a.resetFormUndo()
-	a.setStatus("✓ 已放弃 [" + ad.Name + "] 的全部未提交修改")
+	a.setActionStatus("main", nsLabel("重置草稿", "Reset draft"), "✓ 已放弃 ["+ad.Name+"] 的全部未提交修改")
 }
 
 // restoreDraftField resets one changed item of the draft to the live value,
@@ -567,7 +580,7 @@ func (a *App) restoreDraftField(id string) bool {
 			delete(a.work.externalNote, key)
 		}
 	}
-	a.setStatus("✓ 已恢复「" + label + "」为实值")
+	a.setActionStatus("main", nsLabel("还原字段", "Restore field"), "✓ 已恢复「"+label+"」为实值")
 	return true
 }
 
@@ -581,7 +594,7 @@ func (a *App) loadProfileIntoDraft(p model.Profile) {
 	if ad, ok := a.currentAdapterOK(); ok {
 		a.saveDraftFor(ad, a.workspaceLiveFor(ad))
 	}
-	a.setStatus("✓ 已填入方案「" + p.Name + "」，尚未写入系统，确认后点「应用配置」")
+	a.setActionStatus("main", nsLabel("填入方案", "Load profile"), "✓ 已填入方案「"+p.Name+"」，尚未写入系统，确认后点「应用配置」")
 }
 
 // protectDraftOnRefresh merges a live sample into the form without

@@ -528,6 +528,7 @@ type App struct {
 	ConfirmRestart bool
 
 	status  string
+	notices map[string]pendingActionNotice
 	version string
 	busy    int
 	mu      sync.Mutex
@@ -925,9 +926,9 @@ func (a *App) showVirtualVPN() {
 	a.applyAdapters(a.allAdapters)
 	a.RefreshTrayMenu()
 	if count == 0 {
-		a.setStatus("✓ 已开启显示虚拟/VPN 网卡（当前未检测到虚拟/VPN 网卡）")
+		a.setActionStatus("main", nsLabel("虚拟网卡", "Virtual adapters"), "✓ 已开启显示虚拟/VPN 网卡（当前未检测到虚拟/VPN 网卡）")
 	} else {
-		a.setStatus(fmt.Sprintf("✓ 已将 %d 个虚拟/VPN 网卡加入适配器列表", count))
+		a.setActionStatus("main", nsLabel("虚拟网卡", "Virtual adapters"), fmt.Sprintf("✓ 已将 %d 个虚拟/VPN 网卡加入适配器列表", count))
 	}
 	a.reloadAdaptersQuietly()
 }
@@ -948,11 +949,11 @@ func (a *App) hideVirtualVPN() {
 	a.RefreshTrayMenu()
 	switch {
 	case a.VirtualFallback:
-		a.setStatus("⚠ 当前未检测到物理网卡，暂保留全部虚拟/VPN 网卡以便配置")
+		a.setActionStatus("main", nsLabel("虚拟网卡", "Virtual adapters"), "⚠ 当前未检测到物理网卡，暂保留全部虚拟/VPN 网卡以便配置")
 	case a.HiddenVirtualCount == 0:
-		a.setStatus("✓ 已开启屏蔽虚拟/VPN 网卡（当前无虚拟/VPN 网卡）")
+		a.setActionStatus("main", nsLabel("虚拟网卡", "Virtual adapters"), "✓ 已开启屏蔽虚拟/VPN 网卡（当前无虚拟/VPN 网卡）")
 	default:
-		a.setStatus(fmt.Sprintf("✓ 已一键屏蔽 %d 个虚拟/VPN 网卡", a.HiddenVirtualCount))
+		a.setActionStatus("main", nsLabel("虚拟网卡", "Virtual adapters"), fmt.Sprintf("✓ 已一键屏蔽 %d 个虚拟/VPN 网卡", a.HiddenVirtualCount))
 	}
 }
 
@@ -1249,14 +1250,12 @@ func (a *App) postAffectingIf(windows []string, fn func() bool) {
 func (a *App) invalidateWindows(keys ...string) {
 	a.lastInvalidated = append([]string(nil), keys...)
 	all := keys == nil
-	for _, key := range keys {
-		if key == "main" {
-			if a.main != nil && !a.main.IsDestroyed() {
-				a.main.Invalidate()
-			}
-		}
-	}
-	if all && a.main != nil && !a.main.IsDestroyed() {
+	// 旧的按业务区刷新通知同样需要重绘对应的主窗页签。
+	refreshMain := all || stringInList(keys, "main") ||
+		(a.work.page == pageSnapshots && stringInList(keys, "snapshots")) ||
+		(a.work.page == pagePresets && stringInList(keys, "presets")) ||
+		(a.work.page == pageToolbox && stringInList(keys, "toolbox"))
+	if refreshMain && a.main != nil && !a.main.IsDestroyed() {
 		a.main.Invalidate()
 	}
 	for key, w := range a.wins {
@@ -1288,11 +1287,16 @@ func (a *App) invalidateAll() {
 // the first load is still running nothing is started: the data a write
 // depends on is not in yet, and the status bar says so.
 func (a *App) async(label string, work func() (string, error)) bool {
+	return a.asyncAction("", "", label, work)
+}
+
+// 手动动作传入窗口和标题；后台任务不指定窗口，只更新状态栏。
+func (a *App) asyncAction(window, title, label string, work func() (string, error)) bool {
 	if a.isClosed() {
 		return false
 	}
 	if a.isLoading() {
-		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(label, "正在"))
+		a.setActionStatus(window, title, "⚠ 数据尚未加载完成，暂不能执行："+strings.TrimPrefix(label, "正在"))
 		return false
 	}
 	a.mu.Lock()
@@ -1302,27 +1306,21 @@ func (a *App) async(label string, work func() (string, error)) bool {
 	a.invalidateAll()
 	go func() {
 		msg, err := work()
-		if a.main == nil {
+		finish := func() {
 			a.mu.Lock()
+			defer a.mu.Unlock()
 			a.busy--
 			if err != nil {
-				a.status = "✗ " + err.Error()
+				a.setResultLocked(window, title, "✗ "+err.Error())
 			} else if msg != "" {
-				a.status = "✓ " + msg
+				a.setResultLocked(window, title, "✓ "+msg)
 			}
-			a.mu.Unlock()
-			return
 		}
-		a.post(func() {
-			a.mu.Lock()
-			a.busy--
-			if err != nil {
-				a.status = "✗ " + err.Error()
-			} else if msg != "" {
-				a.status = "✓ " + msg
-			}
-			a.mu.Unlock()
-		})
+		if a.main == nil {
+			finish()
+		} else {
+			a.post(finish)
+		}
 	}()
 	return true
 }
@@ -1367,16 +1365,16 @@ func (a *App) statusText() string {
 func (a *App) applyNow() {
 	req, err := a.request()
 	if err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", nsLabel("预览变更", "Preview changes"), "✗ "+err.Error())
 		return
 	}
 	profile := a.buildFullProfile(a.profileName(), a.profileLocation())
 	if err := profile.Validate(); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", nsLabel("预览变更", "Preview changes"), "✗ "+err.Error())
 		return
 	}
 	if a.adapter == "" {
-		a.setStatus("✗ 没有可用的网卡")
+		a.setActionStatus("main", nsLabel("预览变更", "Preview changes"), "✗ 没有可用的网卡")
 		return
 	}
 	a.submitPlan(applyJob{plan: configsvc.NewPlan(a.formIntent(req, profile, true), a.currentAdapter()), history: dhcpHistoryReason(req, "应用配置")})
@@ -1441,7 +1439,7 @@ func (a *App) profileLocation() string {
 func (a *App) applyDHCP() {
 	adapterName := a.adapter
 	if adapterName == "" {
-		a.setStatus("✗ 没有可用的网卡")
+		a.setActionStatus("main", nsLabel("恢复自动获取", "Restore DHCP"), "✗ 没有可用的网卡")
 		return
 	}
 	ad := a.currentAdapter()
@@ -1553,23 +1551,33 @@ func (a *App) toggleAdapter(on bool) {
 	if !a.permitWrite(true) {
 		return
 	}
-	adapterName := a.adapter
-	if adapterName == "" {
-		a.setStatus("✗ 没有可用的网卡")
+	if a.main == nil {
+		a.setActionStatus("main", nsLabel("网卡开关", "Adapter state"), "✗ 没有主窗口，未执行网卡启停")
 		return
 	}
+	adapterName := a.adapter
+	if adapterName == "" {
+		a.setActionStatus("main", nsLabel("网卡开关", "Adapter state"), "✗ 没有可用的网卡")
+		return
+	}
+	ad, ok := a.currentAdapterOK()
+	if !ok || ad.Name != adapterName || strings.TrimSpace(ad.GUID) == "" {
+		a.setActionStatus("main", nsLabel("网卡开关", "Adapter state"), "✗ 目标网卡信息不完整（缺少 GUID），未执行网卡启停")
+		return
+	}
+	targetName, targetGUID := ad.Name, ad.GUID
 	label := "启用"
 	if !on {
 		label = "禁用"
 	}
-	a.async("正在"+label+"网卡 ["+adapterName+"]…", func() (string, error) {
-		if err := netcfg.SetAdapterEnabled(adapterName, on); err != nil {
+	a.asyncAction("main", nsLabel("网卡开关", "Adapter state"), "正在"+label+"网卡 ["+adapterName+"]…", func() (string, error) {
+		if err := ndToggleAdapterLive(a, targetName, targetGUID, on); err != nil {
 			return "", err
 		}
 		if on {
-			a.syncAdapterOnline(adapterName)
+			a.syncAdapterOnline(targetName)
 		} else {
-			a.syncAdapterDisabled(adapterName)
+			a.syncAdapterDisabled(targetName)
 		}
 		return label + "网卡成功", nil
 	})
@@ -1581,30 +1589,39 @@ func (a *App) toggleAdapter(on bool) {
 // that changed; a sample a newer refresh superseded is dropped, so two quick
 // clicks never apply the older one last.
 func (a *App) refreshData() {
+	a.refreshDataFor("main")
+}
+
+func (a *App) refreshDataFor(window string) {
+	title := nsLabel("刷新网卡", "Refresh adapters")
 	if a.isClosed() {
 		return
 	}
 	if a.isLoading() {
-		a.setStatus("⚠ 数据尚未加载完成，加载完成后会自动读取网卡")
+		a.setActionStatus(window, title, "⚠ 数据尚未加载完成，加载完成后会自动读取网卡")
 		return
 	}
 	a.cancelAdapterSync()
 	netcfg.InvalidateClassCache()
 	if a.main == nil {
 		a.refreshAdapters()
+		if a.adaptersErr != "" {
+			a.setActionStatus(window, title, "✗ "+a.adaptersErr)
+			return
+		}
 		a.refreshHost()
 		if ad, ok := a.currentAdapterOK(); ok {
 			a.adoptAdapter(ad)
 		}
 		a.lastAdapterFP = adapterFingerprint(a.allAdapters)
-		a.setStatus(refreshSummary(len(a.adapters), a.HiddenVirtualCount, a.VirtualFallback))
+		a.setActionStatus(window, title, refreshSummary(len(a.adapters), a.HiddenVirtualCount, a.VirtualFallback))
 		return
 	}
 	// The goroutine must not read the app's lists: the counts come from its
 	// own sample, filtered the way the dropdown is right now.
 	showVirtual := a.ShowVirtualVPN
 	gen := a.beginRefresh()
-	a.async("正在刷新网卡与系统信息…", func() (string, error) {
+	a.asyncAction(window, title, "正在刷新网卡与系统信息…", func() (string, error) {
 		list, err := a.listAdapters()
 		if err != nil {
 			return "", err
@@ -1929,7 +1946,7 @@ func (a *App) startPing() {
 	}
 	prefix, err := pingfan.ValidatePrefix(rawPrefix)
 	if err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("ping", nsLabel("连通性测试", "Connectivity test"), "✗ "+err.Error())
 		return
 	}
 	a.Ping.Prefix = prefix
@@ -1998,7 +2015,7 @@ func (a *App) startPing() {
 					if ctx.Err() != nil {
 						a.setStatus(fmt.Sprintf("已停止探测（已完成 %d/254，在线 %d 台）", curDone, curOnline))
 					} else {
-						a.setStatus(fmt.Sprintf("✓ 群 Ping 完成：%s.1-254 在线 %d 台", prefix, curOnline))
+						a.setActionStatus("ping", nsLabel("测试完成", "Test complete"), fmt.Sprintf("✓ 群 Ping 完成：%s.1-254 在线 %d 台", prefix, curOnline))
 					}
 				}
 			})
@@ -2152,15 +2169,15 @@ func (a *App) loadRouteTable() {
 	if a.main == nil {
 		text, err := a.routeReader()()
 		if err != nil {
-			a.setStatus("✗ " + err.Error())
+			a.setActionStatus("route", nsLabel("路由表", "Routing table"), "✗ "+err.Error())
 			return
 		}
 		a.applyRouteTable(text)
 		a.Route.Tab = 1
-		a.setStatus(fmt.Sprintf("✓ 已读取 IPv4 路由表（共 %d 条路由）", len(a.Route.Entries)))
+		a.setActionStatus("route", nsLabel("路由表", "Routing table"), fmt.Sprintf("✓ 已读取 IPv4 路由表（共 %d 条路由）", len(a.Route.Entries)))
 		return
 	}
-	a.async("正在读取 IPv4 路由表…", func() (string, error) {
+	a.asyncAction("route", nsLabel("路由表", "Routing table"), "正在读取 IPv4 路由表…", func() (string, error) {
 		text, err := a.routeReader()()
 		if err != nil {
 			return "", err
@@ -2350,11 +2367,11 @@ func (a *App) releaseIP() {
 	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
-		a.setStatus("✗ 没有可用的网卡")
+		a.setActionStatus("advanced", nsLabel("释放 IP 地址", "Release IP address"), "✗ 没有可用的网卡")
 		return
 	}
 	a.cancelAdapterSync()
-	a.async("正在释放 IP 地址…", func() (string, error) {
+	a.asyncAction("advanced", nsLabel("释放 IP 地址", "Release IP address"), "正在释放 IP 地址…", func() (string, error) {
 		out, err := netcfg.Release(ad.Name)
 		list, _ := netcfg.List()
 		host, _ := hostsys.Current()
@@ -2372,11 +2389,11 @@ func (a *App) renewIP() {
 	}
 	ad := a.currentAdapter()
 	if ad.Name == "" {
-		a.setStatus("✗ 没有可用的网卡")
+		a.setActionStatus("advanced", nsLabel("更新 IP 地址", "Renew IP address"), "✗ 没有可用的网卡")
 		return
 	}
 	a.cancelAdapterSync()
-	a.async("正在更新 IP 地址…", func() (string, error) {
+	a.asyncAction("advanced", nsLabel("更新 IP 地址", "Renew IP address"), "正在更新 IP 地址…", func() (string, error) {
 		out, err := netcfg.Renew(ad.Name)
 		list, _ := netcfg.List()
 		host, _ := hostsys.Current()
@@ -2395,7 +2412,7 @@ func (a *App) flushDNS() {
 	if !a.permitWrite(true) {
 		return
 	}
-	a.async("正在清除 DNS 解析程序缓存…", func() (string, error) {
+	a.asyncAction("advanced", nsLabel("清除 DNS 缓存", "Flush DNS cache"), "正在清除 DNS 解析程序缓存…", func() (string, error) {
 		out, err := netcfg.FlushDNS()
 		return strings.TrimSpace(out), err
 	})

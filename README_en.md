@@ -32,32 +32,52 @@
 
 - **Native GPU Rendering, Zero Runtime Overhead**: Built with Go and `mygo` (no Electron or WebView). Calls native Win32 APIs (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `NetJoinDomain`, `WinINet`) and hidden system commands directly. Supports **Windows 10 1607 (Build 14393) / Windows Server 2016 and later (x64)**, including Win10 LTSC and Windows 11, with zero WebView2/.NET/VC++ runtime dependency and automatic WARP software rendering fallback.
 - **Physical-First Sorting & One-Click Virtual/VPN Filter**: Combines registry driver `Characteristics` (`NCF_PHYSICAL`/`NCF_VIRTUAL`), `IfType`, and driver/name rules to accurately classify physical Wi-Fi, physical Ethernet, VPN/tunnel, and virtual adapters. Hides virtual/VPN adapters by default and prioritizes connected Wi-Fi and physical Ethernet first, with a one-click toggle and confirmation dialog to include or re-hide virtual/VPN adapters on demand.
-- **Pre-Apply Safety & One-Click Rollback**: Automatically performs **ARP + ICMP dual IP conflict pre-check** before writing a static IP (filtering out all local NIC MAC addresses to prevent false positives). Automatically captures a live adapter snapshot before applying changes so you can recover in one click via **Rollback Last**.
+- **Preflight and rollback**: Check for static IP conflicts using ARP and ICMP. NetShift snapshots the adapter before writing. Compare the current and proposed values before confirming a rollback.
 - **Multi-Site Presets, DHCP History & Multi-Subnet Split Routing**: Organizes saved profiles by **Site / Location** with one-click inheritance of mask, gateway, and DNS; automatically tracks **DHCP Lease History** per NIC (defaults to 50 entries, configurable to any higher limit or unlimited, with one-click fill to static IP); built-in **Split Routing** supports selecting **multiple target subnets at once** (e.g. `10.0.0.0/8` + `172.16.0.0/12`) plus custom CIDR additions, direct-subnet detection, live command preview, and structured IPv4 route filtering & deletion.
 - **All-in-One Diagnostics & Operations Toolbox**: Includes a 254-host concurrent ICMP C-class ping scanner (click any free host to fill it directly into the main static IP form), concurrent Gateway/DNS/Internet/TCP-port diagnostics, CIDR subnet mask calculator, WinINet system proxy toggle, and visual `hosts` editor (preserves original comments and creates an automatic backup on first save).
 - **System tray**: View the active adapter, choose a pinned, matching, recent or frequently used preset, preview an environment switch, or restore DHCP.
-- **High-Contrast Typography & Adaptive Windows**: Features a minimalist obsidian-node icon, high-contrast Fluent grid tuned for Source Han Serif SC (`500 Medium / 700 Bold`), vertically centered single-line text & search inputs, and Per-Monitor-v2 DPI awareness. All windows automatically fit within the display work area across 125%–200% scaling without blur or clipping.
+- **Appearance**: The default is a system sans-serif font with monospaced address fields. Choose a theme, accent color, weight, font size and layout density.
 - **Legacy Migration & Mojibake-Free Encoding**: Built-in unified text decoder (`UTF-8`, `UTF-8 BOM`, `UTF-16LE/BE BOM`, `GBK/CP936`, and mixed-encoding lines) keeps Chinese text clean across `ip.dat` (saved with UTF-8 BOM for older Win10 Notepad safety), `ip_history.txt`, `network_config.log`, and system `hosts`.
 
 ---
 
 ## Screenshots
 
-> All screenshots below were generated on Windows 11 x64 (Go 1.27.3) with full tests passing (version `v0.1.3`).
+> The four main tabs, adapter overview, rollback comparison, quick fill and advanced options are native `v0.2.0` offline renders with synthetic adapter data. The other screenshots show the `v0.1.3` design.
 
 ### Main Window
 
-Unified control over adapter selection, computer name/workgroup, MAC address management, IPv4 DHCP/static settings, quick mask & DNS chips, IP conflict pre-check, and one-click snapshot rollback.
+Network, Profiles, History and Toolbox are tabs in the same window. Switching tabs preserves the adapter draft, profile edits and history filters. Use Ctrl+O for Profiles, Ctrl+H for History and Esc to return to Network. Click the author credit or version at the bottom right to open About NetShift.
+
+Click the adapter name to [switch adapters](docs/images/picker-ui6-v0.2.0.png). Live readings and profiles are on the left, and the IPv4 and DNS editor is on the right. Smart paste previews values before filling the draft.
 
 <div align="center">
-  <img src="docs/images/main.png" alt="Main Window Screenshot" width="880" />
+  <img src="docs/images/main-ui6-v0.2.0.png" alt="Main Window Screenshot" width="880" />
 </div>
+
+**Action feedback**: Click Check to see the IP address and result in the center of the window: [no conflict detected](docs/images/check-free-ui9-v0.2.0.png), [conflict detected](docs/images/check-conflict-ui9-v0.2.0.png) or [check failed](docs/images/check-error-ui9-v0.2.0.png). Manual refreshes, quick fills and profile saves also show a brief notification. The status bar retains the result.
+
+**Copy one value**: click an IP address, subnet mask, gateway or DNS reading on the left to [copy its live value](docs/images/copy-live-ui7-v0.2.0.png). Click a [field label on the right](docs/images/copy-input-ui7-v0.2.0.png) to copy the input value. Hover to reveal the copy icon. The [centered confirmation](docs/images/copy-toast-ui7-v0.2.0.png) briefly shows the latest copied value. Empty fields and placeholders leave the clipboard unchanged.
+
+Live readings are centered in a two-by-two grid. [See the full-screen empty state](docs/images/main-empty-ui6-v0.2.0.png). Hover over a circled question mark or focus it with Tab for [details grouped by topic](docs/images/presets-help-ui6-v0.2.0.png). Press Esc to dismiss it. Errors, risks and changes that require confirmation remain visible.
+
+| History and comparison | Adapter overview and default route |
+| :---: | :---: |
+| [![History](docs/images/history-ui4-v0.2.0.png)](docs/images/history-ui4-v0.2.0.png) | [![Adapter overview](docs/images/overview-ui4-v0.2.0.png)](docs/images/overview-help-ui6-v0.2.0.png) |
+
+[Default route tooltip](docs/images/overview-help-ui6-v0.2.0.png) / [Quick fill names](docs/images/quickfill-ui4-v0.2.0.png)
+
+Rollback compares live values with the target, highlights changed fields and requests a second confirmation. Addresses shown for DHCP are historical examples.
+
+![Rollback comparison](docs/images/rollback-v0.2.0.png)
 
 ### Presets Manager & Advanced Options
 
+The [empty profile list](docs/images/presets-empty-ui7-v0.2.0.png) shows a centered hint. Fill in the editor and click Save as new.
+
 | Presets Manager (Location Grouping & Site Inheritance) | Advanced Options (Multi-IP / Gateway / DNS / Metric) |
 | :---: | :---: |
-| <img src="docs/images/presets.png" alt="Presets Manager" width="430" /> | <img src="docs/images/advanced-ip.png" alt="Advanced Options" width="430" /> |
+| <img src="docs/images/presets-ui6-v0.2.0.png" alt="Presets Manager" width="430" /> | <img src="docs/images/advanced-ip-ui4-v0.2.0.png" alt="Advanced Options" width="430" /> |
 
 ### Split Routing, IPv4 Route Table & DHCP Lease History
 
@@ -77,7 +97,7 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 
 | Toolbox Overview | Subnet Mask Calculator (Real-Time CIDR) |
 | :---: | :---: |
-| <img src="docs/images/toolbox.png" alt="Toolbox" width="430" /> | <img src="docs/images/subnet.png" alt="Subnet Calculator" width="430" /> |
+| <img src="docs/images/toolbox-ui5-v0.2.0.png" alt="Toolbox" width="430" /> | <img src="docs/images/subnet.png" alt="Subnet Calculator" width="430" /> |
 
 ### Windows System Proxy & Hosts Manager
 
@@ -93,12 +113,12 @@ Unified control over adapter selection, computer name/workgroup, MAC address man
 
 | Section | Capabilities |
 |---|---|
-| **Adapter Selection** | Adapter dropdown (name + current IP, sorted with connected Wi-Fi & physical Ethernet first), one-click Virtual/VPN filter toggle with prompt to include on demand, status/DHCP/link-speed badges, Enable/Disable NIC, Refresh, Open Network Connections (`ncpa.cpl`); displays MAC, adapter type, interface index, DHCP flag, and one-click summary copy |
+| **Adapter Selection** | Click the adapter name to switch or include virtual and VPN adapters. Use the toolbar to refresh, enable or disable the adapter, view the overview or open PC and adapter settings. The copy button copies live settings only. Windows Network Connections remains available in Toolbox and Advanced. |
 | **Computer Info** | View and update Computer Name and Workgroup, generate random hostnames, and reboot computer with confirmation dialog (takes effect after restart) |
 | **MAC Address Manager** | Inspect current MAC, generate valid locally administered unicast MACs, apply or restore MAC (writes registry `NetworkAddress` and cycles the adapter automatically) |
 | **IPv4 & DNS** | Select automatic, manual, or unchanged settings independently for IP and DNS. Supports DHCP with manual DNS, quick fills, conflict checks, change previews, read-back verification, and rollback. |
 | **Live settings and drafts** | Compare changes with current readings. Keep separate drafts by adapter GUID for this session, revert individual changes or discard them all. Preview pasted settings before filling the form. |
-| **Quick fills** | Save up to eight custom entries and six recent entries each for masks and DNS. A DNS group holds one to four IPv4 addresses. A quick fill changes the manual draft only. Copy the full group to reuse it through the paste preview. |
+| **Quick fills** | Save up to eight custom entries and six recent entries each for masks and DNS. Custom entries can be renamed without changing their addresses. A DNS group holds one to four IPv4 addresses. A quick fill changes the manual draft only. Copy the full group to reuse it through the paste preview. |
 | **System Tray** | Click to restore the main window. Right-click to select an adapter, browse matching profiles, preview an environment switch, restore DHCP or open tools. |
 
 Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in common-profile order, `Ctrl+Z` to undo a form edit and `Ctrl+Enter` to preview changes. `Ctrl+O` opens presets and `Ctrl+S` saves the current configuration. `Ctrl+H`, `Ctrl+D` and `Ctrl+L` open configuration history, DHCP history and the operation log respectively.
@@ -122,7 +142,7 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 | Utility | Highlights |
 |---|---|
 | **Adapter overview** | Inspect addresses, gateways, DNS, metrics and the default route. Favorite, compare, or double-click to edit an adapter. The split-routing wizard is available in the routing window. |
-| **Network environments** | Combine several adapters, split routes and proxy settings. Review the changes before applying them. On quit, keep a loaded active environment or restore the original values. |
+| **Network environments** | Open Toolbox to coordinate adapters, split routes and proxy settings. Environments are saved independently of single-adapter profiles. On quit, keep a loaded active environment or restore the original values. |
 | **Configuration history and recovery** | Snapshots in `snapshots/` are grouped by adapter GUID. Compare changes, annotate or lock records, save a preset, and set timed or session-only changes. Keep, extend or restore while the app is running. After a restart, unfinished plans await your decision. |
 | **C-Class Ping Scanner** | In-process concurrent `IcmpSendEcho` scan across `x.x.x.1–254` with tunable workers and timeout; 3-state grid (online / offline / pending), hover RTT tooltip, click-to-reprobe single host, one-click **Set as Static IP**, and copy all online IPs |
 | **Connectivity Diagnostics** | Concurrent checks for Default Gateway (ICMP), DNS resolution, and Public Internet (ICMP with automatic TCP:53 fallback); custom host + TCP port tester with quick chips for `22 / 80 / 443 / 445 / 3306 / 3389` |
@@ -131,7 +151,7 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 | **DHCP Lease History** | Automatically records valid DHCP IP/mask/gateway/DNS leases per NIC into `dhcp_history.json` (defaults to 50 entries; configurable to any positive number or unlimited); supports search, per-adapter filtering, manual capture, one-click fill into the static IP form, single/all copy, and confirmed clear |
 | **Proxy & Hosts Manager** | Review per-user WinINet and machine-wide WinHTTP separately. Manage schemes, exceptions, user PAC and account-bound restore points. Preview Hosts edits, toggle project groups and identify duplicates. File changes and DNS cache refresh are reported separately. |
 | **Backup and import** | Export profiles or sites to local JSON, optionally archiving preferences, DHCP history and named environments. Verify the checksum, preview conflicts, choose skip, overwrite or rename, and rebind source GUIDs to local adapters. Only the profile library is imported. Hostname, workgroup and MAC are excluded by default. |
-| **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, fonts, text size and layout density. Saved positions adapt to the available displays. |
+| **Appearance and windows** | Preview and save light, dark, system or high-contrast themes, accent colors, weights, fonts, text size and layout density. Saved positions adapt to the available displays. |
 | **Local network status** | The diagnostics window separates the selected adapter’s IPv4 addresses, APIPA, DNS source and last configuration record from the system default route. Refresh the route reading on demand. |
 | **IPv6 addresses and DNS** | Read the selected adapter’s addresses, prefixes, origins, scopes, gateways and DNS. Preview manual address and DNS changes, save a recovery record in `ipv6_restore/` and verify changes. Recovery leaves unrelated changes intact. |
 | **Operation Log** | Starts with the last 300 lines of `network_config.log`. File export streams the entire log using the current filters. Clear filters to export all entries. Copying the whole log to the clipboard has a 64 MiB limit. Optional rotation applies to the current session and is off by default. |
@@ -140,14 +160,16 @@ Use `Ctrl+F` to search profiles, `Ctrl+1` through `Ctrl+9` to fill the draft in 
 
 ## UI & Typography Design
 
-Designed as a **high-contrast Windows 11 Fluent utility** with text contrast exceeding WCAG AA/AAA standards:
+The main window switches to a single column below 780 DIP. Large windows scale text and controls together, based on logical window dimensions rather than physical pixel counts. At 1920 × 1080 DIP, content scales to 150%.
 
 | Token | Specification |
 |---|---|
-| **Grid & Alignment** | `4 DIP` base unit; window padding `14`, column gap `14`, row gap `9`, card padding `13`; form row & button height `30`, status bar height `30`; card radius `6`, control radius `4`; zero vertical padding on single-line inputs & search fields for exact vertical text centering |
-| **Typography** | UI font stack `Noto Serif SC, Source Han Serif SC, 思源宋体, SimSun, Microsoft YaHei UI, serif` (`13.5` body / `14` heading / `12` hint; two weights: `500 Medium` and `700 Bold`); console & logs use `Consolas, Courier New, monospace` |
-| **Color Palette** | Canvas `#E8EDF3`, Card `#FFFFFF`, Border `#94A3B8`, Primary Text `#05080D`, Label `#111827`, Muted Text `#334155`, Accent `#0052A8` |
+| **Grid & Alignment** | At 1020 × 620 DIP the side margins are 16 DIP and the column gap is 12 DIP. Standard card and control radii are 14 and 8 DIP. |
+| **Typography** | System UI by default, with 14 DIP body, 16 DIP heading and 12 DIP hint text. Select bold emphasis or heavier text throughout. |
+| **Color Palette** | Canvas `#F2F5FA`, cards `#FFFFFF`, text `#132138`, primary button `#2565EC`. Select blue, teal or violet accents. |
 | **DPI & Sizing** | Enables Per-Monitor-v2 DPI awareness at startup; all windows dynamically clamp to `GetDpiForSystem` + `SPI_GETWORKAREA` so dialogs never clip on high-DPI displays |
+
+In `settings.json`, `quick_fill.mask_names` and `quick_fill.dns_names` map normalized addresses to display names. `appearance.accent` and `appearance.weight` store visual preferences. Existing address lists remain compatible and missing fields use defaults.
 
 ---
 
@@ -236,10 +258,10 @@ netshift/
 | Aspect | Original (IP Address Modifier 5.0 Remastered) | NetShift (`v0.2.0`) |
 |---|---|---|
 | **Architecture** | Compiled AutoIt3 script (UPX-packed, 32-bit) | Native Go 1.27 + mygo GPU rendering (native x64) |
-| **UI & Icon** | Fixed-pixel Win32 forms (`706x369`) & legacy icon | Responsive Fluent grid, high-contrast `500/700` Source Han Serif typography, Per-Monitor-v2 DPI, obsidian node icon |
+| **UI & Icon** | Fixed-pixel Win32 forms (`706x369`) & legacy icon | Responsive workspace, adjustable colors and font weights, Per-Monitor-v2 DPI, obsidian node icon |
 | **System Calls** | Relies on WMI COM and external utilities | Pure Win32 (`GetAdaptersAddresses`, `SendARP`, `IcmpSendEcho`, `WinINet`) + standardized `netsh` |
 | **Config Format** | `ip.dat` (INI with obfuscated keys) | Human-readable INI `ip.dat` with `Location` / `Adapter` / `DHCP` / `Usage` / `UpdatedAt`; imports `ip_history.txt` |
-| **Safety & Recovery** | Direct write, no conflict check or rollback | Pre-apply ARP + ICMP conflict pre-check + automatic snapshot one-click rollback |
+| **Safety & Recovery** | Direct write, no conflict check or rollback | Pre-apply ARP + ICMP conflict pre-check + snapshot comparison and two-step rollback confirmation |
 | **Operations Suite** | Subnet calculator, C-class ping | Adds Split Routing & IPv4 Route Manager, Connectivity Diagnostics & TCP Probe, System Proxy, Hosts Manager, Audit Log, Tray Quick Switch |
 | **Elevation** | PE manifest `requireAdministrator` | Standard startup, explicit Windows UAC restart on request. Set `NETSHIFT_NO_ELEVATE=1` to disable this request. |
 | **Per-Tab Apply** | `AC` shortcut button on Gateway tab | Explicit **Apply This Tab Only** and **Apply All** actions |

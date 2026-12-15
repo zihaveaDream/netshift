@@ -115,7 +115,8 @@ func TestPresetAdapterTypeFilterAssociatesLocalAdapters(t *testing.T) {
 	// The list UI renders the adapter-type selector and filters by it.
 	app.Pre.RecSources.AdapterTypeFilter = profileAdapterTypeWiFi
 	tt := ui.NewTester(app.PresetsView, 960, 640)
-	if !tt.HasText("按本地网卡关联") || !tt.HasText("全部网卡类型") && !tt.HasText("无线 Wi-Fi") {
+	assertHoverHelp(t, tt, "按本地网卡关联说明", "推荐绑定的网卡 GUID")
+	if !tt.HasText("全部网卡类型") && !tt.HasText("无线 Wi-Fi") {
 		t.Errorf("adapter filter row missing: %v", tt.Texts())
 	}
 	if !tt.HasText("P无线") || !tt.HasText("P绑定") || tt.HasText("P以太") {

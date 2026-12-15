@@ -420,7 +420,7 @@ func TestDHCPHistorySearchOn10000Entries(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("the first frame with 10000 entries took %v", d)
 	}
-	if !tt.HasText("第 1 / 200 页") || !tt.HasText("已记录 10000 条 · 无限制") {
+	if !tt.HasText("第 1 / 200 页") || !tt.HasText("已记录 10000 条（无限制）") {
 		t.Errorf("first page = %v", tt.Texts())
 	}
 	if len(tt.Texts()) > 2000 {

@@ -194,7 +194,10 @@ func TestSmartPastePreviewOnlyFillsAfterConfirm(t *testing.T) {
 	tt.SetClipboard("IP地址：192.168.1.10，子网掩码：255.255.255.0；默认网关：192.168.1.1、首选DNS：223.5.5.5，备用DNS：114.114.114.114")
 	tt.Scroll(200, 300, 0, 500)
 	tt.Frame()
-	if err := tt.Click("智能粘贴…"); err != nil {
+	if tt.HasText("智能粘贴…") {
+		t.Error("main window still shows the old ellipsis paste label")
+	}
+	if err := tt.Click("智能粘贴"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -239,7 +242,7 @@ func TestSmartPasteInvalidPreviewCannotFill(t *testing.T) {
 	tt.SetClipboard("IP地址：999.1.1.1")
 	tt.Scroll(200, 300, 0, 500)
 	tt.Frame()
-	if err := tt.Click("智能粘贴…"); err != nil {
+	if err := tt.Click("智能粘贴"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

@@ -1060,8 +1060,9 @@ func TestSnapshotHistoryWindowAndActions(t *testing.T) {
 	}
 	app.Snap.Adapter = snapshotFilterAllAdapters
 	tt := ui.NewTester(app.SnapshotHistoryView, 1000, 720)
-	for _, want := range []string{"配置历史（按网卡 GUID 记录）", "临时配置与倒计时", "以太网", "WLAN", "应用配置", "仅应用 DNS 页", "北京", "上海",
-		"192.168.1.20", "部分验证", "30:00 后恢复", "恢复", "对比", "另存预设", "锁定", "备注", "临时…", "保留", "+15 分钟", "立即恢复"} {
+	assertHoverHelp(t, tt, "配置历史说明", "按网卡 GUID 归档")
+	for _, want := range []string{"配置历史", "临时配置与倒计时", "以太网", "WLAN", "应用配置", "仅应用 DNS 页", "北京", "上海",
+		"192.168.1.20", "部分验证", "30:00 后恢复", "恢复", "对比", "另存预设", "锁定", "备注", "定时恢复", "保留", "+15 分钟", "立即恢复"} {
 		if !tt.HasText(want) {
 			t.Errorf("window is missing %q", want)
 		}
@@ -1112,7 +1113,7 @@ func TestSnapshotHistoryWindowAndActions(t *testing.T) {
 	}
 	// The plan editor on the first row (WLAN's, which already has a plan):
 	// re-scheduling the same record's plan is the user's call.
-	if err := tt.Click("临时…"); err != nil {
+	if err := tt.Click("定时恢复"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -1187,8 +1188,16 @@ func TestSnapshotHistoryWindowAndActions(t *testing.T) {
 	}
 	restore := bounds(t, mt, "立即恢复")
 	title := bounds(t, mt, "IPv4 与 DNS")
-	if restore.X+restore.W > title.X-13+382 || restore.X <= title.X {
-		t.Errorf("the countdown row runs past the panel: 立即恢复 %v, panel from %v", restore, title.X-13)
+	// 右编辑卡在 1020 DIP 标准布局下宽 571，内边距 16，边框 1。
+	const (
+		rightPanelWidth = float32(571)
+		rightPanelPadX  = float32(16)
+		editorBorder    = float32(1)
+	)
+	panelLeft := title.X - rightPanelPadX - editorBorder
+	panelRight := panelLeft + rightPanelWidth
+	if restore.X+restore.W > panelRight || restore.X <= title.X {
+		t.Errorf("the countdown row runs past the panel: 立即恢复 %v, panel %v..%v", restore, panelLeft, panelRight)
 	}
 	// The toolbox lists the entry.
 	tb := ui.NewTester(app.ToolboxView, 480, 636)

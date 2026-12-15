@@ -4,6 +4,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	listMoveW   = 28
+	listDeleteW = 56
+)
+
+// 新增按钮占满操作列，和已有行的上移、下移、删除共用两侧边界。
+func listAddButton(c *ui.Context, onAdd func()) ui.Element {
+	ui.Spacer(c).Grow(1)
+	label := nsLabel("添加", "Add")
+	return button(c, label, 2*listMoveW+listDeleteW+2*rowGap, onAdd).Height(rowH - 2).Label(label).TextColor(colAccent)
+}
+
 // listRow is one row of an editable list of the advanced options: the fields
 // on the given columns, then the move and delete buttons, all on one line.
 func listRow(c *ui.Context, key string, index, total int, cells func(), onUp, onDown, onDelete func()) {
@@ -19,7 +31,7 @@ func listRow(c *ui.Context, key string, index, total int, cells func(), onUp, on
 				bg = colSurfaceSubtle
 				bdr = colBorderSoft
 			}
-			b := ui.ButtonBase(c).Size(28, rowH-4).Background(bg).Border(1, bdr).Radius(ctrlRadius).
+			b := ui.ButtonBase(c).Size(listMoveW, rowH-4).Background(bg).Border(1, bdr).Radius(ctrlRadius).
 				AlignItems(ui.Center).Justify(ui.Center).Disabled(disabled)
 			if !disabled && b.Hovered() {
 				b = b.Background(colSurfaceHover).Border(1, colAccent)
@@ -30,7 +42,7 @@ func listRow(c *ui.Context, key string, index, total int, cells func(), onUp, on
 		}
 		iconBtn("↑", index == 0, onUp)
 		iconBtn("↓", index >= total-1, onDown)
-		ui.Button(c, tr("common.delete")).Size(56, rowH-4).FontSize(hintSize).TextColor(colDanger).OnClick(onDelete)
+		ui.Button(c, tr("common.delete")).Size(listDeleteW, rowH-4).Label(tr("common.delete")).FontSize(hintSize).TextColor(colDanger).OnClick(onDelete)
 	})
 }
 

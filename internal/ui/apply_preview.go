@@ -26,21 +26,17 @@ func (a *App) applyDialogs(c *ui.Context) {
 	if p == nil || !p.Open {
 		return
 	}
-	confirm := "应用"
+	confirm := nsLabel("确认应用", "Confirm apply")
 	if p.Conflict != nil && p.Conflict.Occupied {
-		confirm = "仍然应用"
+		confirm = nsLabel("仍然应用", "Apply anyway")
 	}
-	// AlertDialog answers -1 in every frame the user did nothing (the
-	// dialog stays), AlertDismissed when Escape closed it, and the button's
-	// index in the frame it was clicked, which also closes it. Only an
-	// explicit answer decides; a click confirms exactly once, as the pending
-	// plan is gone before the next frame.
-	switch ui.AlertDialog(c, &p.Open, "确认应用配置", a.applyPreviewText(p), "取消", confirm) {
-	case 1:
-		a.confirmPendingPlan()
-	case 0, ui.AlertDismissed:
-		a.cancelPendingPlan()
+	// 回退快照必须先展示完整对比与二次确认；普通应用共用同一表格样式，
+	// 普通应用仍只需一次确认，确认按钮与方案列表的“应用”区分。
+	if p.Job.plan.Source == "回退快照" {
+		a.rollbackPreviewDialog(c, p)
+		return
 	}
+	a.applyPreviewDialog(c, p, confirm)
 }
 
 // conflictDialogText is the legacy conflict prompt's body.

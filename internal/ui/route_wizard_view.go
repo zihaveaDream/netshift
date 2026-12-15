@@ -38,7 +38,7 @@ func (a *App) RouteWizardView(c *ui.Context) {
 }
 
 func (a *App) wizardHeader(c *ui.Context) {
-	panelHeader(c, tr("wizard.title"), 0, func() {
+	nsSection(c, "split", tr("wizard.title"), nsLabel("选择两张不同的网卡，核对分流前后的出口，再确认执行；默认保留现有出口。", "Choose two adapters, review the egress before and after, then confirm; existing default routes are kept by default."), func() {
 		labels := []string{"1 选择网卡与网段", "2 核对精确计划", "3 执行结果"}
 		for i, label := range labels {
 			fg, bg, border := colTextMuted, colSurfaceSubtle, colBorderSoft
@@ -48,7 +48,6 @@ func (a *App) wizardHeader(c *ui.Context) {
 			pill(c, label, fg, bg, border)
 		}
 	}, func() {
-		hint(c, "选择两张不同的网卡，核对分流前后的出口，再确认执行。默认保留现有出口。")
 		if a.Wizard.Err != "" && a.Wizard.Step != 2 {
 			note(c, a.Wizard.Err)
 		}
@@ -83,7 +82,7 @@ func (a *App) wizardAdapterDetailLine(c *ui.Context, ad netcfg.Adapter, tag stri
 	egress := a.overviewEgress()
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tag).Width(132).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
-		ui.Text(c, fmt.Sprintf("%s · %s · 网关 %s · %s", ad.Name, ad.Status(), emptyDash(strings.Join(ad.Gateways, ", ")), egress.RoleOf(ad))).
+		ui.Text(c, fmt.Sprintf("%s  %s  网关 %s  %s", ad.Name, ad.Status(), emptyDash(strings.Join(ad.Gateways, ", ")), egress.RoleOf(ad))).
 			FontSize(hintSize).TextColor(colText).Grow(1)
 	})
 }
@@ -91,7 +90,7 @@ func (a *App) wizardAdapterDetailLine(c *ui.Context, ad netcfg.Adapter, tag stri
 func (a *App) wizardChooseStep(c *ui.Context) {
 	inet, inetOK := a.wizardInternetAdapter()
 	biz, bizOK := a.wizardBusinessAdapter()
-	panelHeader(c, "1 选择互联网卡与业务卡", 0, func() {
+	nsSection(c, "network", "1 选择互联网卡与业务卡", nsLabel("为互联网卡与业务卡选择不同网卡，并填写业务卡下一跳网关；双卡分流通常需要两张不同网卡。", "Choose different adapters for internet and business roles and enter the business next-hop gateway; split routing normally needs two distinct adapters."), func() {
 		if a.overviewEgress().Read {
 			pill(c, "已读取路由表", colSuccess, colSuccessBg, colSuccessBorder)
 		} else {
@@ -142,7 +141,7 @@ func (a *App) wizardChooseStep(c *ui.Context) {
 		note(c, a.Wizard.Err)
 	})
 
-	panelHeader(c, "2 选择内网业务网段", 0, func() {
+	nsSection(c, "globe", "2 选择内网业务网段", nsLabel("可从已保存网段、历史网段或自定义 CIDR 中选择目标网段；自定义网段也支持点分掩码格式。", "Choose target networks from saved networks, history or a custom CIDR; custom input also accepts a dotted mask."), func() {
 		pill(c, fmt.Sprintf("已选 %d 个网段", len(a.Wizard.Targets)), colInfo, colInfoBg, colInfoBorder)
 		quickChip(c, "清空已选", len(a.Wizard.Targets) == 0, func() {
 			a.Wizard.Targets = nil
@@ -170,7 +169,7 @@ func (a *App) wizardChooseStep(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("#%d", i+1)).Width(24).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 					ui.Text(c, t.CIDR()).Width(150).FontSize(bodySize).TextColor(colText).SingleLine()
 					if bizOK && routing.IsDirectOn(biz.IPv4, biz.Masks, t.Net, t.Mask) {
-						pill(c, "直连业务卡 · 不添加", colSuccess, colSuccessBg, colSuccessBorder)
+						pill(c, "直连业务卡，无需添加", colSuccess, colSuccessBg, colSuccessBorder)
 					} else if bizOK {
 						pill(c, "经业务卡转发", colInfo, colInfoBg, colInfoBorder)
 					}
@@ -205,12 +204,12 @@ func (a *App) wizardNetworkSource(c *ui.Context, title string, list []routing.Ta
 }
 
 func (a *App) wizardComboPanel(c *ui.Context) {
-	panelHeader(c, "3 命名组合", 0, func() {
+	nsSection(c, "save", "3 命名组合", nsLabel("命名组合保存到本机 settings.json，载入后恢复网卡角色、网段与默认出口选择。", "Named combinations are saved to the local settings.json and restore adapter roles, networks and the default-route choice when loaded."), func() {
 		pill(c, fmt.Sprintf("%d 个组合", len(a.Overview.Settings.RouteWizardCombos)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 	}, func() {
 		combos := a.Overview.Settings.RouteWizardCombos
 		if len(combos) == 0 {
-			hint(c, "还没有命名组合；选好网卡与网段后可在下方输入名称另存，组合会保存到本机 settings.json。")
+			hint(c, "还没有命名组合。")
 		} else {
 			ui.Column(c).Gap(4).Children(func() {
 				for i, combo := range combos {
@@ -240,7 +239,11 @@ func (a *App) wizardComboPanel(c *ui.Context) {
 // wizardImpactPanel shows the default-egress impact and the restore method;
 // the egress before/after comes from the explicit routing-table read.
 func (a *App) wizardImpactPanel(c *ui.Context, compact bool) {
-	panelHeader(c, "出口影响与恢复方式", 0, nil, func() {
+	help := nsLabel("应用前后默认出口与目标网段转发影响；保留默认出口时只新增经业务卡的静态路由，现有默认出口保持不变。", "Default egress before and after, target forwarding impact, and the restore method; keeping the default route only adds static routes via the business adapter.")
+	if !compact {
+		help += "\n" + nsLabel("精确计划详情在「内网分流路由」窗口保留，可继续用专业模式调整或查看原始命令。", "Full plan details remain in the split-routing window for professional adjustments or raw commands.")
+	}
+	nsSection(c, "globe", "出口影响与恢复方式", help, nil, func() {
 		before, after, impactNote := a.wizardPredictEgress()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			egressPill(c, "应用前默认出口", before)
@@ -256,11 +259,11 @@ func (a *App) wizardImpactPanel(c *ui.Context, compact bool) {
 				note(c, "应用后的默认出口存在缺失/并列/未读取，向导不会猜测，请按上方标注核对。")
 			}
 		} else {
-			hint(c, impactNote+"；目标网段只新增经业务卡的静态路由，现有默认出口保持不变。")
+			hint(c, impactNote)
 		}
 		hint(c, "目标网段转发影响：")
 		for _, line := range a.wizardTargetsImpact() {
-			ui.Text(c, "· "+line).FontSize(hintSize).TextColor(colTextMuted)
+			ui.Text(c, "- "+line).FontSize(hintSize).TextColor(colTextMuted)
 		}
 		if a.Wizard.RemoveDefault {
 			row := ui.Row(c).PaddingX(9).PaddingY(6).Gap(8).AlignItems(ui.Center).
@@ -269,9 +272,6 @@ func (a *App) wizardImpactPanel(c *ui.Context, compact bool) {
 				pill(c, "已显式选择删除默认出口", colWarn, colWarnBg, colWarnBorder)
 				ui.Text(c, "执行时先新增并回读目标路由，成功后才按业务卡接口删除该网关的默认路由；任一步失败按相反顺序补偿并回读。").FontSize(hintSize).TextColor(colWarn).Grow(1)
 			})
-		}
-		if !compact {
-			hint(c, "精确计划详情在「内网分流路由」窗口保留，可继续用专业模式调整或查看原始命令。")
 		}
 		hint(c, wizardRestoreText())
 	})
@@ -300,7 +300,7 @@ func (a *App) wizardPlanStep(c *ui.Context) {
 	}
 	biz, bizOK := a.wizardBusinessAdapter()
 	inet, inetOK := a.wizardInternetAdapter()
-	panelHeader(c, "2 核对精确计划", 0, func() {
+	nsSection(c, "check", "2 核对精确计划", nsLabel("精确计划按当前路由表生成；每条命令与跳过原因都列在下方。", "The exact plan is generated from the current route table; every command and skip reason is listed below."), func() {
 		pill(c, fmt.Sprintf("%d 个网段", len(a.Wizard.Targets)), colInfo, colInfoBg, colInfoBorder)
 		if !review.at.IsZero() {
 			pill(c, "路由表 "+review.at.Format("15:04:05"), colTextMuted, colSurfaceSubtle, colBorderSoft)
@@ -345,7 +345,7 @@ func (a *App) wizardPlanStep(c *ui.Context) {
 
 func (a *App) wizardResultStep(c *ui.Context) {
 	biz, _ := a.wizardBusinessAdapter()
-	panelHeader(c, "3 执行结果", 0, nil, func() {
+	nsSection(c, "shield", "3 执行结果", nsLabel("显示执行状态、每一步的回读结果与可撤销信息；失败补偿也会在这里标明。专业模式保留完整参数，可打开「内网分流路由」查看原始输出、精确单条删除或撤销上次分流。", "Shows the run status, each read-back result and undo details, including compensation on failure. Professional mode keeps full parameters, raw output, single-route deletion and undo in the split-routing window."), nil, func() {
 		if a.busyNow() || a.Wizard.Reading {
 			hint(c, "正在执行精确计划，请稍候；完成后本窗口会自动刷新结果。")
 			return
@@ -387,9 +387,6 @@ func (a *App) wizardResultStep(c *ui.Context) {
 		if a.Wizard.Err != "" {
 			note(c, a.Wizard.Err)
 		}
-	})
-	panel(c, "后续操作", 0, func() {
-		hint(c, "专业模式保留完整参数：可打开「内网分流路由」查看路由表原始输出、精确单条删除或撤销上次分流。")
 	})
 }
 

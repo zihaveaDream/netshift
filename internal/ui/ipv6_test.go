@@ -156,8 +156,9 @@ func TestIPv6WindowShowsReadOnlyInfoAndUnknownSource(t *testing.T) {
 	}
 	tt := ui.NewTester(app.IPv6View, 900, 1600)
 	text := ipv6Texts(tt)
+	assertHoverHelp(t, tt, tr("v6.info")+"说明", "所选网卡的 IPv6 地址", "不进行任何主动探测", "也不会关闭 IPv6")
 	for _, want := range []string{
-		"本机 IPv6 信息（仅当前所选接口）",
+		"本机 IPv6 信息",
 		"以太网",
 		"NIC-1",
 		"fe80::1234/64",
@@ -171,7 +172,6 @@ func TestIPv6WindowShowsReadOnlyInfoAndUnknownSource(t *testing.T) {
 		"fe80::1",
 		"2001:db8::53",
 		"DNS 来源：手动",
-		"不进行任何主动探测",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("IPv6 window missing %q", want)

@@ -77,14 +77,14 @@ func (a *App) copyShownLog(c *ui.Context) {
 	text, _, _, filtered := a.displayedLogText()
 	if text == "" {
 		if filtered && strings.TrimSpace(a.LogText) != "" {
-			a.setStatus("✗ 筛选结果为空，没有可复制的日志")
+			a.setActionStatus("log", nsLabel("复制日志", "Copy log"), "✗ 筛选结果为空，没有可复制的日志")
 			return
 		}
-		a.setStatus("✗ 当前没有可复制的日志")
+		a.setActionStatus("log", nsLabel("复制日志", "Copy log"), "✗ 当前没有可复制的日志")
 		return
 	}
 	n := strings.Count(text, "\n") + 1
-	c.WriteClipboard(text)
+	copyWithNotice(c, text, fmt.Sprintf(nsLabel("%d 行日志", "%d log lines"), n))
 	a.setStatus(fmt.Sprintf("✓ 已复制当前显示的 %d 行", n))
 }
 
@@ -92,14 +92,14 @@ func (a *App) copyShownLog(c *ui.Context) {
 func (a *App) copyWholeLog(c *ui.Context) {
 	text, err := a.store.ReadWholeLog()
 	if err != nil {
-		a.setStatus("✗ 复制完整日志失败：" + err.Error())
+		a.setActionStatus("log", nsLabel("复制日志", "Copy log"), "✗ 复制完整日志失败："+err.Error())
 		return
 	}
 	if text == "" {
-		a.setStatus("✗ 日志文件不存在或为空")
+		a.setActionStatus("log", nsLabel("复制日志", "Copy log"), "✗ 日志文件不存在或为空")
 		return
 	}
-	c.WriteClipboard(text)
+	copyWithNotice(c, text, nsLabel("完整日志", "Full log"))
 	a.setStatus(fmt.Sprintf("✓ 已复制完整日志（%d 行）", strings.Count(text, "\n")+1))
 }
 

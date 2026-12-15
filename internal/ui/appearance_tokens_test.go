@@ -34,10 +34,10 @@ func TestAppearanceTokensModesAndRepeatedSwitching(t *testing.T) {
 	resetAppearanceForTest(t)
 	lightBg := colBackground
 	lightCode := colCodeBg
-	if lightBg != ui.Hex("#e8edf3") || lightCode == lightBg {
+	if lightBg != ui.Hex("#f2f5fa") || lightCode == lightBg {
 		t.Fatalf("default light tokens changed: bg=%v code=%v", lightBg, lightCode)
 	}
-	if rowH != 30 || buttonH != 30 || bodySize != 13.5 || hintSize != 12 || titleSize != 14 || unit != 4 {
+	if rowH != 30 || buttonH != 30 || bodySize != 14 || hintSize != 12 || titleSize != 16 || unit != 4 {
 		t.Fatalf("default geometry changed: rowH=%v buttonH=%v body=%v hint=%v title=%v unit=%v", rowH, buttonH, bodySize, hintSize, titleSize, unit)
 	}
 
@@ -65,11 +65,11 @@ func TestAppearanceTokensModesAndRepeatedSwitching(t *testing.T) {
 
 	// Compact and large text change layout tokens; standard/large combine.
 	applyAppearanceTokens(model.AppearanceSettings{Density: model.AppearanceDensityCompact}, false, false)
-	if rowH != 26 || buttonH != 26 || panelHeaderH != 32 || windowPad != 10 || bodySize != 13.5 {
+	if rowH != 26 || buttonH != 26 || panelHeaderH != 32 || windowPad != 10 || bodySize != 14 {
 		t.Errorf("compact tokens = rowH %v buttonH %v header %v pad %v body %v", rowH, buttonH, panelHeaderH, windowPad, bodySize)
 	}
 	applyAppearanceTokens(model.AppearanceSettings{FontScale: model.AppearanceFontScaleLarge}, false, false)
-	if bodySize != 15.5 || hintSize != 13.5 || titleSize != 16 || rowH != 36 {
+	if bodySize != 15.5 || hintSize != 13.5 || titleSize != 18 || rowH != 36 {
 		t.Errorf("large tokens = body %v hint %v title %v rowH %v", bodySize, hintSize, titleSize, rowH)
 	}
 	applyAppearanceTokens(model.AppearanceSettings{Density: model.AppearanceDensityCompact, FontScale: model.AppearanceFontScaleLarge}, false, false)
@@ -91,10 +91,10 @@ func TestAppearanceTokensModesAndRepeatedSwitching(t *testing.T) {
 	}
 	// Switching back restores the exact original light standard tokens.
 	applyAppearanceTokens(model.AppearanceSettings{}, false, false)
-	if colBackground != lightBg || colCodeBg != lightCode || rowH != 30 || buttonH != 30 || bodySize != 13.5 || hintSize != 12 || titleSize != 14 || unit != 4 {
+	if colBackground != lightBg || colCodeBg != lightCode || rowH != 30 || buttonH != 30 || bodySize != 14 || hintSize != 12 || titleSize != 16 || unit != 4 {
 		t.Errorf("switching back changed defaults: bg=%v code=%v rowH=%v body=%v", colBackground, colCodeBg, rowH, bodySize)
 	}
-	if !strings.Contains(activeFontFamily, "Noto Serif SC") {
+	if !strings.Contains(activeFontFamily, "system-ui") || !strings.Contains(activeFontFamily, "Segoe UI") || strings.Contains(activeFontFamily, "Noto Serif SC") {
 		t.Errorf("default font not restored: %q", activeFontFamily)
 	}
 }
@@ -121,7 +121,8 @@ func TestAppearanceViewPreviewApplyPersistAndRestoreDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt := ui.NewTester(app.AppearanceView, 820, 1100)
-	if !tt.HasText("预览（选择后立即更新，应用后全局生效）") || !tt.HasText("超长名称预览") {
+	assertHoverHelp(t, tt, "外观预览说明", "选择后立即更新预览", "所有窗口使用新的外观")
+	if !tt.HasText("外观预览") || !tt.HasText("超长名称预览") {
 		t.Fatalf("preview missing: %v", tt.Texts())
 	}
 	if err := tt.Click("深色"); err != nil {
@@ -180,7 +181,7 @@ func TestAppearanceViewPreviewApplyPersistAndRestoreDefaults(t *testing.T) {
 	if err := tt.Click("恢复默认"); err != nil {
 		t.Fatalf("click restore defaults: %v", err)
 	}
-	if activePalette.Dark || rowH != 30 || buttonH != 30 || bodySize != 13.5 || hintSize != 12 || !strings.Contains(activeFontFamily, "Noto Serif SC") {
+	if activePalette.Dark || rowH != 30 || buttonH != 30 || bodySize != 14 || hintSize != 12 || !strings.Contains(activeFontFamily, "system-ui") || strings.Contains(activeFontFamily, "Noto Serif SC") {
 		t.Errorf("defaults not restored: dark=%v rowH=%v body=%v font=%q", activePalette.Dark, rowH, bodySize, activeFontFamily)
 	}
 	loaded, err = st.LoadSettings()
@@ -246,7 +247,7 @@ func TestAppearanceFollowsSystemThemeChangesOnlyWhenSelected(t *testing.T) {
 	}
 	dark = false
 	app.onSystemAppearanceChanged()
-	if activePalette.Dark || colBackground != ui.Hex("#e8edf3") {
+	if activePalette.Dark || colBackground != ui.Hex("#f2f5fa") {
 		t.Errorf("system light change not followed: dark=%v bg=%v", activePalette.Dark, colBackground)
 	}
 	hc = true
@@ -277,7 +278,7 @@ func TestAppearanceCorruptAndNewerSettingsAreProtected(t *testing.T) {
 	if err := app.LoadAppearance(); err == nil || !strings.Contains(err.Error(), "已备份") {
 		t.Fatalf("corrupt load error = %v", err)
 	}
-	if activePalette.Dark || colBackground != ui.Hex("#e8edf3") {
+	if activePalette.Dark || colBackground != ui.Hex("#f2f5fa") {
 		t.Error("corrupt settings did not fall back to default light look")
 	}
 	tt := ui.NewTester(app.AppearanceView, 820, 900)

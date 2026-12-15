@@ -25,7 +25,7 @@ import (
 const version = "0.2.0"
 
 const (
-	appTitle = "NetShift · 网络配置工具箱"
+	appTitle = "NetShift — 网络配置工具箱"
 )
 
 func main() {

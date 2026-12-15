@@ -538,7 +538,10 @@ func (a *App) consumeLaunchWake() {
 func (a *App) launchSettingsPanel(c *ui.Context) {
 	a.launchEnsureLoaded()
 	admin := a.launchIsElevated()
-	panel(c, tr("launch.title"), 0, func() {
+	help := nsLabel(
+		"普通用户默认直接打开查看。只有主动点击并确认后，才会弹出标准 Windows UAC 请求管理员权限并重启；重启不会自动重放任何写入，UAC 取消或提权失败时本窗口保留并继续可用。",
+		"Standard users can open and view directly. Windows UAC appears only after you click and confirm; the restart never replays writes, and cancelling or a failed elevation keeps this window open.")
+	nsSection(c, "power", tr("launch.title"), help, nil, func() {
 		if admin {
 			hint(c, "当前进程：管理员模式（可修改网络配置；无需再次请求提权）")
 		} else {
@@ -557,22 +560,34 @@ func (a *App) launchSettingsPanel(c *ui.Context) {
 				hint(c, "已设置 NETSHIFT_NO_ELEVATE：不会发起 UAC 请求")
 			}
 		})
-		hint(c, "普通用户默认可直接打开查看。仅在你主动点击并确认后，才会弹出标准 Windows UAC 请求管理员权限并重启；重启会关闭当前窗口，未保存草稿、未提交修改不会带入新实例，也不会自动重放任何写入。当前 UAC 取消或提权失败时，本窗口保留并继续可用。")
+		hint(c, nsLabel(
+			"重启会关闭当前窗口：未保存草稿、未提交修改不会带入新实例，也不会自动重放任何写入。",
+			"Restart closes this window: unsaved drafts and uncommitted edits are not carried over, and no writes are replayed."))
 		ui.Divider(c)
-		closeToTray := a.Launch.CloseToTray
-		if ui.Checkbox(c, &closeToTray, tr("launch.tray")).FontSize(bodySize).Changed() {
-			a.setCloseToTray(closeToTray)
-		}
-		if a.Launch.TrayUsable {
-			hint(c, "关闭到托盘仅在托盘可用时生效；托盘菜单「退出程序」仍走退出保护（临时配置待恢复提示）。")
-		} else {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			closeToTray := a.Launch.CloseToTray
+			if ui.Checkbox(c, &closeToTray, tr("launch.tray")).FontSize(bodySize).Changed() {
+				a.setCloseToTray(closeToTray)
+			}
+			nsHelp(c, nsLabel("关闭到托盘", "Close to tray"), nsLabel(
+				"关闭到托盘仅在托盘可用时生效；托盘菜单「退出程序」仍走退出保护（临时配置待恢复提示）。",
+				"Close to tray applies only while the tray is available; the tray Exit command still uses exit protection for pending restores."))
+		})
+		if !a.Launch.TrayUsable {
 			hint(c, "当前托盘不可用：关闭主窗口仍将退出程序，无法启用关闭到托盘。")
 		}
-		login := a.Launch.OpenAtLogin
-		if ui.Checkbox(c, &login, tr("launch.login")).FontSize(bodySize).Changed() {
-			a.setOpenAtLogin(login)
-		}
-		hint(c, "登录启动仅对当前用户账户生效，以普通权限运行（不以管理员权限自启动），不创建服务或计划任务，不修改安全策略；可在此取消，或在任务管理器启动项关闭。范围：仅当前账户的登录启动项，撤销后移除。")
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			login := a.Launch.OpenAtLogin
+			if ui.Checkbox(c, &login, tr("launch.login")).FontSize(bodySize).Changed() {
+				a.setOpenAtLogin(login)
+			}
+			nsHelp(c, nsLabel("登录启动", "Launch at login"), nsLabel(
+				"登录启动通过当前账户启动项管理；可在此取消，或在任务管理器启动项关闭，撤销后移除。",
+				"Launch at login uses the current user's startup entry; disable it here or in Task Manager, and removing it clears the entry."))
+		})
+		hint(c, nsLabel(
+			"仅当前用户，普通权限（不以管理员权限自启动）；不创建服务或计划任务，不修改安全策略。",
+			"Current user only with standard privileges (never auto-starts elevated); creates no service or scheduled task and does not change security policy."))
 		if a.Launch.Notice != "" {
 			hint(c, a.Launch.Notice)
 		}
@@ -585,10 +600,10 @@ func (a *App) launchDialogs(c *ui.Context) {
 	}
 	extra := ""
 	if n, m := len(a.PendingRestores()), a.envActiveCount(); n+m > 0 {
-		extra = fmt.Sprintf("\n· 有 %d 个待恢复配置、%d 个活动环境。重启后倒计时停止，记录保留在原账户数据目录，请在新窗口手动处理。", n, m)
+		extra = fmt.Sprintf("\n- 有 %d 个待恢复配置、%d 个活动环境。重启后倒计时停止，记录保留在原账户数据目录，请在新窗口手动处理。", n, m)
 	}
 	res := ui.AlertDialog(c, &a.Launch.ConfirmElevate, "请求管理员模式并重启",
-		"将弹出标准 Windows UAC 请求管理员权限并重启 NetShift。\n\n· 重启会关闭当前窗口：未保存草稿、未提交的表单修改不会带入新实例，程序不会自动重放任何写入操作。\n· 新实例不携带任何操作命令或敏感参数。\n· 取消时当前窗口保留，重新取得数据锁后可继续操作。"+extra+"\n\n确定继续吗？",
+		"将弹出标准 Windows UAC 请求管理员权限并重启 NetShift。\n\n- 重启会关闭当前窗口：未保存草稿、未提交的表单修改不会带入新实例，程序不会自动重放任何写入操作。\n- 新实例不携带任何操作命令或敏感参数。\n- 取消时当前窗口保留，重新取得数据锁后可继续操作。"+extra+"\n\n确定继续吗？",
 		"取消", "请求管理员并重启")
 	switch res {
 	case 1:

@@ -113,7 +113,11 @@ func (a *App) undoFormEdit() bool {
 // keyboard, so the window shortcuts wait behind it (the modal itself handles
 // Escape, Enter and text focus).
 func (a *App) mainModalOpen() bool {
-	if a.paste.Open || a.ConfirmRestart || a.ConfirmShowVirtual {
+	w := &a.work
+	if w.SystemOpen || w.AdaptersOpen || w.LiveOpen || w.SwitchOpen || w.DiffOpen || w.ResetOpen || w.KeysOpen || a.restorePreviewOpen() {
+		return true
+	}
+	if a.Pre.ConfirmDelete || a.Pre.ConflictOpen || a.paste.Open || a.ConfirmRestart || a.ConfirmShowVirtual {
 		return true
 	}
 	if a.Apply.Pending != nil && a.Apply.Pending.Open {
@@ -153,6 +157,29 @@ func (a *App) mainShortcuts(c *ui.Context) {
 		return
 	}
 	cmd := ui.Cmd
+	if c.Shortcut(cmd, ui.KeyO) && a.shortcutReady("打开方案管理", false) {
+		if a.keys.hooks != nil && a.keys.hooks.presets != nil {
+			a.keys.hooks.presets()
+		} else {
+			a.openPresets()
+		}
+		return
+	}
+	if c.Shortcut(cmd, ui.KeyH) && a.shortcutReady("打开配置历史", true) {
+		if a.keys.hooks != nil && a.keys.hooks.snapshotHistory != nil {
+			a.keys.hooks.snapshotHistory()
+		} else {
+			a.openSnapshotHistory()
+		}
+		return
+	}
+	if a.work.page != pageNetwork {
+		// 非网络页中不要让 Ctrl+S、Ctrl+Enter 或撤销操作碰到隐藏的配置表单。
+		if c.Shortcut(0, ui.KeyEscape) {
+			a.showNetworkPage()
+		}
+		return
+	}
 	if c.Shortcut(0, ui.KeyF5) {
 		a.refreshData()
 	}
@@ -163,15 +190,6 @@ func (a *App) mainShortcuts(c *ui.Context) {
 				a.keys.hooks.save()
 			} else {
 				a.saveCurrent()
-			}
-		}
-	}
-	if c.Shortcut(cmd, ui.KeyO) {
-		if a.shortcutReady("打开方案管理", false) {
-			if a.keys.hooks != nil && a.keys.hooks.presets != nil {
-				a.keys.hooks.presets()
-			} else {
-				a.openPresets()
 			}
 		}
 	}
@@ -189,15 +207,6 @@ func (a *App) mainShortcuts(c *ui.Context) {
 	if c.Shortcut(cmd, ui.KeyF) {
 		a.work.SearchFocus = true
 		a.setStatus("已定位到「常用方案」搜索框，输入关键词筛选；Esc 清除搜索")
-	}
-	if c.Shortcut(cmd, ui.KeyH) {
-		if a.shortcutReady("打开配置历史", true) {
-			if a.keys.hooks != nil && a.keys.hooks.snapshotHistory != nil {
-				a.keys.hooks.snapshotHistory()
-			} else {
-				a.openSnapshotHistory()
-			}
-		}
 	}
 	if c.Shortcut(cmd, ui.KeyD) {
 		if a.shortcutReady("打开 DHCP 历史", false) {
@@ -223,7 +232,8 @@ func (a *App) mainShortcuts(c *ui.Context) {
 		}
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
-		if strings.TrimSpace(a.work.PresetQuery) != "" {
+		if a.work.SearchOpen || strings.TrimSpace(a.work.PresetQuery) != "" {
+			a.work.SearchOpen = false
 			a.work.PresetQuery = ""
 			a.setStatus("已清除常用方案搜索")
 		}

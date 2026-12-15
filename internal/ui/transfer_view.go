@@ -85,10 +85,11 @@ func (a *App) TransferView(c *ui.Context) {
 }
 
 func (a *App) transferExportPanel(c *ui.Context) {
-	panelHeader(c, tr("transfer.export.title"), 0, func() {
+	nsSection(c, "box", tr("transfer.export.title"), nsLabel(
+		"只导出当前 NetShift 数据目录与本地方案；不含日志、临时运行态、待恢复项、快照或凭据。敏感身份字段与 DHCP 历史默认不选。",
+		"Exports only the current NetShift data directory and local profiles; logs, runtime state, pending restores, snapshots and credentials are excluded. Identity fields and DHCP history are unselected by default."), func() {
 		pill(c, "仅本地文件", colInfo, colInfoBg, colInfoBorder)
 	}, func() {
-		hint(c, "只导出当前 NetShift 数据目录与本地方案；不含日志、临时运行态、待恢复项、快照或凭据。敏感身份字段与 DHCP 历史默认不选。")
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tr("transfer.output")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			if textField(c, &a.Transfer.OutputPath, 0).Grow(1).Placeholder("选择或填写本地备份 JSON 路径").Changed() {
@@ -122,7 +123,7 @@ func (a *App) transferExportPanel(c *ui.Context) {
 					meta := p.Location
 					if ip := p.PrimaryIP(); ip != "" {
 						if meta != "" {
-							meta += " · "
+							meta += "  "
 						}
 						meta += ip
 					}
@@ -149,16 +150,19 @@ func (a *App) transferExportPanel(c *ui.Context) {
 		}
 		actionRow(c, func() {
 			primaryButton(c, tr("transfer.export"), 116, func() { a.transferExport() })
-			hint(c, "备份校验通过后才替换目标文件。")
+			nsHelp(c, tr("transfer.export"), nsLabel(
+				"备份校验通过后才替换目标文件。",
+				"The target file is replaced only after the backup verifies."))
 		})
 	})
 }
 
 func (a *App) transferImportPanel(c *ui.Context) {
-	panelHeader(c, tr("transfer.import.title"), 0, func() {
+	nsSection(c, "down", tr("transfer.import.title"), nsLabel(
+		"先校验格式、版本、大小、条数、字段与 SHA-256 内容摘要；其他备份分区只在文档中归档，不导入、不改动当前设置/环境/DHCP 历史/子网记录。",
+		"Validates format, version, size, counts, fields and the SHA-256 digest first; other backup sections are only archived in the document and are not imported or applied to settings, environments, DHCP history or subnet records."), func() {
 		pill(c, "确认前不写入", colWarn, colWarnBg, colWarnBorder)
 	}, func() {
-		hint(c, "先校验格式、版本、大小、条数、字段与 SHA-256 内容摘要；其他备份分区只在文档中归档，不导入、不改动当前设置/环境/DHCP 历史/子网记录。")
 		ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tr("transfer.backup_file")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 			textField(c, &a.Transfer.ImportPath, 0).Grow(1).Placeholder("选择要预览的本地备份 JSON 文件")
@@ -174,7 +178,9 @@ func (a *App) transferImportPanel(c *ui.Context) {
 		}
 		actionRow(c, func() {
 			primaryButton(c, tr("transfer.preview_import"), 116, func() { a.transferPreviewImport() })
-			hint(c, "预览不会写入任何文件；进入下方逐项选择与确认。")
+			nsHelp(c, tr("transfer.preview_import"), nsLabel(
+				"预览不会写入任何文件；进入下方逐项选择与确认。",
+				"Preview writes no files; it opens item-by-item choices and confirmation below."))
 		})
 		if a.Transfer.ImportLoaded && a.Transfer.ImportPreview != nil {
 			a.transferImportPreviewBody(c, a.Transfer.ImportPreview)
@@ -204,7 +210,7 @@ func (a *App) transferImportPreviewBody(c *ui.Context, preview *store.ImportPrev
 		labelToGUID := map[string]string{"保持原网卡名称": ""}
 		choices := []string{"保持原网卡名称"}
 		for _, guid := range localGUIDs {
-			label := fmt.Sprintf("%s · %s", a.Transfer.ImportLocal[guid], guid)
+			label := fmt.Sprintf("%s  %s", a.Transfer.ImportLocal[guid], guid)
 			choices = append(choices, label)
 			labelToGUID[label] = guid
 		}
@@ -283,7 +289,11 @@ func (a *App) transferImportPreviewBody(c *ui.Context, preview *store.ImportPrev
 	ui.Divider(c)
 	actionRow(c, func() {
 		primaryButton(c, tr("transfer.confirm_import"), 148, func() { a.transferConfirmImport() })
+		nsHelp(c, tr("transfer.confirm_import"), nsLabel(
+			"确认时会再次核对当前方案库、GUID 映射与预览是否一致；改写前独占备份并核对原 ip.dat。",
+			"Confirmation rechecks the current profile store, GUID mapping and preview; before writing it takes an exclusive backup and verifies the original ip.dat."))
 	})
-	hint(c, "确认时会再次核对当前方案库、GUID 映射与预览是否一致；改写前独占备份并核对原 ip.dat。")
-	hint(c, "导入只写入方案库 ip.dat 并刷新托盘，不写系统、不应用、不改设置/环境/DHCP 历史/子网记录；失败保留旧文件与草稿。")
+	hint(c, nsLabel(
+		"导入只写入方案库 ip.dat 并刷新托盘：不写系统、不应用、不改设置/环境/DHCP 历史/子网记录；失败保留旧文件与草稿。",
+		"Import writes only the profile store ip.dat and refreshes the tray: no system changes, nothing applied, settings/environments/DHCP history/subnet records untouched; failures keep the old file and draft."))
 }

@@ -23,15 +23,15 @@ func TestWorkspaceTypedPrefixAcrossFrames(t *testing.T) {
 		tt.Key(0, ui.KeyTab)
 		tt.Frame()
 	}
-	typeField("IP 地址:", "10.0.0.5/24")
+	typeField("IP 地址：", "10.0.0.5/24")
 	if a.Form.IP != "10.0.0.5" || a.Form.Mask != "255.255.255.0" {
 		t.Errorf("CIDR: %+v", a.Form)
 	}
-	typeField("子网掩码:", "255.255.0.0")
+	typeField("子网掩码：", "255.255.0.0")
 	if a.Form.Mask != "255.255.0.0" {
 		t.Errorf("手输掩码: %q", a.Form.Mask)
 	}
-	typeField("子网掩码:", "/8")
+	typeField("子网掩码：", "/8")
 	if a.Form.Mask != "255.0.0.0" {
 		t.Errorf("短前缀: %q", a.Form.Mask)
 	}
@@ -43,12 +43,26 @@ func TestWorkspaceLargeTextFitsModeControls(t *testing.T) {
 	a := newLayoutApp(t)
 	for _, width := range []int{680, 780, 920, 944, 1020, 1100} {
 		tt := ui.NewTester(a.MainView, width, 580)
-		for _, label := range []string{"地址保持不变", "DNS 保持不变", "清空网关", "配置历史", "网卡总览", "网络环境"} {
+		labels := []string{"IP 地址分配", "DNS 服务器", "保持不变", "清空网关", "配置历史", "网卡总览"}
+		labels = append(labels, "工具箱", "Crafted By OAyy")
+		if tt.HasText("网络环境") {
+			t.Errorf("%d DIP 主窗底栏仍包含网络环境", width)
+		}
+		for _, label := range labels {
 			r := bounds(t, tt, label)
 			if r.X < 0 || r.X+r.W > float32(width) {
 				t.Errorf("%d DIP %s 越界: %+v", width, label, r)
 			}
 		}
+		if err := tt.Click("工具箱"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		r := bounds(t, tt, "网络环境")
+		if r.X < 0 || r.X+r.W > float32(width) {
+			t.Errorf("%d DIP 工具箱网络环境越界: %+v", width, r)
+		}
+		a.showNetworkPage()
 	}
 }
 

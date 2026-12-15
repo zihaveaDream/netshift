@@ -6,205 +6,213 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netshift/internal/model"
 	"netshift/internal/store"
 )
 
 // openQuickFill opens the quick-fill management window. The main window's
-// quick-fill row reads the same preferences from a.work.Quick.
+// quick-fill rows read the same preferences from a.work.Quick.
 func (a *App) openQuickFill() {
 	a.ensureQuickFill()
-	a.openWindow("quickfill", "快填管理 - NetShift", 720, 720, 620, 520, a.QuickFillView)
+	a.openWindow("quickfill", tr("window.quickfill"), 720, 720, 620, 520, a.QuickFillView)
 }
 
-// quickFillRow draws the main form's quick-fill chips: the original built-in
-// mask and DNS chips stay first, followed by recently used values, custom
-// entries and the management entry. Mask chips follow the explicit address
-// mode; DNS chips follow the explicit DNS mode.
-func (a *App) quickFillRow(c *ui.Context, auto, dnsOff bool) {
-	a.ensureQuickFill()
-	prefs := a.work.Quick.Prefs
-	ui.Row(c).Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tr("main.quick.label")).FontSize(hintSize).TextColor(colLabel).SingleLine()
-		shownMask := map[string]bool{}
-		for _, preset := range quickFillBuiltinMasks {
-			p := preset
-			shownMask[p.Mask] = true
-			quickChip(c, p.Label, auto, func() { a.quickFillUsesMask(p.Mask) }).
-				Tooltip("内置子网掩码 " + p.Mask)
-		}
-		shownDNS := map[string]bool{}
-		for _, preset := range quickFillBuiltinDNS {
-			p := preset
-			shownDNS[p.Entry] = true
-			quickChip(c, p.Label, dnsOff, func() { a.quickFillUsesDNS(p.Entry) }).
-				Tooltip("内置 " + quickFillDNSTooltip(p.Entry))
-		}
-		for _, mask := range prefs.RecentMasks {
-			if shownMask[mask] {
-				continue
+func quickFillCard(c *ui.Context, icon, title, help string, headerRight func(), fn func()) ui.Element {
+	return nsSection(c, icon, title, help, headerRight, fn)
+}
+
+func quickFillDeleteAction(c *ui.Context, label string, onClick func()) ui.Element {
+	b := ui.ButtonBase(c).Height(28).PaddingX(8).AlignItems(ui.Center).Justify(ui.Center).Radius(ctrlRadius)
+	if b.Hovered() {
+		b = b.Background(colSurfaceHover)
+	}
+	b.OnClick(onClick).Children(func() {
+		ui.Text(c, label).FontSize(hintSize).FontWeight(weightRegular).TextColor(colDanger).SingleLine()
+	})
+	return b
+}
+
+func quickFillManageRow(c *ui.Context, name, value string, disabled bool, onUse, onEdit, onDelete func()) {
+	ui.Row(c).Gap(rowGap).PaddingY(3).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(c, name).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").
+				MinWidth(0).Tooltip(name)
+			if value != "" {
+				ui.Text(c, value).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
+					MinWidth(0).Tooltip(value)
 			}
-			shownMask[mask] = true
-			m := mask
-			quickChip(c, quickFillMaskLabel(m), auto, func() { a.quickFillUsesMask(m) }).
-				Tooltip("最近使用掩码 " + m)
+		})
+		nsAction(c, "", nsLabel("填入", "Fill"), onUse).Shrink(0).Disabled(disabled)
+		if onEdit != nil {
+			nsAction(c, "", nsLabel("编辑", "Edit"), onEdit).Shrink(0)
 		}
-		for _, mask := range prefs.CustomMasks {
-			if shownMask[mask] {
-				continue
-			}
-			shownMask[mask] = true
-			m := mask
-			quickChip(c, quickFillMaskLabel(m), auto, func() { a.quickFillUsesMask(m) }).
-				Tooltip("自定义掩码 " + m)
-		}
-		for _, entry := range prefs.RecentDNS {
-			if shownDNS[entry] {
-				continue
-			}
-			shownDNS[entry] = true
-			e := entry
-			quickChip(c, quickFillDNSLabel(e), dnsOff, func() { a.quickFillUsesDNS(e) }).
-				Tooltip("最近使用 " + quickFillDNSTooltip(e))
-		}
-		for _, entry := range prefs.CustomDNS {
-			if shownDNS[entry] {
-				continue
-			}
-			shownDNS[entry] = true
-			e := entry
-			quickChip(c, quickFillDNSLabel(e), dnsOff, func() { a.quickFillUsesDNS(e) }).
-				Tooltip("自定义 " + quickFillDNSTooltip(e))
-		}
-		quickChip(c, tr("main.quick.manage"), false, a.openQuickFill).
-			Tooltip("编辑自定义及最近使用的 DNS / 掩码快填；所有快填只改表单草稿，不写入系统")
-		if a.work.Quick.Err != "" {
-			quickChip(c, "⚠ 快填偏好异常", false, a.openQuickFill).Tooltip(a.work.Quick.Err)
+		if onDelete != nil {
+			quickFillDeleteAction(c, nsLabel("删除", "Delete"), onDelete).Shrink(0)
 		}
 	})
 }
 
 // QuickFillView is the management page for custom and recently used DNS /
-// mask quick fills. Every save goes through the quick_fill namespace with
-// failure protection: the lists change only after the file write succeeds.
+// mask quick fills plus optional custom display names. Every save goes
+// through the quick_fill namespace with failure protection: the lists and
+// names change only after the file write succeeds.
 func (a *App) QuickFillView(c *ui.Context) {
 	useTheme(c)
 	a.localeEnsureLoaded()
 	a.ensureQuickFill()
 	q := &a.work.Quick
+	labelW := localeWidth(5*hintSize, 8*hintSize)
+	actionW := localeWidth(7*bodySize, 9*bodySize)
+	maskDisabled := a.Form.Mode != formAddressManual || a.busyNow()
+	dnsDisabled := a.Form.DNSChoice() != model.ModeManual || a.busyNow()
 	ui.Column(c).Fill().Background(colBackground).FontWeight(weightRegular).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				if q.Err != "" {
-					note(c, "快填偏好读取/保存异常："+q.Err)
+					note(c, nsLabel("快填偏好读取/保存异常：", "Quick fill read/save error: ")+q.Err)
 				}
-				hint(c, "快填只修改草稿。添加、修改或删除快填条目后，程序会立即保存列表。")
-				panelHeader(c, "自定义掩码", 0, func() {
-					pill(c, fmt.Sprintf("%d/%d", len(q.Prefs.CustomMasks), store.QuickFillMaxCustom), colTextMuted, colSurfaceSubtle, colBorderSoft)
-				}, func() {
-					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						textField(c, &q.MaskInput, 0).Grow(1).Placeholder("如 /26 或 255.255.255.192")
-						label := "添加掩码"
+
+				quickFillCard(c, "sliders", nsLabel("自定义掩码", "Custom subnet masks"),
+					nsLabel("快填只修改草稿，不写入系统。自定义名称可留空，修改后自动保存；支持 0~32 前缀（/26、26）或连续点分掩码；显示名称最多 20 个字符且不可重名，重复或无效输入不会保存。",
+						"Quick fills only edit the draft and never write to the system. Display names are optional and save automatically; names follow edited addresses and are cleaned up when entries are removed. Supports prefixes 0-32 (/26, 26) or contiguous dotted masks. Display names are at most 20 characters and must be unique; duplicate or invalid input is not saved."),
+					func() {
+						pill(c, fmt.Sprintf("%d/%d", len(q.Prefs.CustomMasks), store.QuickFillMaxCustom), colTextMuted, colSurfaceSubtle, colBorderSoft)
+					}, func() {
+						ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, nsLabel("显示名称", "Display name")).Width(labelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Shrink(0)
+							textField(c, &q.MaskNameInput, 0).Label(nsLabel("掩码显示名称", "Mask display name")).Grow(1).MinWidth(120).
+								Placeholder(nsLabel("例如：设备网段（可留空）", "e.g. Lab network (optional)"))
+						})
+						ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, nsLabel("掩码", "Mask")).Width(labelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Shrink(0)
+							textField(c, &q.MaskInput, 0).Label(nsLabel("掩码值", "Subnet mask value")).Grow(1).MinWidth(160).
+								Placeholder(nsLabel("如 /26 或 255.255.255.192", "e.g. /26 or 255.255.255.192"))
+							label := nsLabel("添加掩码", "Add mask")
+							if q.MaskEditing != "" {
+								label = nsLabel("保存修改", "Save changes")
+							}
+							primaryButton(c, label, actionW, func() { a.quickFillAddMask() }).Disabled(a.busyNow()).Shrink(0)
+							if q.MaskEditing != "" {
+								button(c, nsLabel("取消编辑", "Cancel"), 0, a.quickFillCancelMaskEdit).Shrink(0)
+							}
+						})
 						if q.MaskEditing != "" {
-							label = "保存修改"
+							hint(c, nsLabel("正在编辑自定义掩码：", "Editing custom mask: ")+quickFillMaskText(q.MaskEditing)+
+								nsLabel("（可只改显示名称）", " (display name can be changed alone)"))
 						}
-						primaryButton(c, label, 104, func() { a.quickFillAddMask() }).Disabled(a.busyNow())
-						if q.MaskEditing != "" {
-							button(c, "取消编辑", 92, a.quickFillCancelMaskEdit)
+						if q.MaskErr != "" {
+							note(c, q.MaskErr)
+						}
+						if len(q.Prefs.CustomMasks) == 0 {
+							hint(c, nsLabel("暂无自定义掩码。", "No custom masks yet."))
+						} else {
+							for _, mask := range q.Prefs.CustomMasks {
+								m := mask
+								quickFillManageRow(c, quickFillMaskDisplayName(q.Prefs, m), quickFillMaskText(m), maskDisabled, func() {
+									if a.quickFillMaskFrom("quickfill", m) {
+										a.showNetworkPage()
+									}
+								},
+									func() { a.quickFillEditMask(m) },
+									func() { a.quickFillDeleteMask(m) })
+							}
 						}
 					})
-					if q.MaskEditing != "" {
-						hint(c, "正在编辑自定义掩码："+quickFillMaskText(q.MaskEditing))
-					}
-					if q.MaskErr != "" {
-						note(c, q.MaskErr)
-					}
-					hint(c, "支持 0~32 前缀（/26、26）或连续点分掩码，重复或无效输入不会保存。")
-					if len(q.Prefs.CustomMasks) == 0 {
-						hint(c, "暂无自定义掩码。")
-					} else {
-						for _, mask := range q.Prefs.CustomMasks {
-							m := mask
-							quickFillManageRow(c, quickFillMaskText(m),
-								func() { a.quickFillEditMask(m) },
-								func() { a.quickFillDeleteMask(m) })
-						}
-					}
-				})
-				panelHeader(c, "自定义 DNS", 0, func() {
-					pill(c, fmt.Sprintf("%d/%d", len(q.Prefs.CustomDNS), store.QuickFillMaxCustom), colTextMuted, colSurfaceSubtle, colBorderSoft)
-				}, func() {
-					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						textField(c, &q.DNSInput, 0).Grow(1).Placeholder("如 1.1.1.1 或 223.5.5.5, 223.6.6.6")
-						label := "添加 DNS"
+
+				quickFillCard(c, "server", nsLabel("自定义 DNS", "Custom DNS"),
+					fmt.Sprintf(nsLabel("每个条目 1~%d 个 IPv4 DNS，用逗号或空格分隔；组内和列表重复项会自动去重。显示名称最多 20 个字符且不可重名。",
+						"Each entry holds 1-%d IPv4 DNS servers separated by commas or spaces; duplicates are removed. Display names are at most 20 characters and must be unique."), store.QuickFillMaxDNSServers),
+					func() {
+						pill(c, fmt.Sprintf("%d/%d", len(q.Prefs.CustomDNS), store.QuickFillMaxCustom), colTextMuted, colSurfaceSubtle, colBorderSoft)
+					}, func() {
+						ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, nsLabel("显示名称", "Display name")).Width(labelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Shrink(0)
+							textField(c, &q.DNSNameInput, 0).Label(nsLabel("DNS 显示名称", "DNS display name")).Grow(1).MinWidth(120).
+								Placeholder(nsLabel("例如：办公内网（可留空）", "e.g. Office DNS (optional)"))
+						})
+						ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, nsLabel("DNS", "DNS")).Width(labelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Shrink(0)
+							textField(c, &q.DNSInput, 0).Label(nsLabel("DNS 地址", "DNS addresses")).Grow(1).MinWidth(160).
+								Placeholder(nsLabel("如 1.1.1.1 或 223.5.5.5, 223.6.6.6", "e.g. 1.1.1.1 or 223.5.5.5, 223.6.6.6"))
+							label := nsLabel("添加 DNS", "Add DNS")
+							if q.DNSEditing != "" {
+								label = nsLabel("保存修改", "Save changes")
+							}
+							primaryButton(c, label, actionW, func() { a.quickFillAddDNS() }).Disabled(a.busyNow()).Shrink(0)
+							if q.DNSEditing != "" {
+								button(c, nsLabel("取消编辑", "Cancel"), 0, a.quickFillCancelDNSEdit).Shrink(0)
+							}
+						})
 						if q.DNSEditing != "" {
-							label = "保存修改"
+							hint(c, nsLabel("正在编辑自定义 DNS：", "Editing custom DNS: ")+quickFillDNSText(q.DNSEditing)+
+								nsLabel("（可只改显示名称）", " (display name can be changed alone)"))
 						}
-						primaryButton(c, label, 104, func() { a.quickFillAddDNS() }).Disabled(a.busyNow())
-						if q.DNSEditing != "" {
-							button(c, "取消编辑", 92, a.quickFillCancelDNSEdit)
+						if q.DNSErr != "" {
+							note(c, q.DNSErr)
+						}
+						if len(q.Prefs.CustomDNS) == 0 {
+							hint(c, nsLabel("暂无自定义 DNS。", "No custom DNS yet."))
+						} else {
+							for _, entry := range q.Prefs.CustomDNS {
+								e := entry
+								quickFillManageRow(c, quickFillDNSDisplayName(q.Prefs, e), quickFillDNSText(e), dnsDisabled, func() {
+									if a.quickFillDNSFrom("quickfill", e) {
+										a.showNetworkPage()
+									}
+								},
+									func() { a.quickFillEditDNS(e) },
+									func() { a.quickFillDeleteDNS(e) })
+							}
 						}
 					})
-					if q.DNSEditing != "" {
-						hint(c, "正在编辑自定义 DNS："+quickFillDNSText(q.DNSEditing))
-					}
-					if q.DNSErr != "" {
-						note(c, q.DNSErr)
-					}
-					hint(c, fmt.Sprintf("每个条目 1~%d 个 IPv4 DNS，用逗号或空格分隔；组内和列表重复项会自动去重。", store.QuickFillMaxDNSServers))
-					if len(q.Prefs.CustomDNS) == 0 {
-						hint(c, "暂无自定义 DNS。")
-					} else {
-						for _, entry := range q.Prefs.CustomDNS {
-							e := entry
-							quickFillManageRow(c, quickFillDNSText(e),
-								func() { a.quickFillEditDNS(e) },
-								func() { a.quickFillDeleteDNS(e) })
-						}
-					}
-				})
-				panelHeader(c, "最近使用", 0, func() {
-					quickChip(c, "清空最近掩码", len(q.Prefs.RecentMasks) == 0 || a.busyNow(), func() { a.quickFillClearRecentMasks() })
-					quickChip(c, "清空最近 DNS", len(q.Prefs.RecentDNS) == 0 || a.busyNow(), func() { a.quickFillClearRecentDNS() })
-				}, func() {
-					hint(c, fmt.Sprintf("只保留最近使用的 %d 条，重复使用会置顶；列表有界，读取或保存失败时保留原有状态。", store.QuickFillMaxRecent))
-					ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "最近掩码:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
+
+				quickFillCard(c, "history", nsLabel("最近使用", "Recently used"),
+					fmt.Sprintf(nsLabel("只保留最近使用的 %d 条，重复使用会置顶；列表有界，读取或保存失败时保留原有状态。点击「填入」可回填主界面草稿（仍受手动地址/DNS 模式限制）；删除仅移除最近记录。",
+						"Keeps only the newest %d entries; reuse moves an entry to the top. Reads or saves that fail keep the previous state. Use Fill to apply an entry to the main draft (manual address/DNS mode still applies); Delete only removes the recent record."), store.QuickFillMaxRecent),
+					func() {
+						pill(c, fmt.Sprintf("%d/%d", len(q.Prefs.RecentMasks)+len(q.Prefs.RecentDNS), store.QuickFillMaxRecent*2), colTextMuted, colSurfaceSubtle, colBorderSoft)
+					}, func() {
+						ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
+							quickClearMask := nsAction(c, "", nsLabel("清空最近掩码", "Clear recent masks"), func() { a.quickFillClearRecentMasks() })
+							if len(q.Prefs.RecentMasks) == 0 || a.busyNow() {
+								quickClearMask = quickClearMask.Disabled(true)
+							}
+							quickClearDNS := nsAction(c, "", nsLabel("清空最近 DNS", "Clear recent DNS"), func() { a.quickFillClearRecentDNS() })
+							if len(q.Prefs.RecentDNS) == 0 || a.busyNow() {
+								quickClearDNS = quickClearDNS.Disabled(true)
+							}
+							quickClearMask.Tooltip(nsLabel("清空最近使用的掩码", "Clear recently used masks"))
+							quickClearDNS.Tooltip(nsLabel("清空最近使用的 DNS", "Clear recently used DNS"))
+						})
 						if len(q.Prefs.RecentMasks) == 0 {
-							hint(c, "暂无")
+							hint(c, nsLabel("最近掩码：暂无", "Recent masks: none"))
 						} else {
 							for _, mask := range q.Prefs.RecentMasks {
 								m := mask
-								quickChip(c, quickFillMaskLabel(m), false, func() { a.quickFillUsesMask(m) }).
-									Tooltip("使用最近掩码 " + m + "（仅草稿；修改后请关闭本窗口到主界面查看）")
+								quickFillManageRow(c, quickFillMaskDisplayName(q.Prefs, m), quickFillMaskText(m), maskDisabled,
+									func() {
+										if a.quickFillMaskFrom("quickfill", m) {
+											a.showNetworkPage()
+										}
+									},
+									nil, func() { a.quickFillRemoveRecentMask(m) })
 							}
 						}
-					})
-					ui.Row(c).Wrap().Gap(rowGap).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "最近 DNS:").Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						if len(q.Prefs.RecentDNS) == 0 {
-							hint(c, "暂无")
+							hint(c, nsLabel("最近 DNS：暂无", "Recent DNS: none"))
 						} else {
 							for _, entry := range q.Prefs.RecentDNS {
 								e := entry
-								quickChip(c, quickFillDNSLabel(e), false, func() { a.quickFillUsesDNS(e) }).
-									Tooltip("使用最近 DNS " + quickFillDNSText(e))
+								quickFillManageRow(c, quickFillDNSDisplayName(q.Prefs, e), quickFillDNSText(e), dnsDisabled,
+									func() {
+										if a.quickFillDNSFrom("quickfill", e) {
+											a.showNetworkPage()
+										}
+									},
+									nil, func() { a.quickFillRemoveRecentDNS(e) })
 							}
 						}
 					})
-					if len(q.Prefs.RecentMasks) > 0 || len(q.Prefs.RecentDNS) > 0 {
-						hint(c, "在最近使用中点击条目标签可直接填入主界面草稿（仍受显式地址/DNS 模式限制）；下方可逐条移除。")
-						for _, mask := range q.Prefs.RecentMasks {
-							m := mask
-							quickFillManageRow(c, "最近掩码 "+quickFillMaskText(m), nil,
-								func() { a.quickFillRemoveRecentMask(m) })
-						}
-						for _, entry := range q.Prefs.RecentDNS {
-							e := entry
-							quickFillManageRow(c, "最近 DNS "+quickFillDNSText(e), nil,
-								func() { a.quickFillRemoveRecentDNS(e) })
-						}
-					}
-				})
 			})
 		})
 		footerBar(c, func() {
@@ -215,26 +223,16 @@ func (a *App) QuickFillView(c *ui.Context) {
 	})
 }
 
-func quickFillManageRow(c *ui.Context, text string, onEdit, onDelete func()) {
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		longNameText(c, text, "", bodySize, colText).Grow(1)
-		if onEdit != nil {
-			button(c, "编辑", 64, onEdit)
-		}
-		button(c, "删除", 64, onDelete)
-	})
-}
-
 // quickFillCopyTextWithStatus copies the whole address/mask, gateway and DNS
 // group and reports whether anything was copied. Kept beside the management
 // page for the workspace copy area.
 func (a *App) copyQuickFillGroup(c *ui.Context) bool {
 	text := a.quickFillCopyText()
 	if strings.TrimSpace(text) == "" {
-		a.setStatus("✗ 当前没有可整组复制的地址、掩码、网关或 DNS")
+		a.setActionStatus("main", tr("main.draft.copy_group"), "✗ 当前没有可整组复制的地址、掩码、网关或 DNS")
 		return false
 	}
-	c.WriteClipboard(text)
+	copyWithNotice(c, text, nsLabel("整组配置", "Configuration group"))
 	a.setStatus("✓ 已整组复制地址/掩码、网关与 DNS，可用智能粘贴精确回填")
 	return true
 }

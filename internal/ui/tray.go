@@ -111,7 +111,7 @@ func (a *App) trayEnvironments() ([]trayEnvEntry, string) {
 		}
 		label := env.Name
 		if env.Note != "" {
-			label += " · " + env.Note
+			label += "  " + env.Note
 		}
 		out = append(out, trayEnvEntry{ID: env.ID, Name: env.Name, Label: label})
 	}

@@ -63,7 +63,7 @@ func settingsDocument(settings model.Settings, previous []byte) (any, error) {
 		placement(oldChildren[k], v)
 	}
 	section("windows", "main", "children")
-	section("appearance", "theme", "density", "font_scale", "font")
+	section("appearance", "theme", "density", "font_scale", "font", "accent", "weight")
 	combos := func(doc map[string]any) map[string]map[string]any {
 		list, _ := doc["route_wizard_combos"].([]any)
 		index := make(map[string]map[string]any, len(list))

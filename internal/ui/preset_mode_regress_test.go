@@ -224,16 +224,17 @@ func TestPresetsListsEntryInViewByIdAtDefaultSize(t *testing.T) {
 	if r, ok := tt.Find("收起高级列表"); !ok || r.Y+r.H > 640 {
 		t.Errorf("the collapse entry is not in view: %v %v", r, ok)
 	}
-	if !app.Pre.ListsOpen || !tt.HasText("接口跃点:") {
+	if !app.Pre.ListsOpen || !tt.HasText("接口跃点：") {
 		t.Errorf("the lists did not open: %v", tt.Texts())
 	}
-	// Scrolling still reaches the rest: the lists' add row is laid out.
-	if _, ok := tt.Find("添加"); ok {
-		t.Log("add row laid out within the frame")
+	add := bounds(t, tt, "添加")
+	footer := bounds(t, tt, "保存方案修改")
+	if add.W < 24 || add.H < 24 || add.Y+add.H >= footer.Y {
+		t.Errorf("展开高级列表后添加按钮必须在首屏完整可见：%+v，底栏 %+v", add, footer)
 	}
 
 	main := ui.NewTester(app.MainView, 1020, 620)
-	for _, want := range []string{"自动获取 DNS", "使用以下 DNS", "DNS 保持不变", "地址保持不变", "应用配置"} {
+	for _, want := range []string{"IP 地址分配", "DNS 服务器", "自动获取", "手动设置", "保持不变", "预览变更"} {
 		r, ok := main.Find(want)
 		if !ok || r.Y+r.H > 620 {
 			t.Errorf("main window: %q not in view at 1020x620 (ok=%v, %v)", want, ok, r)

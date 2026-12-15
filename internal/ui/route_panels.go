@@ -26,12 +26,12 @@ func (a *App) routePlanPanel(c *ui.Context) {
 		}
 		if len(a.Route.Preview) > 0 {
 			quickChip(c, "复制命令", false, func() {
-				c.WriteClipboard(strings.Join(a.Route.Preview, "\n"))
+				copyWithNotice(c, strings.Join(a.Route.Preview, "\n"), nsLabel("路由命令", "Route commands"))
 				a.setStatus("✓ 已复制路由命令到剪贴板")
 			})
 		}
 	}
-	panelHeader(c, title, 0, headerRight, func() {
+	nsSection(c, "flash", title, nsLabel("逐条列出将执行的命令与判断结果：运行中的命令、已存在或直连而跳过的条目及其原因；已核对路由表时标题会显示核对时间。", "Lists every command to run and the reason for each skipped or existing route; when the table was read, the title shows its timestamp."), headerRight, func() {
 		if len(a.Route.Steps) > 0 {
 			ui.Column(c).Gap(4).Children(func() {
 				for _, s := range a.Route.Steps {
@@ -50,7 +50,7 @@ func (a *App) routePlanPanel(c *ui.Context) {
 			}
 		})
 		if len(a.Route.Preview) > 0 {
-			hint(c, "尚未读取路由表，以上为预估命令；执行时会先读取并核对路由表，默认路由按本网卡接口精确删除，计划有变化时要求再次确认。")
+			hint(c, "尚未读取路由表，以上为预估命令；执行时会先重新读取并核对，计划有变化时要求再次确认。")
 		}
 	})
 }
@@ -71,7 +71,7 @@ func (a *App) routeStepRow(c *ui.Context, s routing.Step, state string) {
 		fg, bg, border := routeStepColors(s.Kind, state)
 		label := s.Kind.String()
 		if state != "" {
-			label = s.Kind.String() + " · " + state
+			label = s.Kind.String() + "  " + state
 		}
 		pill(c, label, fg, bg, border)
 		note := s.Note
@@ -170,7 +170,7 @@ func (a *App) routeResultPanel(c *ui.Context) {
 		}
 		quickChip(c, "查看原始输出", false, func() { a.Route.Tab = 1 })
 	}
-	panelHeader(c, title, 0, headerRight, func() {
+	nsSection(c, "check", title, nsLabel("逐条列出本次执行的命令、类型与回读结果；失败步骤、补偿动作和未写回的路由都会在这里显示。", "Lists each command, its kind and read-back result; failed steps, compensation and routes not written back are shown here."), headerRight, func() {
 		if run.Err != nil {
 			hint(c, run.Err.Error())
 		}
@@ -231,7 +231,7 @@ func (a *App) routeUndoResultPanel(c *ui.Context) {
 			pill(c, run.FinishedAt.Format("15:04:05"), colTextMuted, colSurfaceSubtle, colBorderSoft)
 		}
 	}
-	panelHeader(c, "上次撤销结果", 0, headerRight, func() {
+	nsSection(c, "undo", "上次撤销结果", nsLabel("逐条列出上次撤销的执行结果与回读状态；部分完成时会保留剩余条目。", "Lists each undo step and read-back state; remaining items stay when the undo is partial."), headerRight, func() {
 		if run.Err != nil {
 			hint(c, run.Err.Error())
 		}
@@ -256,7 +256,7 @@ func (a *App) routeResultRow(c *ui.Context, s routing.StepRun) {
 		}
 		ui.Text(c, "> "+text).Font(monoFont).FontSize(hintSize).TextColor(colText).SingleLine().Ellipsis("…").MinWidth(0)
 		fg, bg, border := routeStepColors(s.Step.Kind, s.State.String())
-		pill(c, s.Step.Kind.String()+" · "+s.State.String(), fg, bg, border)
+		pill(c, s.Step.Kind.String()+"  "+s.State.String(), fg, bg, border)
 		detail := routeResultDetail(s)
 		if detail != "" {
 			ui.Text(c, detail).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)

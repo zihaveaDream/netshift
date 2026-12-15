@@ -16,7 +16,7 @@ func (a *App) AppearanceView(c *ui.Context) {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				a.appearanceLanguagePanel(c)
-				panel(c, tr("theme.title"), 0, func() {
+				nsSection(c, "palette", tr("theme.title"), tr("theme.explain"), nil, func() {
 					theme := a.Appearance.Draft.EffectiveTheme()
 					ui.RadioGroup(c, func() {
 						if ui.Radio(c, &theme, model.AppearanceThemeLight, tr("theme.light")).FontSize(bodySize).Changed() {
@@ -32,9 +32,10 @@ func (a *App) AppearanceView(c *ui.Context) {
 							a.Appearance.Draft.Theme = model.AppearanceThemeHighContrast
 						}
 					}).Row().Gap(colGap)
-					hint(c, tr("theme.explain"))
 				})
-				panel(c, tr("theme.fonts"), 0, func() {
+				nsSection(c, "sliders", tr("theme.fonts"), tr("theme.explain2"), nil, func() {
+					a.appearanceAccentRow(c)
+					a.appearanceWeightRow(c)
 					density := a.Appearance.Draft.EffectiveDensity()
 					ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, tr("theme.density")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
@@ -63,19 +64,18 @@ func (a *App) AppearanceView(c *ui.Context) {
 					ui.RadioGroup(c, func() {
 						ui.Text(c, tr("theme.font")).Width(labelWNarrow).FontSize(bodySize).TextColor(colLabel).SingleLine()
 						if ui.Radio(c, &font, model.AppearanceFontSerif, tr("theme.serif")).FontSize(bodySize).Changed() {
-							a.Appearance.Draft.Font = ""
+							a.Appearance.Draft.Font = model.AppearanceFontSerif
 						}
 						if ui.Radio(c, &font, model.AppearanceFontYaHei, tr("theme.yahei")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Font = model.AppearanceFontYaHei
 						}
 						if ui.Radio(c, &font, model.AppearanceFontSystem, tr("theme.default")).FontSize(bodySize).Changed() {
-							a.Appearance.Draft.Font = model.AppearanceFontSystem
+							a.Appearance.Draft.Font = ""
 						}
 						if ui.Radio(c, &font, model.AppearanceFontMono, tr("theme.mono")).FontSize(bodySize).Changed() {
 							a.Appearance.Draft.Font = model.AppearanceFontMono
 						}
 					}).Row().Gap(colGap)
-					hint(c, tr("theme.explain2"))
 				})
 				a.appearancePreviewPanel(c)
 				a.launchSettingsPanel(c)
@@ -97,35 +97,107 @@ func (a *App) AppearanceView(c *ui.Context) {
 	a.launchDialogs(c)
 }
 
+// appearanceAccentDisabled reports whether the accent choice is locked by an
+// explicit high-contrast theme or the system high-contrast setting.
+func (a *App) appearanceAccentDisabled() bool {
+	theme := a.Appearance.Draft.Normalize().EffectiveTheme()
+	if theme == model.AppearanceThemeHighContrast {
+		return true
+	}
+	return theme == model.AppearanceThemeSystem && a.Appearance.SystemHighContrast
+}
+
+// appearanceAccentRow 绘制强调色色板（钴蓝 / 青绿 / 紫罗兰）。
+func (a *App) appearanceAccentRow(c *ui.Context) {
+	current := a.Appearance.Draft.EffectiveAccent()
+	disabled := a.appearanceAccentDisabled()
+	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, nsLabel("强调色", "Accent")).Width(labelWNarrow).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
+		choices := []struct {
+			value, zh, en string
+		}{
+			{model.AppearanceAccentBlue, "钴蓝", "Cobalt"},
+			{model.AppearanceAccentTeal, "青绿", "Teal"},
+			{model.AppearanceAccentViolet, "紫罗兰", "Violet"},
+		}
+		for _, choice := range choices {
+			choice := choice
+			active := current == choice.value
+			bg, bdr, fg := colSurface, colBorder, colLabel
+			if active && !disabled {
+				bg, bdr, fg = colAccentSoft, colAccent, colAccentSoftText
+			}
+			b := ui.ButtonBase(c).Height(buttonH-2).PaddingX(10).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+				Background(bg).Border(1, bdr).Radius(ctrlRadius).Disabled(disabled)
+			if !disabled && b.Hovered() {
+				b = b.Background(colAccentSoft).Border(1, colAccent)
+				fg = colAccentSoftText
+			}
+			b.OnClick(func() {
+				if disabled {
+					return
+				}
+				if choice.value == model.AppearanceAccentBlue {
+					a.Appearance.Draft.Accent = ""
+				} else {
+					a.Appearance.Draft.Accent = choice.value
+				}
+			}).Children(func() {
+				ui.Box(c).Size(12, 12).Background(accentSwatchColor(choice.value)).Radius(6)
+				ui.Text(c, nsLabel(choice.zh, choice.en)).FontSize(hintSize).FontWeight(weightMedium).TextColor(fg).SingleLine()
+			})
+		}
+	})
+}
+
+// appearanceWeightRow 绘制字重选项（重点加粗 / 整体加粗）。
+func (a *App) appearanceWeightRow(c *ui.Context) {
+	weight := a.Appearance.Draft.EffectiveWeight()
+	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, nsLabel("字重", "Weight")).Width(labelWNarrow).FontSize(bodySize).FontWeight(weightMedium).TextColor(colLabel).SingleLine()
+		ui.RadioGroup(c, func() {
+			if ui.Radio(c, &weight, model.AppearanceWeightNormal, nsLabel("重点加粗", "Bold accents")).FontSize(bodySize).Changed() {
+				a.Appearance.Draft.Weight = ""
+			}
+			if ui.Radio(c, &weight, model.AppearanceWeightStrong, nsLabel("整体加粗", "Bold text")).FontSize(bodySize).Changed() {
+				a.Appearance.Draft.Weight = model.AppearanceWeightStrong
+			}
+		}).Row().Gap(colGap)
+	})
+}
+
 // appearancePreviewPanel draws a real sample of the draft palette, typography
 // and code block, using the same token table as the applied UI.
 func (a *App) appearancePreviewPanel(c *ui.Context) {
 	p, l, font := a.appearancePreview()
+	w := appearanceWeightsFor(a.Appearance.Draft, p)
 	ui.Column(c).Background(p.Background).Border(1, p.Border).Radius(l.cardRadius).
 		Padding(l.panelPad).Gap(l.rowGap).Children(func() {
-		ui.Row(c).Height(l.panelHeaderH-l.rowGap).PaddingX(l.panelPad).AlignItems(ui.Center).
+		ui.Row(c).MinHeight(l.panelHeaderH).Gap(7).PaddingX(l.panelPad).AlignItems(ui.Center).
 			Background(p.PanelHeader).Border(1, p.BorderSoft).Radius(l.ctrlRadius).Children(func() {
 			ui.Box(c).Size(3.5, 14).Background(p.Accent).Radius(2)
-			ui.Text(c, "预览（选择后立即更新，应用后全局生效）").Font(font).FontSize(l.titleSize).
-				FontWeight(weightHeading).TextColor(p.Text).SingleLine()
+			title := nsLabel("外观预览", "Appearance preview")
+			ui.Text(c, title).Font(font).FontSize(l.titleSize).FontWeight(w.Heading).TextColor(p.Text).SingleLine()
+			nsHelp(c, title, nsLabel("选择后立即更新预览。点击「应用并保存」后，所有窗口使用新的外观。", "The preview updates immediately. Apply and save to use the new appearance in all windows."))
 		})
 		ui.Column(c).Background(p.Surface).Border(1, p.Border).Radius(l.cardRadius).
 			Padding(l.panelPad).Gap(l.rowGap).Children(func() {
 			ui.Text(c, "正文示例：网卡配置与分流路由").Font(font).FontSize(l.bodySize).
-				FontWeight(weightRegular).TextColor(p.Text).SingleLine()
-			longNameText(c, "提示示例：改动会在应用前预览差异，失败时保留原配置。", font, l.hintSize, p.TextMuted)
+				FontWeight(w.Regular).TextColor(p.Text).SingleLine()
+			longNameText(c, "提示示例：改动会在应用前预览差异，失败时保留原配置。", font, l.hintSize, p.TextMuted).FontWeight(w.Regular)
 			ui.Row(c).Height(l.rowH).Gap(l.rowGap).AlignItems(ui.Center).Children(func() {
 				b := ui.ButtonBase(c).Height(l.buttonH).PaddingX(l.panelPad*0.8).AlignItems(ui.Center).Justify(ui.Center).
-					Background(p.Accent).Border(1, p.AccentPressed).Radius(l.ctrlRadius)
+					Background(p.Primary).Border(1, p.PrimaryPressed).Radius(l.ctrlRadius)
 				b.Children(func() {
-					ui.Text(c, "主要操作").Font(font).FontSize(l.bodySize).TextColor(p.AccentText).SingleLine()
+					ui.Text(c, "主要操作").Font(font).FontSize(l.bodySize).FontWeight(w.Heading).TextColor(p.PrimaryText).SingleLine()
 				})
-				longNameText(c, "Intel(R) Ethernet Connection (17) I219-LM · 办公室有线网卡（超长名称预览）", font, l.hintSize, p.Label).Grow(1)
+				longNameText(c, "Intel(R) Ethernet Connection (17) I219-LM  办公室有线网卡（超长名称预览）", font, l.hintSize, p.Label).FontWeight(w.Medium).Grow(1)
 			})
 			ui.Row(c).Height(l.rowH - l.rowGap).Gap(l.rowGap).AlignItems(ui.Center).Children(func() {
-				pillWith(p, c, "成功", p.Success, p.SuccessBg, p.SuccessBorder, font, l.hintSize)
-				pillWith(p, c, "警告", p.Warn, p.WarnBg, p.WarnBorder, font, l.hintSize)
-				pillWith(p, c, "错误", p.Danger, p.DangerBg, p.DangerBorder, font, l.hintSize)
+				pillWith(p, c, "强调色", p.AccentSoftText, p.AccentSoft, p.Accent, font, l.hintSize, w.Medium)
+				pillWith(p, c, "成功", p.Success, p.SuccessBg, p.SuccessBorder, font, l.hintSize, w.Medium)
+				pillWith(p, c, "警告", p.Warn, p.WarnBg, p.WarnBorder, font, l.hintSize, w.Medium)
+				pillWith(p, c, "错误", p.Danger, p.DangerBg, p.DangerBorder, font, l.hintSize, w.Medium)
 			})
 			ui.Column(c).Background(p.CodeBg).Radius(l.ctrlRadius).Padding(l.panelPad / 2).Children(func() {
 				ui.Text(c, "> route add 10.0.0.0 mask 255.0.0.0 192.168.1.1 if 12").
@@ -137,8 +209,8 @@ func (a *App) appearancePreviewPanel(c *ui.Context) {
 	})
 }
 
-func pillWith(p appearancePalette, c *ui.Context, text string, fg, bg, border ui.Color, font string, size float32) ui.Element {
+func pillWith(p appearancePalette, c *ui.Context, text string, fg, bg, border ui.Color, font string, size float32, weight int) ui.Element {
 	return ui.Row(c).Height(22).PaddingX(8).AlignItems(ui.Center).Background(bg).Border(1, border).Radius(11).Children(func() {
-		ui.Text(c, text).Font(font).FontSize(size).FontWeight(weightRegular).TextColor(fg).SingleLine()
+		ui.Text(c, text).Font(font).FontSize(size).FontWeight(weight).TextColor(fg).SingleLine()
 	})
 }

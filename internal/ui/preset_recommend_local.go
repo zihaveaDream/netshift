@@ -503,43 +503,45 @@ func (a *App) localSupplementFingerprint() string {
 // 读取本机信息 button change state or start a read.
 func (a *App) presetRecommendLocalPanel(c *ui.Context) {
 	src := &a.Pre.RecSources
-	ui.Column(c).Gap(4).Padding(6).Background(colSurface).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
-		ui.Row(c).Height(24).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "可选本机匹配：").FontSize(bodySize).TextColor(colLabel).SingleLine()
-			if ui.Checkbox(c, &src.EnableDNSSuffix, "匹配本机接口 DNS 后缀").FontSize(hintSize).Changed() {
+	ui.Column(c).Gap(6).Padding(8).Background(colSurface).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
+		ui.Row(c).MinHeight(26).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Text(c, nsLabel("可选本机匹配：", "Optional local matching:")).FontSize(bodySize).TextColor(colLabel).SingleLine()
+			nsHelp(c, nsLabel("本机匹配", "Local matching"), nsLabel(
+				"仅在点击「读取本机信息」后读取当前网卡，结果有效期 2 分钟，只保存在本次运行内存；绑定或忽略时，Wi-Fi 名称和 DNS 后缀只保存匹配摘要。",
+				"Reads the current adapter only after clicking Read local info; the result is valid for 2 minutes and kept in memory for this run only. Binding or ignoring stores only a match digest of the Wi-Fi name and DNS suffix."))
+			if ui.Checkbox(c, &src.EnableDNSSuffix, nsLabel("匹配本机接口 DNS 后缀", "Match local DNS suffix")).FontSize(hintSize).Changed() {
 				a.localSupplementOptionsChanged()
 			}
-			if ui.Checkbox(c, &src.EnableWiFiName, "匹配当前 Wi-Fi 名称").FontSize(hintSize).Changed() {
+			if ui.Checkbox(c, &src.EnableWiFiName, nsLabel("匹配当前 Wi-Fi 名称", "Match current Wi-Fi name")).FontSize(hintSize).Changed() {
 				a.localSupplementOptionsChanged()
 			}
-			quickChip(c, "读取本机信息", a.busyNow(), func() { a.requestLocalSupplementRead() })
+			presetAction(c, "refresh", nsLabel("读取本机信息", "Read local info"), a.busyNow(), func() { a.requestLocalSupplementRead() }).Shrink(0)
 		})
-		hint(c, "仅在点击后读取当前网卡，结果有效期 2 分钟。绑定或忽略时，Wi-Fi 名称和 DNS 后缀只保存匹配摘要。")
 		view := a.localSupplementView()
 		if !view.EnableDNS && !view.EnableWiFi {
-			hint(c, "本机接口 DNS 后缀与 Wi-Fi 名称匹配未启用。")
+			hint(c, nsLabel("本机接口 DNS 后缀与 Wi-Fi 名称匹配未启用。", "Local DNS suffix and Wi-Fi name matching are disabled."))
 			return
 		}
 		switch {
 		case view.Reading:
-			hint(c, "正在读取本机接口信息…")
+			hint(c, nsLabel("正在读取本机接口信息…", "Reading local interface info…"))
 		case view.HasResult:
 			if view.EnableDNS {
-				ui.Text(c, localReadStatusText("本机接口 DNS 后缀", view.Info.DNSSuffix)).
+				ui.Text(c, localReadStatusText(nsLabel("本机接口 DNS 后缀", "Local DNS suffix"), view.Info.DNSSuffix)).
 					FontSize(hintSize).TextColor(localReadStatusColor(view.Info.DNSSuffix))
 			}
 			if view.EnableWiFi {
-				ui.Text(c, localReadStatusText("当前 Wi-Fi 名称", view.Info.WiFiName)).
+				ui.Text(c, localReadStatusText(nsLabel("当前 Wi-Fi 名称", "Current Wi-Fi name"), view.Info.WiFiName)).
 					FontSize(hintSize).TextColor(localReadStatusColor(view.Info.WiFiName))
 			}
 		case view.StaleReason == "expired":
-			hint(c, "本机接口信息已过期，已停止用于匹配，请点「读取本机信息」重新读取。")
+			hint(c, nsLabel("本机接口信息已过期，已停止用于匹配，请点「读取本机信息」重新读取。", "Local interface info expired and is no longer used for matching; click Read local info to read again."))
 		case view.StaleReason == "adapter_changed":
-			hint(c, "已切换网卡，之前读取的本机接口信息已失效，请重新读取。")
+			hint(c, nsLabel("已切换网卡，之前读取的本机接口信息已失效，请重新读取。", "The adapter changed and the previous local interface info is no longer valid; read again."))
 		case view.StaleReason == "options_changed":
-			hint(c, "可选匹配项已变化，之前读取的本机接口信息已清除，请重新读取。")
+			hint(c, nsLabel("可选匹配项已变化，之前读取的本机接口信息已清除，请重新读取。", "Local matching options changed and the previous local interface info was cleared; read again."))
 		default:
-			hint(c, "尚未读取本机接口信息，点「读取本机信息」获取。")
+			hint(c, nsLabel("尚未读取本机接口信息，点「读取本机信息」获取。", "Local interface info has not been read; click Read local info."))
 		}
 	})
 }

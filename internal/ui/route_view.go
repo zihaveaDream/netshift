@@ -55,11 +55,11 @@ func (a *App) RouteView(c *ui.Context) {
 			if a.Route.Tab == 0 {
 				ui.Scroll(c).Grow(1).Children(func() {
 					ui.Column(c).Gap(rowGap).Children(func() {
-						panelHeader(c, tr("route.adapter.title"), 0, adapterHeaderRight, func() {
+						nsSection(c, "server", tr("route.adapter.title"), nsLabel("所选网卡的 IPv4 地址、掩码与默认网关；刷新后会重新匹配默认网关并更新预览。", "The selected adapter's IPv4 address, mask and default gateway; refreshing re-matches the gateway and updates the preview."), adapterHeaderRight, func() {
 							ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, emptyDash(ad.Name)).Grow(1).FontSize(bodySize).TextColor(colText).SingleLine()
 								button(c, tr("route.refresh_adapter"), 124, func() {
-									a.refreshData()
+									a.refreshDataFor("route")
 									if cur := a.currentAdapter(); cur.Name != "" {
 										a.Route.Gateway = routing.GatewayFor(cur.Gateways, a.savedGatewayForLocation(), a.routePrimaryNet())
 									}
@@ -104,7 +104,7 @@ func (a *App) RouteView(c *ui.Context) {
 		if a.Route.Tab == 0 {
 			footerBar(c, func() {
 				button(c, tr("route.wizard"), 96, a.openRouteWizard)
-				button(c, tr("route.refresh_preview"), 108, a.refreshRoutePreview).Disabled(a.busyNow())
+				button(c, tr("route.refresh_preview"), 108, func() { a.refreshRoutePreviewFor("route") }).Disabled(a.busyNow())
 				if a.Route.Undo != nil && !a.Route.Undo.Empty() && !a.Route.ConfirmUndo {
 					dangerChip(c, tr("route.undo"), a.busyNow(), a.undoLastRoute)
 				}
@@ -135,9 +135,8 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 		pill(c, fmt.Sprintf("已选 %d 个网段", len(a.Route.Targets)), colInfo, colInfoBg, colInfoBorder)
 		quickChip(c, "清空已选", len(a.Route.Targets) == 0, a.clearRouteTargets)
 	}
-	panelHeader(c, "分流设置", 0, headerRight, func() {
+	nsSection(c, "split", "分流设置", nsLabel("勾选需要走内网的网段，支持同时多选，如 10 段和 172.16 段。设置下一跳网关后，自动跳过当前网卡直连的网段。", "Choose the destination networks for the internal route and set the next-hop gateway; networks directly connected to this adapter are skipped."), headerRight, func() {
 		// Candidate networks: a tick is a selection, a second click drops it.
-		hint(c, "勾选需要走内网的网段（支持同时多选，如 10 段 + 172.16 段）：")
 		cands := routeCandidates(ad.CurrentIP())
 		ui.Grid(c).Columns(2).Gap(6).Children(func() {
 			for _, cand := range cands {
@@ -196,7 +195,7 @@ func (a *App) routeSettingsPanel(c *ui.Context, ad netcfg.Adapter) {
 						ui.Text(c, t.CIDR()).Width(150).FontSize(bodySize).TextColor(colText).SingleLine()
 						ui.Text(c, t.Mask).Width(120).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 						if direct {
-							pill(c, "直连 · 跳过添加", colSuccess, colSuccessBg, colSuccessBorder).
+							pill(c, "直连，跳过添加", colSuccess, colSuccessBg, colSuccessBorder).
 								Tooltip("该网段与当前网卡同网段，视为直连，不执行 route add")
 						}
 						ui.Spacer(c).Grow(1)
@@ -319,18 +318,22 @@ func (a *App) routeTablePanel(c *ui.Context) {
 		modeLabel = "可视化列表"
 	}
 	headerRight := func() {
-		pill(c, fmt.Sprintf("%d 条 · 读取于 %s", len(filtered), routeTableAtText(a.Route.TableAt)), colTextMuted, colSurfaceSubtle, colBorderSoft)
+		summary := routeTableAtText(a.Route.TableAt)
+		if !a.Route.TableAt.IsZero() {
+			summary = fmt.Sprintf("%d 条，读取于 %s", len(filtered), summary)
+		}
+		pill(c, summary, colTextMuted, colSurfaceSubtle, colBorderSoft)
 		quickChip(c, modeLabel, false, func() {
 			a.Route.ShowRawOutput = !a.Route.ShowRawOutput
 		})
 		if a.Route.Output != "" {
 			quickChip(c, "复制原文", false, func() {
-				c.WriteClipboard(a.Route.Output)
+				copyWithNotice(c, a.Route.Output, nsLabel("路由表原文", "Route table"))
 				a.setStatus("✓ 已复制路由表原文")
 			})
 		}
 	}
-	panelHeader(c, "IPv4 路由表管理（支持一键删除静态/永久路由）", 0, headerRight, func() {
+	nsSection(c, "layers", "IPv4 路由表管理", nsLabel("查看、筛选路由表并删除单条静态或永久路由；删除时会按网卡接口定位并回读确认。", "View and filter the route table and delete a single static or persistent route; deletion targets the adapter interface and reads back to verify."), headerRight, func() {
 		if a.Route.ShowRawOutput {
 			ui.Scroll(c).Grow(1).Background(colCodeBg).Radius(ctrlRadius).Padding(10).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
@@ -345,7 +348,7 @@ func (a *App) routeTablePanel(c *ui.Context) {
 			searchField(c, &a.Route.Filter, "按目标网段、掩码、网关或接口筛选").Grow(1)
 			ui.Checkbox(c, &a.Route.OnlyPersistent, "仅看永久路由").FontSize(bodySize)
 		})
-		ui.Row(c).Height(24).PaddingX(6).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(24).PaddingX(7).Gap(rowGap).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "目标网段").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
 			ui.Text(c, "子网掩码").Width(120).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
 			ui.Text(c, "网关").Width(130).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
@@ -367,15 +370,15 @@ func (a *App) routeTablePanel(c *ui.Context) {
 						ui.Text(c, entry.Dest).Width(120).FontSize(hintSize).TextColor(colText).SingleLine()
 						ui.Text(c, entry.Mask).Width(120).FontSize(hintSize).TextColor(colText).SingleLine()
 						ui.Text(c, entry.Gateway).Width(130).FontSize(hintSize).TextColor(colLabel).SingleLine()
-						ui.Text(c, a.routeInterfaceLabel(entry)).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0)
+						iface := a.routeInterfaceLabel(entry)
+						ui.Text(c, iface).Grow(1).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(iface)
 						ui.Box(c).Width(100).Children(func() {
 							if entry.Persistent {
-								pill(c, "永久 · "+entry.Metric, colInfo, colInfoBg, colInfoBorder)
+								pill(c, "永久  "+entry.Metric, colInfo, colInfoBg, colInfoBorder)
 							} else {
-								ui.Text(c, "活动 · "+entry.Metric).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+								ui.Text(c, "活动  "+entry.Metric).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
 							}
 						})
-						ui.Spacer(c).Grow(1)
 						ui.Button(c, "删除").Size(60, rowH-6).FontSize(hintSize).TextColor(colDanger).
 							Disabled(a.busyNow()).OnClick(func() {
 							a.deleteRouteEntry(entry)

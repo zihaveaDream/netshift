@@ -199,21 +199,21 @@ func TestPresetGroupCollapseSortCopyAndBatch(t *testing.T) {
 	mustSaveProfile(t, app, c)
 	app.Pre.GroupByLocation = true
 	tt := ui.NewTester(app.PresetsView, 960, 640)
-	heading := "北京 · 2 个方案（点击折叠）"
+	heading := "北京  2 个方案（点击折叠）"
 	if !tt.HasText(heading) {
 		t.Fatalf("group heading missing: %v", tt.Texts())
 	}
 	if err := tt.Click(heading); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("北京 · 2 个方案（已折叠，点击展开）") || tt.HasText("192.168.1.11") || !tt.HasText("C") {
+	if !tt.HasText("北京  2 个方案（已折叠，点击展开）") || tt.HasText("192.168.1.11") || !tt.HasText("C") {
 		t.Errorf("collapsed group view = %v", tt.Texts())
 	}
 	prefs, _ := app.store.LoadProfilePreferences()
 	if !prefs.IsCollapsed("北京") {
 		t.Error("collapsed location not persisted")
 	}
-	if err := tt.Click("北京 · 2 个方案（已折叠，点击展开）"); err != nil {
+	if err := tt.Click("北京  2 个方案（已折叠，点击展开）"); err != nil {
 		t.Fatal(err)
 	}
 	if !tt.HasText("192.168.1.11") {

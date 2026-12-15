@@ -27,7 +27,9 @@ func (a *App) EnvironmentsView(c *ui.Context) {
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(windowPad).Gap(colGap).Children(func() {
 				a.envActivePanel(c)
-				a.envListPanel(c)
+				if a.Env.Draft == nil || len(a.Env.Envs) != 0 || a.Env.LoadErr != "" {
+					a.envListPanel(c)
+				}
 				if a.Env.Draft != nil {
 					a.envEditorPanel(c)
 				}
@@ -57,7 +59,7 @@ func (a *App) envActivePanel(c *ui.Context) {
 	if len(a.Env.Active) == 0 {
 		return
 	}
-	panelHeader(c, tr("environment.restore_pending"), 0, func() {
+	nsSection(c, "rotate", tr("environment.restore_pending"), "", func() {
 		pill(c, fmt.Sprintf("%d 个环境活动中", len(a.Env.Active)), colSuccess, colSuccessBg, colSuccessBorder)
 	}, func() {
 		for _, rec := range a.Env.Active {
@@ -81,12 +83,14 @@ func (a *App) envListPanel(c *ui.Context) {
 			pill(c, "读取失败", colDanger, colDangerBg, colDangerBorder)
 		}
 	}
-	panelHeader(c, tr("environment.list.title"), 0, headerRight, func() {
+	nsSection(c, "network", tr("environment.list.title"), nsLabel(
+		"预设方案用于单张网卡。网络环境按网卡 GUID 组合多张网卡，可以一起切换分流路由和代理。",
+		"A profile configures one adapter. An environment groups adapters by GUID and can switch routes and the system proxy with them."), headerRight, func() {
 		if a.Env.LoadErr != "" {
 			note(c, a.Env.LoadErr)
 		}
 		if len(a.Env.Envs) == 0 {
-			hint(c, "暂无网络环境。点击「新建环境」组合多张网卡的 IP/DNS/跃点、分流路由与系统代理；每个字段可应用、保持或恢复原值。")
+			hint(c, nsLabel("暂无网络环境", "No environments yet"))
 			return
 		}
 		ui.Column(c).Gap(4).Children(func() {
@@ -149,7 +153,9 @@ func (a *App) envEditorPanel(c *ui.Context) {
 	headerRight := func() {
 		pill(c, fmt.Sprintf("%d 张网卡", len(d.Adapters)), colInfo, colInfoBg, colInfoBorder)
 	}
-	panelHeader(c, title, 0, headerRight, func() {
+	nsSection(c, "sliders", title, nsLabel(
+		"保持：不改动此项，退出环境时也不恢复。应用：使用环境中的配置，退出时恢复原值。恢复原值：还原首次使用前记录的配置。",
+		"Keep: leave this field unchanged, including on exit. Apply: use the environment setting and restore the original on exit. Restore: revert to the value recorded before first use."), headerRight, func() {
 		formRow(c, "名称:", func() {
 			textField(c, &d.Name, 240).Placeholder("如 客户现场")
 			ui.Text(c, "备注:").Width(42).FontSize(bodySize).TextColor(colLabel).SingleLine()
@@ -158,7 +164,6 @@ func (a *App) envEditorPanel(c *ui.Context) {
 		if d.Err != "" {
 			note(c, "✗ "+d.Err)
 		}
-		hint(c, "每个字段三种动作：保持（不改动，退出也不恢复）、应用（设为环境值，退出环境时恢复原值）、恢复原值（设回首用前记录的原值）。")
 		for i := range d.Adapters {
 			a.envDraftAdapterRow(c, i)
 		}
@@ -168,9 +173,11 @@ func (a *App) envEditorPanel(c *ui.Context) {
 		a.envDraftProxyRow(c, d)
 		ui.Row(c).Height(rowH + 6).Gap(8).AlignItems(ui.Center).Children(func() {
 			primaryButton(c, tr("environment.save"), 104, a.envSaveDraft).Disabled(a.busyNow())
+			nsHelp(c, tr("environment.save"), nsLabel(
+				"保存只写入 environments.json，不修改任何系统设置。",
+				"Saving writes only environments.json and does not change any system settings."))
 			button(c, tr("environment.discard"), 96, a.envCancelEdit)
 			ui.Spacer(c).Grow(1)
-			hint(c, "保存只写入 environments.json，不修改任何系统设置。")
 		})
 	})
 }
@@ -180,8 +187,10 @@ func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 	da := &a.Env.Draft.Adapters[i]
 	ui.Column(c).Gap(4).Padding(8).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 		ui.Row(c).Height(rowH).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, da.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine()
-			ui.Text(c, da.GUID).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).SingleLine()
+			ui.Text(c, da.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine().MinWidth(0).Ellipsis("…").Tooltip(da.Name)
+			if da.GUID != "" {
+				nsHelp(c, da.Name+nsLabel("标识", " ID"), "GUID: "+da.GUID)
+			}
 			if da.Absent {
 				pill(c, "当前系统未找到该 GUID", colWarn, colWarnBg, colWarnBorder)
 			}
@@ -317,7 +326,9 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 			pill(c, fmt.Sprintf("%d 项阻止", len(p.Blockers)), colDanger, colDangerBg, colDangerBorder)
 		}
 	}
-	panelHeader(c, tr("environment.preview.title"), 0, headerRight, func() {
+	nsSection(c, "split", tr("environment.preview.title"), nsLabel(
+		"确认后按环境顺序写入网卡配置、分流路由与系统代理；写前保存完整组合快照与退出恢复记录；任一步失败只补偿本次已确认改变的项目，并保留外部改动。",
+		"Confirming writes adapter settings, split routes and the system proxy in environment order; a full combined snapshot and exit-restore record are saved first. If a step fails, only items changed by this run are compensated and external changes are preserved."), headerRight, func() {
 		ui.Column(c).Gap(3).Children(func() {
 			for _, it := range p.Items {
 				ui.Row(c).MinHeight(22).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -339,7 +350,6 @@ func (a *App) envPreviewPanel(c *ui.Context) {
 		if len(p.Blockers) > 0 {
 			note(c, "阻止项（需先处理才能应用）："+strings.Join(p.Blockers, "；"))
 		}
-		hint(c, "确认后按环境顺序写入网卡配置、分流路由与系统代理；写前保存完整组合快照与退出恢复记录；任一步失败只补偿本次已确认改变的项目，并保留外部改动。")
 		ui.Row(c).Height(rowH + 6).Gap(8).AlignItems(ui.Center).Children(func() {
 			primaryButton(c, tr("environment.confirm"), 110, a.envConfirmApply).Disabled(len(p.Blockers) > 0 || p.NoChange || a.busyNow() || a.ApplyBusy())
 			button(c, tr("common.cancel"), 84, a.envCancelPreview)
@@ -362,7 +372,7 @@ func (a *App) envReportPanel(c *ui.Context) {
 	if r.Err != nil {
 		title = "执行报告 — " + r.Err.Error()
 	}
-	panelHeader(c, title, 0, headerRight, func() {
+	nsSection(c, "history", title, "", headerRight, func() {
 		if len(r.Items) == 0 {
 			hint(c, "没有逐项结果。")
 		}

@@ -178,17 +178,19 @@ func TestOverviewViewShowsIdentityAddressesDNSMetricsEgressAndPresets(t *testing
 
 	tt := ui.NewTester(app.OverviewView, 1020, 900)
 	for _, want := range []string{
-		"网卡总览与系统默认出口", "{11111111-AAAA}", "以太网 驱动", "02AA11BB22CC",
+		"系统默认出口说明", "以太网详情说明", "WLAN详情说明",
 		"192.168.1.10/255.255.255.0", "10.20.0.5/255.255.0.0",
 		"手动：223.5.5.5, 114.114.114.114", "自动 (DHCP)：192.168.50.1",
-		"路由跃点 5", "接口跃点 10", "合计 15", "系统默认出口",
+		"192.168.1.1", "总跃点 15", "系统默认出口",
 		"办公室（北京） [网卡名、地址]", "现场备用（天津） [地址]",
-		"非默认出口", "192.168.50.1 · 路由跃点 30 · 接口跃点 40 · 合计 70",
+		"192.168.50.1",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("overview view missing %q; texts: %v", want, tt.Texts())
 		}
 	}
+	assertHoverHelp(t, tt, "以太网详情说明", "{11111111-AAAA}", "以太网 驱动", "02AA11BB22CC", "路由跃点 5", "接口跃点 10", "合计 15")
+	assertHoverHelp(t, tt, "WLAN详情说明", "非默认出口", "192.168.50.1  路由跃点 30  接口跃点 40  合计 70")
 }
 
 func TestOverviewVisibilityFollowsVirtualVPNFilter(t *testing.T) {
@@ -205,14 +207,14 @@ func TestOverviewVisibilityFollowsVirtualVPNFilter(t *testing.T) {
 	if !tt.HasText("以太网") || tt.HasText("VMware Network Adapter VMnet8") {
 		t.Errorf("hidden virtual card is wrong: %v", tt.Texts())
 	}
-	if !tt.HasText("当前隐藏了 1 个虚拟/VPN 网卡") {
+	if !tt.HasText("已隐藏 1 张虚拟/VPN 网卡") {
 		t.Errorf("hidden visibility note missing: %v", tt.Texts())
 	}
 	// Showing them lists the virtual card too.
 	app.ShowVirtualVPN = true
 	app.applyAdapters([]netcfg.Adapter{eth, vm})
 	tt.Frame()
-	if !tt.HasText("VMware Network Adapter VMnet8") || !tt.HasText("已开启显示虚拟/VPN 网卡") {
+	if !tt.HasText("VMware Network Adapter VMnet8") || !tt.HasText("包含虚拟/VPN 网卡") {
 		t.Errorf("visible virtual card missing: %v", tt.Texts())
 	}
 	// The system default egress still considers a hidden VPN adapter's route:
@@ -226,7 +228,7 @@ func TestOverviewVisibilityFollowsVirtualVPNFilter(t *testing.T) {
 		t.Errorf("hidden VPN egress = %+v", eg)
 	}
 	tt.Frame()
-	if !tt.HasText("系统实际默认出口：网卡 [VMware Network Adapter VMnet8]") {
+	if !tt.HasText("VMware Network Adapter VMnet8") || !tt.HasText("总跃点 6") {
 		t.Errorf("hidden VPN egress not shown in summary: %v", tt.Texts())
 	}
 }
@@ -316,12 +318,21 @@ func TestOverviewCopyAndDoubleClickEdit(t *testing.T) {
 	edited := ""
 	app.Overview.edit = func(ad netcfg.Adapter) { edited = ad.Name }
 	tt := ui.NewTester(app.OverviewView, 1020, 900)
+	initial := app.Overview.Selected
+	for i := 0; i < 2; i++ {
+		if err := tt.Click("以太网详情说明"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if app.Overview.Selected != initial || edited != "" || app.adapter != "WLAN" {
+		t.Errorf("点击说明触发了网卡操作：selected=%q edit=%q current=%q", app.Overview.Selected, edited, app.adapter)
+	}
 	// Copy the first card's summary to the clipboard.
 	if err := tt.Click("复制"); err != nil {
 		t.Fatalf("copy click: %v", err)
 	}
 	clip := tt.Clipboard()
-	for _, want := range []string{"网卡与身份：以太网 · GUID {COPY-1}", "192.168.1.10/255.255.255.0", "DNS 来源与地址：手动：223.5.5.5, 114.114.114.114",
+	for _, want := range []string{"网卡与身份：以太网  GUID {COPY-1}", "192.168.1.10/255.255.255.0", "DNS 来源与地址：手动：223.5.5.5, 114.114.114.114",
 		"接口跃点：手动 10", "默认出口角色：系统默认出口", "匹配预设：办公室 [网卡名]", "系统实际默认出口："} {
 		if !strings.Contains(clip, want) {
 			t.Errorf("clipboard missing %q:\n%s", want, clip)
@@ -371,7 +382,7 @@ func TestOverviewTwoAdapterCompareAndLayout(t *testing.T) {
 	// Narrow layout still builds with unique keys and all core panels.
 	tt.SetSize(760, 620)
 	tt.Frame()
-	for _, want := range []string{"网卡总览与系统默认出口", "两卡对比", "以太网", "WLAN"} {
+	for _, want := range []string{"系统默认出口", "系统默认出口说明", "两卡对比", "以太网", "WLAN"} {
 		if !tt.HasText(want) {
 			t.Errorf("narrow overview missing %q", want)
 		}

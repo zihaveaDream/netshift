@@ -60,6 +60,9 @@ type applyJob struct {
 	history       string
 	done          string // "" = applyDoneWords
 	onConfirmed   func()
+	// rollback 是回退操作发起时绑定的快照副本，预览与确认只读这份副本，
+	// 不受之后切换当前选中网卡影响；普通应用为 nil。
+	rollback *AdapterSnapshot
 }
 
 // pendingApply is the plan the preview dialog shows.
@@ -68,6 +71,8 @@ type pendingApply struct {
 	Conflict *netdiag.ConflictResult // the pre-check's result, when one ran
 	Checking bool                    // the pre-check is running
 	Open     bool                    // the dialog is up
+	// preview 是模态框的临时对比状态（跨帧保留“只看变更”与二次确认阶段）。
+	preview *restorePreviewState
 }
 
 // submitPlan is the one entry every apply goes through (form, profile,
@@ -87,24 +92,25 @@ func (a *App) submitPlan(job applyJob) {
 	if a.isClosed() {
 		return
 	}
+	title := nsLabel("配置预览", "Configuration preview")
 	if a.isLoading() {
-		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：读取网卡当前配置…")
+		a.setActionStatus("main", title, "⚠ 数据尚未加载完成，暂不能执行：读取网卡当前配置…")
 		return
 	}
 	plan := job.plan
 	if err := plan.Validate(); err != nil {
-		a.setStatus("✗ " + err.Error())
+		a.setActionStatus("main", title, "✗ "+err.Error())
 		return
 	}
 	if plan.Empty {
-		a.setStatus("✓ " + plan.Summary())
+		a.setActionStatus("main", title, "✓ "+plan.Summary())
 		return
 	}
 	live := a.Apply.live
 	if live == nil {
 		live = readbackList
 	}
-	a.async("正在读取网卡当前配置…", func() (string, error) {
+	a.asyncAction("main", title, "正在读取网卡当前配置…", func() (string, error) {
 		list, err := live()
 		if err != nil {
 			return "", fmt.Errorf("读取网卡信息失败，未执行任何写入：%w", err)
@@ -113,24 +119,24 @@ func (a *App) submitPlan(job applyJob) {
 			ad, found := plan.Identity.Find(list)
 			if !found {
 				if other, sameName := adapterByName(list, plan.Identity.Name); sameName {
-					a.setStatus(fmt.Sprintf("✗ 网卡 [%s] 身份已变化（名称相同但 GUID 不同），未执行任何写入", plan.Identity.Name))
+					a.setActionStatus("main", title, fmt.Sprintf("✗ 网卡 [%s] 身份已变化（名称相同但 GUID 不同），未执行任何写入", plan.Identity.Name))
 					_ = other
 					return
 				}
-				a.setStatus(fmt.Sprintf("✗ 网卡 [%s] 未出现在列表中，未执行任何写入", plan.Identity.Name))
+				a.setActionStatus("main", title, fmt.Sprintf("✗ 网卡 [%s] 未出现在列表中，未执行任何写入", plan.Identity.Name))
 				return
 			}
 			if why := plan.Identity.Check(ad); why != "" {
-				a.setStatus(fmt.Sprintf("✗ 网卡 [%s] 身份已变化（%s），未执行任何写入", plan.Identity.Name, why))
+				a.setActionStatus("main", title, fmt.Sprintf("✗ 网卡 [%s] 身份已变化（%s），未执行任何写入", plan.Identity.Name, why))
 				return
 			}
 			job.plan = configsvc.NewPlan(plan.Intent, ad)
 			if job.plan.Empty {
-				a.setStatus("✓ " + job.plan.Summary())
+				a.setActionStatus("main", title, "✓ "+job.plan.Summary())
 				return
 			}
 			if job.plan.NothingToDo {
-				a.setStatus("✓ " + job.plan.Summary())
+				a.setActionStatus("main", title, "✓ "+job.plan.Summary())
 				return
 			}
 			a.afterLiveRead(job)
@@ -252,11 +258,11 @@ func (a *App) runPlan(job applyJob) {
 		name = plan.Request.Adapter
 	}
 	if a.isLoading() {
-		a.setStatus("⚠ 数据尚未加载完成，暂不能执行：" + strings.TrimPrefix(applyLabel(plan.Intent), "正在"))
+		a.setActionStatus("main", nsLabel("应用配置", "Apply configuration"), "⚠ 数据尚未加载完成，暂不能执行："+strings.TrimPrefix(applyLabel(plan.Intent), "正在"))
 		return
 	}
 	if err := plan.Validate(); err != nil {
-		a.setStatus("✗ 计划无效，未执行任何写入：" + err.Error())
+		a.setActionStatus("main", nsLabel("应用配置", "Apply configuration"), "✗ 计划无效，未执行任何写入："+err.Error())
 		return
 	}
 	if plan.Empty {
@@ -267,7 +273,7 @@ func (a *App) runPlan(job applyJob) {
 	}
 	task, err := a.Apply.tasks.Begin(tasks.Key(plan.Identity.Key()), applyTaskTimeout)
 	if err != nil {
-		a.setStatus(fmt.Sprintf("✗ [%s] 正在应用其他配置，请稍候再试", name))
+		a.setActionStatus("main", nsLabel("应用配置", "Apply configuration"), fmt.Sprintf("✗ [%s] 正在应用其他配置，请稍候再试", name))
 		return
 	}
 	if job.onConfirmed != nil {
@@ -336,7 +342,11 @@ func (a *App) runPlan(job applyJob) {
 			// no twin.
 			a.applyOutcome(out, job, report)
 			if snapshotErr != nil {
-				a.setStatus(a.statusText() + "；配置历史保存失败：" + snapshotErr.Error())
+				line := a.statusText() + "；配置历史保存失败：" + snapshotErr.Error()
+				if strings.HasPrefix(line, "✓ ") {
+					line = "⚠ " + strings.TrimPrefix(line, "✓ ")
+				}
+				a.setActionStatus("main", nsLabel("应用配置", "Apply configuration"), line)
 			}
 			if list := finalShowableList(out); len(list) > 0 {
 				a.postAdapterRefreshIf(gen, list, job.overwriteForm)
@@ -397,16 +407,17 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 	if a.isClosed() || a.isLoading() {
 		return
 	}
+	title := nsLabel("应用配置", "Apply configuration")
 	if !out.Written {
 		switch {
 		case out.Empty:
-			a.setStatus("✓ " + out.Summary())
+			a.setActionStatus("main", title, "✓ "+out.Summary())
 		case out.NothingToDo:
-			a.setStatus("✓ " + out.Summary())
+			a.setActionStatus("main", title, "✓ "+out.Summary())
 		case out.Err != nil:
-			a.setStatus("✗ " + out.Err.Error())
+			a.setActionStatus("main", title, "✗ "+out.Err.Error())
 		default:
-			a.setStatus("✗ 未写入任何配置")
+			a.setActionStatus("main", title, "✗ 未写入任何配置")
 		}
 		return
 	}
@@ -438,7 +449,7 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 	if histErr != "" {
 		line += "；" + histErr
 	}
-	a.setStatus(line)
+	a.setActionStatus("main", title, line)
 }
 
 // finalShowableList is the final sample of the outcome when it is a timely,

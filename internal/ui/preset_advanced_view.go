@@ -16,7 +16,7 @@ import (
 // DNS servers — and what the draft does with the interface metric, which is
 // a different thing from the gateway metrics in the gateway list.
 func (a *App) presetCounts() string {
-	return fmt.Sprintf("高级列表：%s · %s · %s · 接口跃点 %s",
+	return fmt.Sprintf("高级列表：%s  %s  %s  接口跃点 %s",
 		countRows("IP", a.Pre.IPs, 1), countRows("网关", a.Pre.GWs, 1), countRows("DNS", a.Pre.DNS, 2), a.presetMetricLabel())
 }
 
@@ -52,9 +52,32 @@ func countRows(noun string, rows []AddressRow, shown int) string {
 // presetListsToggleLabel is the button that expands and collapses the lists.
 func (a *App) presetListsToggleLabel() string {
 	if a.Pre.ListsOpen {
-		return "收起高级列表"
+		return nsLabel("收起高级列表", "Hide advanced lists")
 	}
-	return "编辑高级列表"
+	return nsLabel("编辑高级列表", "Edit advanced lists")
+}
+
+// presetListCols 按可用宽度缩放高级列表列宽，保证窄窗口和英文下字段与操作列仍能排下。
+func presetListCols(width float32) (ip, mask, gw, dns float32) {
+	ip, mask, gw, dns = colIP, colMask, colGW, colDNS
+	if !(width > 0) {
+		return
+	}
+	controls := float32(2*listMoveW+listDeleteW) + 5*rowGap
+	avail := width - controls - 4
+	if avail <= 0 {
+		return
+	}
+	if half := avail / 2; half < ip {
+		ip, mask = half, half
+	}
+	if gwAvail := avail - colMetric; gwAvail < gw {
+		gw = max(float32(96), gwAvail)
+	}
+	if dnsAvail := width - float32(2*listMoveW+listDeleteW) - 4*rowGap - 4; dnsAvail < dns {
+		dns = max(float32(140), dnsAvail)
+	}
+	return
 }
 
 // togglePresetLists expands or collapses the advanced lists. Opening them
@@ -80,45 +103,77 @@ func (a *App) togglePresetLists() {
 // that first row moves the form and typing in the form moves the row, as
 // they are the same entry; the rows after it are the profile's additional
 // entries, kept by every save.
-func (a *App) presetLists(c *ui.Context) {
+func (a *App) presetLists(c *ui.Context, width float32) {
 	if a.Pre.ListsTab != a.Pre.ListsLastTab {
 		a.Pre.ListsDraft = AddressRow{}
 		a.Pre.ListsLastTab = a.Pre.ListsTab
 	}
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "接口跃点:").Width(labelW).FontSize(bodySize).TextColor(colLabel).SingleLine()
-		ui.RadioGroup(c, func() {
-			ui.Radio(c, &a.Pre.Draft.InterfaceMetric.Mode, model.ModeKeep, "不改").FontSize(bodySize)
-			ui.Radio(c, &a.Pre.Draft.InterfaceMetric.Mode, model.ModeAuto, "自动").FontSize(bodySize)
-			ui.Radio(c, &a.Pre.Draft.InterfaceMetric.Mode, model.ModeManual, "手动").FontSize(bodySize)
-		}).Row().Gap(colGap)
-		inlineField(c, &a.Pre.MetricValue, 72, rowH-4, bodySize).
+	innerW := width
+	if !(innerW > 0) {
+		innerW = 480
+	}
+	g := networkFormGrid(innerW)
+	metricLabels := []string{nsLabel("不改", "Keep"), nsLabel("自动", "Auto"), nsLabel("手动", "Manual")}
+	metricActive := 0
+	switch a.Pre.Draft.InterfaceMetric.Effective() {
+	case model.ModeAuto:
+		metricActive = 1
+	case model.ModeManual:
+		metricActive = 2
+	}
+	ui.Row(c).MinHeight(rowH).Gap(g.gap).AlignItems(ui.Center).Children(func() {
+		metricLabel := nsLabel("接口跃点：", "Interface metric:")
+		ui.Text(c, metricLabel).Width(g.label).Shrink(0).FontSize(bodySize).FontWeight(weightMedium).
+			TextColor(colLabel).SingleLine().Ellipsis("…").Tooltip(metricLabel)
+		netEditorSegment(c, strings.TrimRight(metricLabel, ":："), metricLabels, metricActive, bodySize, rowH, false, presetSegmentWidth(metricLabels, bodySize), func(i int) {
+			switch i {
+			case 0:
+				a.Pre.Draft.InterfaceMetric.Mode = model.ModeKeep
+			case 1:
+				a.Pre.Draft.InterfaceMetric.Mode = model.ModeAuto
+			case 2:
+				a.Pre.Draft.InterfaceMetric.Mode = model.ModeManual
+			}
+		})
+		inlineField(c, &a.Pre.MetricValue, 72, rowH-2, bodySize).
 			Disabled(a.Pre.Draft.InterfaceMetric.Mode != model.ModeManual).Placeholder("1..9999")
+		nsHelp(c, nsLabel("接口跃点", "Interface metric"), nsLabel(
+			"接口跃点只影响网卡自身优先级；与网关列表里的跃点数不是同一项。",
+			"The interface metric sets the adapter's own priority; it is separate from the gateway metrics in the gateway list."))
 	})
-	ui.Tabs(c, &a.Pre.ListsTab, "IP 地址", "网关地址", "DNS 服务器").Height(34).FontSize(bodySize)
+	ui.Tabs(c, &a.Pre.ListsTab,
+		nsLabel("IP 地址", "IP addresses"), nsLabel("网关地址", "Gateways"), nsLabel("DNS 服务器", "DNS servers")).
+		Height(34).FontSize(bodySize)
 	ui.Column(c).Gap(rowGap).Children(func() {
 		switch a.Pre.ListsTab {
 		case 0:
-			a.presetIPRows(c)
+			a.presetIPRows(c, innerW)
 		case 1:
-			a.presetGatewayRows(c)
+			a.presetGatewayRows(c, innerW)
 		default:
-			a.presetDNSRows(c)
+			a.presetDNSRows(c, innerW)
 		}
 	})
 }
 
-func (a *App) presetIPRows(c *ui.Context) {
-	hint(c, "第 1 行就是上方的「IP 地址 / 子网掩码」；其余为附加地址，保存时全部保留。")
-	tableHeader(c, headerCol{"地址", colIP}, headerCol{"掩码", colMask})
+func (a *App) presetIPRows(c *ui.Context, width float32) {
+	ipW, maskW, _, _ := presetListCols(width)
+	ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, nsLabel("地址", "Address")).Width(ipW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+		ui.Text(c, nsLabel("掩码", "Mask")).Width(maskW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+		ui.Spacer(c).Grow(1)
+		nsHelp(c, nsLabel("IP 列表", "IP list"), nsLabel(
+			"第 1 行就是上方的「IP 地址 / 子网掩码」；其余为附加地址，保存时全部保留。",
+			"Row 1 mirrors the IP address / subnet mask above; the rest are extra addresses and all are kept when saving."))
+	})
 	total := len(a.Pre.IPs)
 	for i := range a.Pre.IPs {
 		i := i
 		listRow(c, fmt.Sprintf("preset-ip-row-%d", i), i, total, func() {
-			if inlineField(c, &a.Pre.IPs[i].Value, colIP, rowH-4, bodySize).Placeholder("192.168.1.10").Changed() && i == 0 {
+			if inlineField(c, &a.Pre.IPs[i].Value, ipW, rowH-4, bodySize).Placeholder("192.168.1.10").Changed() && i == 0 {
 				a.pullFirstToForm()
 			}
-			if inlineField(c, &a.Pre.IPs[i].Mask, colMask, rowH-4, bodySize).Placeholder("255.255.255.0").Changed() && i == 0 {
+			if inlineField(c, &a.Pre.IPs[i].Mask, maskW, rowH-4, bodySize).Placeholder("255.255.255.0").Changed() && i == 0 {
 				a.pullFirstToForm()
 			}
 		},
@@ -137,10 +192,10 @@ func (a *App) presetIPRows(c *ui.Context) {
 		}
 	}
 	ui.Divider(c)
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		inlineField(c, &a.Pre.ListsDraft.Value, colIP, rowH-2, bodySize).Placeholder("新增 IP 地址")
-		inlineField(c, &a.Pre.ListsDraft.Mask, colMask, rowH-2, bodySize).Placeholder("255.255.255.0")
-		button(c, "添加", 84, a.addPresetIP)
+	ui.Row(c).MinHeight(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		inlineField(c, &a.Pre.ListsDraft.Value, ipW, rowH-2, bodySize).Placeholder(nsLabel("新增 IP 地址", "New IP address"))
+		inlineField(c, &a.Pre.ListsDraft.Mask, maskW, rowH-2, bodySize).Placeholder("255.255.255.0")
+		listAddButton(c, a.addPresetIP)
 	})
 }
 
@@ -169,17 +224,24 @@ func (a *App) addPresetIP() {
 	a.setStatus("✓ 已添加 IP " + ip)
 }
 
-func (a *App) presetGatewayRows(c *ui.Context) {
-	hint(c, "第 1 行就是上方的「默认网关」；跃点数留空表示由系统决定，其余为附加网关。")
-	tableHeader(c, headerCol{"网关", colGW}, headerCol{"跃点数", colMetric})
+func (a *App) presetGatewayRows(c *ui.Context, width float32) {
+	_, _, gwW, _ := presetListCols(width)
+	ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, nsLabel("网关", "Gateway")).Width(gwW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+		ui.Text(c, nsLabel("跃点数", "Metric")).Width(colMetric).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+		ui.Spacer(c).Grow(1)
+		nsHelp(c, nsLabel("网关列表", "Gateway list"), nsLabel(
+			"第 1 行就是上方的「默认网关」；跃点数留空表示由系统决定，其余为附加网关。",
+			"Row 1 mirrors the default gateway above; a blank metric is chosen by the system and the rest are extra gateways."))
+	})
 	total := len(a.Pre.GWs)
 	for i := range a.Pre.GWs {
 		i := i
 		listRow(c, fmt.Sprintf("preset-gw-row-%d", i), i, total, func() {
-			if inlineField(c, &a.Pre.GWs[i].Value, colGW, rowH-4, bodySize).Placeholder("192.168.1.1").Changed() && i == 0 {
+			if inlineField(c, &a.Pre.GWs[i].Value, gwW, rowH-4, bodySize).Placeholder("192.168.1.1").Changed() && i == 0 {
 				a.pullFirstToForm()
 			}
-			inlineField(c, &a.Pre.GWs[i].Metric, colMetric, rowH-4, bodySize).Placeholder("自动")
+			inlineField(c, &a.Pre.GWs[i].Metric, colMetric, rowH-4, bodySize).Placeholder(nsLabel("自动", "Auto"))
 		},
 			func() { a.moveRow(a.Pre.GWs, i, -1); a.pullFirstToForm() },
 			func() { a.moveRow(a.Pre.GWs, i, +1); a.pullFirstToForm() },
@@ -198,10 +260,10 @@ func (a *App) presetGatewayRows(c *ui.Context) {
 		}
 	}
 	ui.Divider(c)
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		inlineField(c, &a.Pre.ListsDraft.Value, colGW, rowH-2, bodySize).Placeholder("新增网关地址")
-		inlineField(c, &a.Pre.ListsDraft.Metric, colMetric, rowH-2, bodySize).Placeholder("跃点")
-		button(c, "添加", 84, a.addPresetGateway)
+	ui.Row(c).MinHeight(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		inlineField(c, &a.Pre.ListsDraft.Value, gwW, rowH-2, bodySize).Placeholder(nsLabel("新增网关地址", "New gateway"))
+		inlineField(c, &a.Pre.ListsDraft.Metric, colMetric, rowH-2, bodySize).Placeholder(nsLabel("跃点", "Metric"))
+		listAddButton(c, a.addPresetGateway)
 	})
 }
 
@@ -227,14 +289,20 @@ func (a *App) addPresetGateway() {
 	a.setStatus("✓ 已添加网关 " + gw)
 }
 
-func (a *App) presetDNSRows(c *ui.Context) {
-	hint(c, "前 2 行就是上方的「首选 / 备用 DNS」；其余为附加 DNS，按顺序写入。")
-	tableHeader(c, headerCol{"DNS", colDNS})
+func (a *App) presetDNSRows(c *ui.Context, width float32) {
+	_, _, _, dnsW := presetListCols(width)
+	ui.Row(c).Height(24).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "DNS").Width(dnsW).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel)
+		ui.Spacer(c).Grow(1)
+		nsHelp(c, nsLabel("DNS 列表", "DNS list"), nsLabel(
+			"前 2 行就是上方的「首选 / 备用 DNS」；其余为附加 DNS，按顺序写入。",
+			"Rows 1–2 mirror the primary / secondary DNS above; the rest are extra servers written in order."))
+	})
 	total := len(a.Pre.DNS)
 	for i := range a.Pre.DNS {
 		i := i
 		listRow(c, fmt.Sprintf("preset-dns-row-%d", i), i, total, func() {
-			if inlineField(c, &a.Pre.DNS[i].Value, colDNS, rowH-4, bodySize).Placeholder("8.8.8.8").Changed() && i < 2 {
+			if inlineField(c, &a.Pre.DNS[i].Value, dnsW, rowH-4, bodySize).Placeholder("8.8.8.8").Changed() && i < 2 {
 				a.pullFirstToForm()
 			}
 		},
@@ -251,9 +319,9 @@ func (a *App) presetDNSRows(c *ui.Context) {
 		}
 	}
 	ui.Divider(c)
-	ui.Row(c).Height(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
-		inlineField(c, &a.Pre.ListsDraft.Value, colDNS, rowH-2, bodySize).Placeholder("新增 DNS 服务器")
-		button(c, "添加", 84, a.addPresetDNS)
+	ui.Row(c).MinHeight(rowH).Gap(rowGap).AlignItems(ui.Center).Children(func() {
+		inlineField(c, &a.Pre.ListsDraft.Value, dnsW, rowH-2, bodySize).Placeholder(nsLabel("新增 DNS 服务器", "New DNS server"))
+		listAddButton(c, a.addPresetDNS)
 	})
 }
 

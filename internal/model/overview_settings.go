@@ -10,9 +10,10 @@ import (
 // version is not read, and is backed up before anything overwrites it.
 const SettingsVersion = 2
 
-// Appearance theme, density, text-size and font choices. Empty values are the
-// defaults (light, standard, standard, existing serif UI font), so an older
-// settings.json without an appearance section reads as the original look.
+// Appearance theme, density, text-size, font, accent and weight choices.
+// Empty values are the defaults (light, standard, standard, system sans-serif,
+// cobalt blue, bold accents), so an older settings.json without an appearance
+// section reads as the current default look.
 const (
 	AppearanceThemeLight        = "light"
 	AppearanceThemeDark         = "dark"
@@ -29,6 +30,13 @@ const (
 	AppearanceFontYaHei  = "yahei"
 	AppearanceFontSystem = "system"
 	AppearanceFontMono   = "mono"
+
+	AppearanceAccentBlue   = "blue"
+	AppearanceAccentTeal   = "teal"
+	AppearanceAccentViolet = "violet"
+
+	AppearanceWeightNormal = "normal"
+	AppearanceWeightStrong = "strong"
 )
 
 // AppearanceSettings is the appearance section of settings.json.
@@ -37,6 +45,8 @@ type AppearanceSettings struct {
 	Density   string `json:"density,omitempty"`
 	FontScale string `json:"font_scale,omitempty"`
 	Font      string `json:"font,omitempty"`
+	Accent    string `json:"accent,omitempty"`
+	Weight    string `json:"weight,omitempty"`
 }
 
 // Normalize turns unknown values into defaults and keeps canonical defaults
@@ -59,10 +69,21 @@ func (a AppearanceSettings) Normalize() AppearanceSettings {
 	default:
 		a.FontScale = ""
 	}
+	// 显式宋体必须保留：默认字体已改为系统无衬线，不能再把宋体折叠成默认值。
 	switch a.Font {
-	case AppearanceFontYaHei, AppearanceFontSystem, AppearanceFontMono:
+	case AppearanceFontSerif, AppearanceFontYaHei, AppearanceFontSystem, AppearanceFontMono:
 	default:
 		a.Font = ""
+	}
+	switch a.Accent {
+	case AppearanceAccentTeal, AppearanceAccentViolet:
+	default:
+		a.Accent = ""
+	}
+	switch a.Weight {
+	case AppearanceWeightStrong:
+	default:
+		a.Weight = ""
 	}
 	return a
 }
@@ -93,13 +114,32 @@ func (a AppearanceSettings) EffectiveFontScale() string {
 }
 
 // EffectiveFont is the chosen font family, with the empty value meaning the
-// existing serif UI font.
+// default system sans-serif UI font. Explicit serif stays selectable.
 func (a AppearanceSettings) EffectiveFont() string {
 	switch a.Font {
-	case AppearanceFontYaHei, AppearanceFontSystem, AppearanceFontMono:
+	case AppearanceFontSerif, AppearanceFontYaHei, AppearanceFontSystem, AppearanceFontMono:
 		return a.Font
 	}
-	return AppearanceFontSerif
+	return AppearanceFontSystem
+}
+
+// EffectiveAccent is the chosen accent color, with the empty value meaning
+// the default cobalt blue.
+func (a AppearanceSettings) EffectiveAccent() string {
+	switch a.Accent {
+	case AppearanceAccentTeal, AppearanceAccentViolet:
+		return a.Accent
+	}
+	return AppearanceAccentBlue
+}
+
+// EffectiveWeight is the chosen font weight mode, with the empty value meaning
+// bold accents only.
+func (a AppearanceSettings) EffectiveWeight() string {
+	if a.Weight == AppearanceWeightStrong {
+		return AppearanceWeightStrong
+	}
+	return AppearanceWeightNormal
 }
 
 // IsDefault reports whether the appearance is the default look.
