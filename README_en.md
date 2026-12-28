@@ -76,7 +76,9 @@ The left pane shows live readings. The right pane holds the IPv4 and DNS draft. 
 
 **Copy a value:** [live reading](docs/images/copy-live-ui7-v0.2.0.png) / [draft field label](docs/images/copy-input-ui7-v0.2.0.png) / [copy confirmation](docs/images/copy-toast-ui7-v0.2.0.png). Empty fields and placeholders leave the clipboard unchanged.
 
-**Check an address:** [no conflict detected](docs/images/check-free-ui9-v0.2.0.png) / [conflict detected](docs/images/check-conflict-ui9-v0.2.0.png) / [check failed](docs/images/check-error-ui9-v0.2.0.png). When enabled, the main form’s pre-apply check uses ARP and ICMP to check the first manual IPv4 address. Devices can be offline or silent, so check allocation records before assigning an address.
+**Check an address:** [no conflict detected](docs/images/check-free-ui9-v0.2.0.png) / [conflict detected](docs/images/check-conflict-ui9-v0.2.0.png) / [check failed](docs/images/check-error-ui9-v0.2.0.png). With the pre-apply check enabled, selecting **Preview changes** or pressing `Ctrl+Enter` starts the adapter read and the ARP and ICMP check of the first manual IPv4 address together. Review or cancel as soon as the adapter settings appear. Confirmation becomes available when the check result appears. Devices can be offline or silent, so check allocation records before assigning an address.
+
+After verification, the notification shows the previous assignment mode and IP address above the current values in bold. If the address stays the same, only the current values appear. Hover over the status bar for the adapter name and full result.
 
 ### Split routing with two adapters
 

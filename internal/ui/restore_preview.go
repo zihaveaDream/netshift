@@ -588,25 +588,30 @@ func previewChangeLines(items []configsvc.Item) []string {
 	return out
 }
 
-func previewConflictLines(r *netdiag.ConflictResult, target model.ConfigState, scope model.Scope, noteIfNone bool) ([]string, bool) {
-	if r != nil {
-		switch {
-		case r.Err != nil:
-			return []string{previewLabel("冲突预检失败：", "Conflict check failed: ") + r.Err.Error()}, false
-		case r.Occupied:
-			if r.MAC != "" {
-				return []string{previewLabel(fmt.Sprintf("冲突预检：%s 已被设备 %s 占用（ARP）", r.IP, r.MAC),
-					fmt.Sprintf("Conflict check: %s is in use by device %s (ARP)", r.IP, r.MAC))}, true
-			}
-			return []string{previewLabel(fmt.Sprintf("冲突预检：%s 有主机应答（ICMP %d ms）", r.IP, r.RTT.Milliseconds()),
-				fmt.Sprintf("Conflict check: %s answered (ICMP %d ms)", r.IP, r.RTT.Milliseconds()))}, true
-		default:
-			return []string{previewLabel(fmt.Sprintf("冲突预检：%s 未检测到冲突", r.IP),
-				fmt.Sprintf("Conflict check: no conflict detected for %s", r.IP))}, false
+func conflictCheckLabel(ip string) string {
+	return nsLabel("正在预检 "+ip+" 是否存在 IP 冲突…", "Checking "+ip+" for IP conflicts…")
+}
+
+func previewConflictResult(r netdiag.ConflictResult) ([]string, bool) {
+	switch {
+	case r.Err != nil:
+		return []string{previewLabel("冲突预检失败：", "Conflict check failed: ") + r.Err.Error()}, false
+	case r.Occupied:
+		if r.MAC != "" {
+			return []string{previewLabel(fmt.Sprintf("冲突预检：%s 已被设备 %s 占用（ARP）", r.IP, r.MAC),
+				fmt.Sprintf("Conflict check: %s is in use by device %s (ARP)", r.IP, r.MAC))}, true
 		}
+		return []string{previewLabel(fmt.Sprintf("冲突预检：%s 有主机应答（ICMP %d ms）", r.IP, r.RTT.Milliseconds()),
+			fmt.Sprintf("Conflict check: %s answered (ICMP %d ms)", r.IP, r.RTT.Milliseconds()))}, true
+	default:
+		return []string{previewLabel(fmt.Sprintf("冲突预检：%s 未检测到冲突", r.IP),
+			fmt.Sprintf("Conflict check: no conflict detected for %s", r.IP))}, false
 	}
-	if !noteIfNone {
-		return nil, false
+}
+
+func previewConflictLines(r *netdiag.ConflictResult, target model.ConfigState, scope model.Scope) ([]string, bool) {
+	if r != nil {
+		return previewConflictResult(*r)
 	}
 	if target.DHCP || scope&(model.ScopeMode|model.ScopeAddresses) == 0 {
 		return nil, false
@@ -805,7 +810,7 @@ func (a *App) rollbackPreviewState(p *pendingApply) *restorePreviewState {
 	if previewTargetDynamic(target, scope) {
 		st.AutoNote = previewAutoNote(true)
 	}
-	st.Conflict, st.Occupied = previewConflictLines(p.Conflict, target, scope, true)
+	st.Conflict, st.Occupied = previewConflictLines(p.Conflict, target, scope)
 	return st
 }
 
@@ -831,7 +836,7 @@ func (a *App) buildHistoryPreviewState(rec *model.Snapshot, live netcfg.Adapter,
 	if previewTargetDynamic(target, scope) {
 		st.AutoNote = previewAutoNote(true)
 	}
-	st.Conflict, st.Occupied = previewConflictLines(nil, target, scope, true)
+	st.Conflict, st.Occupied = previewConflictLines(nil, target, scope)
 	return st
 }
 
@@ -855,7 +860,6 @@ func (a *App) buildApplyPreviewState(p *pendingApply) *restorePreviewState {
 	if previewTargetDynamic(target, scope) {
 		st.AutoNote = previewAutoNote(false)
 	}
-	st.Conflict, st.Occupied = previewConflictLines(p.Conflict, target, scope, false)
 	return st
 }
 
@@ -1168,7 +1172,12 @@ func (a *App) applyPreviewDialog(c *ui.Context, p *pendingApply, confirmLabel st
 		st = a.buildApplyPreviewState(p)
 		p.preview = st
 	}
+	// 预检可能在首帧之前或之后完成，只补充结果，保留差异表和滚动位置。
+	if p.Conflict != nil && st.Conflict == nil {
+		st.Conflict, st.Occupied = previewConflictResult(*p.Conflict)
+	}
 	plan := p.Job.plan
+	question := previewLabel("确定写入以上变更吗？", "Write the changes above?")
 	a.showPreviewDialog(c, st.TitleZh, st.TitleEn, func() { a.cancelPendingPlan() }, func(c *ui.Context, contentW, maxBodyH float32) {
 		a.drawPreviewMeta(c, st, contentW)
 		a.drawApplyPreviewDetails(c, p, plan, contentW)
@@ -1180,19 +1189,37 @@ func (a *App) applyPreviewDialog(c *ui.Context, p *pendingApply, confirmLabel st
 		if st.AutoNote != "" {
 			hint(c, st.AutoNote)
 		}
-		for _, line := range st.Conflict {
-			if st.Occupied {
-				a.drawPreviewRiskBox(c, []string{line})
-			} else {
-				hint(c, line)
-			}
+		if !p.Checking && p.Conflict == nil {
+			hint(c, question)
+			return
 		}
-		hint(c, previewLabel("确定写入以上变更吗？", "Write the changes above?"))
+		// 给带边框的冲突提示留出空间，预检完成时保持表格与按钮位置不变。
+		ui.Column(c).MinHeight(40).Justify(ui.Center).Children(func() {
+			switch {
+			case p.Checking:
+				// 焦点留在提示上，避免 Enter 触发此时唯一可点击的“取消”。
+				ui.Text(c, conflictCheckLabel(firstOr(plan.Request.IPv4))).FontSize(hintSize).TextColor(colTextMuted).Focusable().AutoFocus()
+			case st.Occupied:
+				a.drawPreviewRiskBox(c, st.Conflict)
+			default:
+				hint(c, strings.Join(st.Conflict, " "))
+			}
+		})
 	}, func(c *ui.Context) {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			button(c, previewLabel("取消", "Cancel"), 0, func() { a.cancelPendingPlan() })
 			ui.Spacer(c).Grow(1)
-			primaryButton(c, confirmLabel, 0, func() { a.confirmPendingPlan() }).AutoFocus()
+			if p.Checking {
+				button(c.Key("checking"), confirmLabel, 0, a.confirmPendingPlan).Disabled(true)
+				return
+			}
+			if p.Conflict != nil {
+				hint(c, question)
+			}
+			confirm := primaryButton(c, confirmLabel, 0, a.confirmPendingPlan)
+			if !st.Occupied {
+				confirm.AutoFocus()
+			}
 		})
 	})
 }

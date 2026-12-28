@@ -343,7 +343,7 @@ func TestEveryEntrySubmitsTheSamePlan(t *testing.T) {
 // TestPreviewDialogDecidesThePlan checks the preview's text and its two
 // answers without a window: the confirm seam stands in for the dialog.
 func TestPreviewDialogDecidesThePlan(t *testing.T) {
-	app := newTestApp(t)
+	app := headlessApp(t)
 	old := staticEth([]string{"192.168.1.20"}, []string{"255.255.255.0"}, nil, nil)
 	old.GUID = "NIC-1"
 	useAdapters(app, []netcfg.Adapter{old})

@@ -775,8 +775,7 @@ func (p Plan) Drift(live netcfg.Adapter) string {
 		base.Scope |= ScopeMode
 	}
 	if scope&ScopeAddresses != 0 {
-		base.AddressMode = ModeManual
-		base.DHCP = false
+		// 预览中的地址可能来自 DHCP 租约，模式以预览采样为准。
 		base.Scope |= ScopeAddresses
 		base.IPv4, base.Masks = cloneStrings(p.Live.IPv4), cloneStrings(p.Live.Masks)
 	}

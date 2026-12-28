@@ -40,6 +40,25 @@ type ConflictResult struct {
 // localMACs (normalized 12-hex uppercase strings) are ignored so the machine's
 // own current IP does not trigger a false positive.
 func CheckConflict(targetIP string, localMACs map[string]bool, timeout time.Duration) ConflictResult {
+	return checkConflict(targetIP, localMACs, timeout, lookupARP, pingfan.Probe)
+}
+
+func lookupARP(ip4 net.IP) net.HardwareAddr {
+	if procSendARP.Find() != nil {
+		return nil
+	}
+	var mac [8]byte
+	size := uint32(6)
+	ret, _, _ := procSendARP.Call(uintptr(binary.LittleEndian.Uint32(ip4)), 0,
+		uintptr(unsafe.Pointer(&mac[0])), uintptr(unsafe.Pointer(&size)))
+	if ret != 0 || size != 6 {
+		return nil
+	}
+	return mac[:size]
+}
+
+func checkConflict(targetIP string, localMACs map[string]bool, timeout time.Duration,
+	arp func(net.IP) net.HardwareAddr, ping func(string, time.Duration) pingfan.Result) ConflictResult {
 	ipStr := strings.TrimSpace(targetIP)
 	res := ConflictResult{IP: ipStr}
 	ip4 := net.ParseIP(ipStr).To4()
@@ -51,39 +70,31 @@ func CheckConflict(targetIP string, localMACs map[string]bool, timeout time.Dura
 		timeout = 1200 * time.Millisecond
 	}
 
-	// 1. Fast L2 check via SendARP (works even if remote host blocks ICMP).
-	// A system without the call goes straight to the ICMP probe instead of
-	// panicking on a missing procedure.
-	if procSendARP.Find() == nil {
-		dest := binary.LittleEndian.Uint32(ip4)
-		var macBuf [8]byte
-		macLen := uint32(6)
-		ret, _, _ := procSendARP.Call(
-			uintptr(dest),
-			0,
-			uintptr(unsafe.Pointer(&macBuf[0])),
-			uintptr(unsafe.Pointer(&macLen)),
-		)
-		if ret == 0 && macLen == 6 {
-			norm := fmt.Sprintf("%02X%02X%02X%02X%02X%02X",
-				macBuf[0], macBuf[1], macBuf[2], macBuf[3], macBuf[4], macBuf[5])
-			formatted := fmt.Sprintf("%02X-%02X-%02X-%02X-%02X-%02X",
-				macBuf[0], macBuf[1], macBuf[2], macBuf[3], macBuf[4], macBuf[5])
-			if norm != "000000000000" && !localMACs[norm] {
-				res.Occupied = true
-				res.MAC = formatted
-				res.Method = "ARP"
-				return res
-			}
-			if localMACs[norm] {
-				// Belongs to this machine itself; not a conflict.
-				return res
-			}
+	// 先给局域网快速响应留出时间。SendARP 较慢时让 ICMP 与它重叠，
+	// 仍以 ARP 识别本机和占用设备。缓冲通道允许晚到的探测自行结束。
+	echo := make(chan pingfan.Result, 1)
+	timer := time.AfterFunc(50*time.Millisecond, func() { echo <- ping(ipStr, timeout) })
+	mac := arp(ip4)
+	stopped := timer.Stop()
+	if len(mac) == 6 {
+		norm := fmt.Sprintf("%X", []byte(mac))
+		if localMACs[norm] {
+			return res
+		}
+		if norm != "000000000000" {
+			res.Occupied = true
+			res.MAC = strings.ReplaceAll(fmt.Sprintf("% X", []byte(mac)), " ", "-")
+			res.Method = "ARP"
+			return res
 		}
 	}
 
-	// 2. Fallback ICMP probe (for routed targets outside local L2 broadcast domain).
-	p := pingfan.Probe(ipStr, timeout)
+	var p pingfan.Result
+	if stopped {
+		p = ping(ipStr, timeout)
+	} else {
+		p = <-echo
+	}
 	if p.Online {
 		res.Occupied = true
 		res.Method = "ICMP"

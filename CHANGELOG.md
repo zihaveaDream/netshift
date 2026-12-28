@@ -19,12 +19,15 @@ All notable changes to **NetShift** will be documented in this file.
 
 ### 调整 / Changed
 
+- **网络配置**：点击「预览变更」时并行读取网卡配置和执行已启用的 IP 冲突检测。读取完成即可核对差异，预检结束后可确认写入。验证成功后，上下两行对照原地址与生效地址，相同地址只显示一次。
 - **读取和刷新**：端口和生效规则并行读取，后台补全持久策略、规则条件及标签。首次等待达到 500 毫秒时，显示已知数据和一条读取提示。局部错误只影响相关权限。
 - **虚拟网卡判定**：网络类型缺失时，核对网卡身份和策略适用范围，按三类网络分别比较动作和完整来源范围。一致时显示共同结果；有差异或依据不足时显示「外部访问权限不明」，读取失败时显示「权限未知」。
 - **界面与键盘**：五页列表共用排序和分页，常用操作保持可见。复杂编辑使用右侧面板，关闭弹窗后恢复原控件焦点。防火墙页支持 `F5` 刷新、`Ctrl+F` 定位搜索和 `Esc` 分层返回。主窗口和工具箱统一了长提示的分行方式。
 
 ### 修复与保护 / Fixed
 
+- 修复从 DHCP 切回静态 IP 时误报「配置在预览后已变化」的问题。写入前按预览时的分配方式、地址和掩码核对网卡状态。
+- 修复防火墙原生规则列表的释放方式。缺少所需的 COM 或规则释放入口时，程序返回读取错误。
 - 关联来源、搜索与筛选共同决定批量范围。隐藏项与身份缺失项排除在操作范围外，同名规则和网卡按各自标识区分。
 - 快捷配置与高级编辑往返时保留程序、协议、端口、网卡及标签草稿。扩大范围时重新确认；关闭未保存的编辑时可以继续编辑或放弃更改。
 - 进程退出、网卡变化、规则或备份被移除时保留原详情，停用失效操作。策略或标签变化后旧预览停止接受确认。重试未完成项会重新读取并生成预览。
@@ -37,6 +40,8 @@ All notable changes to **NetShift** will be documented in this file.
 
 ### English summary
 
+- **Network configuration:** fixed a false configuration-change warning when switching from DHCP to a static IP. The optional conflict check now starts alongside the adapter read. A compact notification compares the previous and verified addresses.
+- **Firewall stability:** release native rule lists with their original policy store handle and report missing COM or cleanup functions as read errors.
 - **Inspect services:** compare inbound access per adapter and address. When Windows omits a network category, NetShift checks the adapter and compares profile decisions and allowed source ranges. The UI distinguishes inconclusive results from read failures.
 - **Manage policy:** follow related rules, filter and tag them, or review network protection settings. Batch actions exclude hidden selections. Quick and advanced editing preserve the original scope and drafts.
 - **Trace connections:** switch between a process flow graph and a list. Opt into event logging or TCP observation separately. Reconnecting retains events; an observed TCP session is distinct from an allow or block decision.

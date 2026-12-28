@@ -12,6 +12,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestFWAcceptNativeListenerRelease(t *testing.T) {
+	if listenerFree.Name != "FWFreeFirewallRulesByHandle" {
+		t.Fatalf("规则列表必须按枚举句柄释放，当前绑定 %s", listenerFree.Name)
+	}
+
+	// 模拟系统缺少配套的释放入口，在打开策略存储前就应返回错误。
+	saved := listenerFree
+	t.Cleanup(func() { listenerFree = saved })
+	listenerFree = listenerDLL.NewProc("NetShiftMissingFWFreeFirewallRulesByHandle")
+	rules, err := nativeListenerRules(context.Background())
+	var lookup *windows.DLLError
+	if rules != nil || !errors.As(err, &lookup) || lookup.ObjName != listenerFree.Name {
+		t.Fatalf("缺少释放入口时应停止原生读取：规则数=%d，错误=%v", len(rules), err)
+	}
+}
+
 func TestFWAcceptNativeListenerFields(t *testing.T) {
 	// MS-FASP 的 TCP/UDP 联合体和地址列表按 Windows x64 自然对齐。
 	var raw listenerNativeRule

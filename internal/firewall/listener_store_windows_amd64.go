@@ -25,7 +25,7 @@ var (
 	listenerOpen  = listenerDLL.NewProc("FWOpenPolicyStore")
 	listenerClose = listenerDLL.NewProc("FWClosePolicyStore")
 	listenerEnum  = listenerDLL.NewProc("FWEnumFirewallRules")
-	listenerFree  = listenerDLL.NewProc("FWFreeFirewallRules")
+	listenerFree  = listenerDLL.NewProc("FWFreeFirewallRulesByHandle")
 )
 
 const (
@@ -125,7 +125,8 @@ func nativeListenerRules(ctx context.Context) (rules []Rule, err error) {
 		return nil, fmt.Errorf("枚举活动规则失败：%d", code)
 	}
 	if first != nil {
-		defer listenerFree.Call(uintptr(unsafe.Pointer(first)))
+		// 规则布局由打开存储时的版本决定，须在关闭同一句柄前按该版本释放。
+		defer listenerFree.Call(store, uintptr(unsafe.Pointer(first)))
 	}
 	if count == 0 || count > 65536 || first == nil {
 		return nil, fmt.Errorf("活动规则数量异常：%d", count)

@@ -149,6 +149,52 @@ func TestPlanValidateSemantics(t *testing.T) {
 	}
 }
 
+func TestExecuteDHCPToStaticPreview(t *testing.T) {
+	lease := staticSample("192.0.2.15", "255.255.255.0", []string{"192.0.2.1"}, []string{"192.0.2.53"})
+	lease.GUID, lease.DHCP = "g", true
+	lease.DNSMode.Mode = model.ModeAuto
+	applied := staticSample("192.0.2.99", "255.255.255.0", lease.Gateways, []string{"192.0.2.53", "192.0.2.54"})
+	applied.GUID = lease.GUID
+	req := netcfg.Request{Adapter: lease.Name, IPv4: applied.IPv4, Masks: applied.Masks,
+		Gateways: []model.Gateway{{Addr: lease.Gateways[0]}}, DNS: applied.DNS}
+	for _, kind := range []WriteKind{WriteFull, WriteAddresses} {
+		plan := NewPlan(intentOf(kind, req, lease), lease)
+		for _, tc := range []struct {
+			name  string
+			edit  func(*netcfg.Adapter)
+			field Field
+		}{
+			{"unchanged", nil, ""},
+			{"mode", func(a *netcfg.Adapter) { a.DHCP = false }, FieldMode},
+			{"lease", func(a *netcfg.Adapter) { a.IPv4[0] = "192.0.2.16" }, FieldAddress},
+			{"mask", func(a *netcfg.Adapter) { a.Masks[0] = "255.255.254.0" }, FieldAddress},
+			{"gateway", func(a *netcfg.Adapter) { a.Gateways[0] = "192.0.2.254" }, FieldGateway},
+		} {
+			t.Run(kind.String()+"/"+tc.name, func(t *testing.T) {
+				before := cloneAdapter(lease)
+				if tc.edit != nil {
+					tc.edit(&before)
+				}
+				f := &fakeExecutor{samples: func(n int) ([]netcfg.Adapter, error) {
+					if n == 1 {
+						return []netcfg.Adapter{before}, nil
+					}
+					return []netcfg.Adapter{applied}, nil
+				}}
+				o := Execute(context.Background(), plan, f.exec(), fastOpts())
+				if tc.edit == nil {
+					if !o.Success() || !o.PreWrite.DHCP || f.snapshots != 1 || len(f.requests) != 1 {
+						t.Fatalf("DHCP 转静态：err=%v snapshots=%d writes=%d", o.Err, f.snapshots, len(f.requests))
+					}
+				} else if !o.Blocked || !o.Drifted || f.snapshots != 0 || len(f.requests) != 0 ||
+					!strings.Contains(o.Err.Error(), "预览后已变化（"+string(tc.field)) {
+					t.Fatalf("写前变化：err=%v snapshots=%d writes=%d", o.Err, f.snapshots, len(f.requests))
+				}
+			})
+		}
+	}
+}
+
 // TestExecuteRefusesDriftAndPassesUnaffectedChanges checks the pre-write
 // comparison with the plan's own sample: a change in a field the write is
 // about to replace aborts and asks for a new preview, a change elsewhere

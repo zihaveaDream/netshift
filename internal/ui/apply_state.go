@@ -71,18 +71,19 @@ type pendingApply struct {
 	Conflict *netdiag.ConflictResult // the pre-check's result, when one ran
 	Checking bool                    // the pre-check is running
 	Open     bool                    // the dialog is up
+	reading  bool                    // 实时网卡尚未核验，预检先完成时只保存结果
 	// preview 是模态框的临时对比状态（跨帧保留“只看变更”与二次确认阶段）。
 	preview *restorePreviewState
 }
 
 // submitPlan is the one entry every apply goes through (form, profile,
-// tray, advanced page, each page, DHCP restore, rollback). The adapters
-// are read live first: the plan is frozen against what the machine holds
+// tray, advanced page, each page, DHCP restore, rollback). The adapter read
+// and optional pre-check start together. The plan uses what the machine holds
 // now (never the UI's cache, which may say "nothing to do" about a state
 // that has moved on), an already satisfied target is reported without a
-// write, the IP conflict pre-check runs when the entry's policy asks for
-// it, and the plan is then either shown in the preview dialog (with a
-// window) or run (without one). Nothing here writes.
+// write, and the plan is shown in the preview dialog (with a window) or
+// run (without one). The optional conflict check gates confirmation, not
+// the live diff. Nothing here writes.
 func (a *App) submitPlan(job applyJob) {
 	if !a.permitWrite(true) {
 		return
@@ -110,17 +111,36 @@ func (a *App) submitPlan(job applyJob) {
 	if live == nil {
 		live = readbackList
 	}
-	a.asyncAction("main", title, "正在读取网卡当前配置…", func() (string, error) {
-		list, err := live()
-		if err != nil {
-			return "", fmt.Errorf("读取网卡信息失败，未执行任何写入：%w", err)
+	// 点击预览时就用已校验并冻结的目标 IP 预检。两个回调只认同一次提交。
+	pending := &pendingApply{Job: job, reading: true}
+	a.Apply.Pending = pending
+	ip := strings.TrimSpace(firstOr(plan.Request.IPv4))
+	label := "正在读取网卡当前配置…"
+	if plan.Intent.ConflictCheck && ip != "" && a.Conflict.Enabled && a.launchWindow() != nil {
+		pending.Checking = true
+		label = conflictCheckLabel(ip)
+		a.runConflictCheck(pending, ip)
+		if a.Apply.Pending != pending {
+			return
 		}
+	}
+	started := a.asyncAction("main", title, label, func() (string, error) {
+		list, err := live()
 		decide := func() {
+			if a.Apply.Pending != pending {
+				return
+			}
+			// 读取失败、身份变化或无需写入时，迟到的预检结果直接失效。
+			a.Apply.Pending = nil
+			pending.reading = false
+			if err != nil {
+				a.setActionStatus("main", title, "✗ 读取网卡信息失败，未执行任何写入："+err.Error())
+				return
+			}
 			ad, found := plan.Identity.Find(list)
 			if !found {
-				if other, sameName := adapterByName(list, plan.Identity.Name); sameName {
+				if _, sameName := adapterByName(list, plan.Identity.Name); sameName {
 					a.setActionStatus("main", title, fmt.Sprintf("✗ 网卡 [%s] 身份已变化（名称相同但 GUID 不同），未执行任何写入", plan.Identity.Name))
-					_ = other
 					return
 				}
 				a.setActionStatus("main", title, fmt.Sprintf("✗ 网卡 [%s] 未出现在列表中，未执行任何写入", plan.Identity.Name))
@@ -130,41 +150,30 @@ func (a *App) submitPlan(job applyJob) {
 				a.setActionStatus("main", title, fmt.Sprintf("✗ 网卡 [%s] 身份已变化（%s），未执行任何写入", plan.Identity.Name, why))
 				return
 			}
-			job.plan = configsvc.NewPlan(plan.Intent, ad)
-			if job.plan.Empty {
-				a.setActionStatus("main", title, "✓ "+job.plan.Summary())
+			pending.Job.plan = configsvc.NewPlan(plan.Intent, ad)
+			if pending.Job.plan.Empty || pending.Job.plan.NothingToDo {
+				a.setActionStatus("main", title, "✓ "+pending.Job.plan.Summary())
 				return
 			}
-			if job.plan.NothingToDo {
-				a.setActionStatus("main", title, "✓ "+job.plan.Summary())
+			if pending.Checking {
+				pending.Open = a.Apply.confirm == nil
+				a.Apply.Pending = pending
 				return
 			}
-			a.afterLiveRead(job)
+			if pending.Conflict != nil && a.statusText() == label {
+				a.setStatus("")
+			}
+			a.decidePlan(pending)
 		}
 		a.deliver(decide, nil)
 		return "", nil
 	})
+	if !started {
+		a.Apply.Pending = nil
+	}
 }
 
-// afterLiveRead applies the entry's pre-check policy to a plan frozen
-// against the live state, then decides it.
-func (a *App) afterLiveRead(job applyJob) {
-	ip := ""
-	if job.plan.Intent.ConflictCheck && job.plan.Request.Adapter != "" && len(job.plan.Request.IPv4) > 0 {
-		ip = strings.TrimSpace(job.plan.Request.IPv4[0])
-	}
-	if ip != "" && a.Conflict.Enabled && a.main != nil {
-		// The form's static apply: the pre-check comes first, then the
-		// preview shows its result.
-		a.runConflictCheck(&pendingApply{Job: job, Checking: true}, ip)
-		return
-	}
-	a.decidePlan(&pendingApply{Job: job})
-}
-
-// runConflictCheck runs the IP conflict pre-check for pending off the UI
-// thread and then decides the plan with the result attached; a pending that
-// was replaced or cancelled meanwhile is left alone.
+// 只更新发起预检的那份预览，取消或替换后不再弹窗。
 func (a *App) runConflictCheck(pending *pendingApply, ip string) {
 	a.Apply.Pending = pending
 	localMACs := a.localMACSet()
@@ -172,7 +181,8 @@ func (a *App) runConflictCheck(pending *pendingApply, ip string) {
 	if check == nil {
 		check = netdiag.CheckConflict
 	}
-	a.async("正在预检 "+ip+" 是否存在 IP 冲突…", func() (string, error) {
+	label := conflictCheckLabel(ip)
+	started := a.async(label, func() (string, error) {
 		res := check(ip, localMACs, 1000*time.Millisecond)
 		decide := func() {
 			if a.Apply.Pending != pending {
@@ -180,11 +190,23 @@ func (a *App) runConflictCheck(pending *pendingApply, ip string) {
 			}
 			pending.Checking = false
 			pending.Conflict = &res
-			a.decidePlan(pending)
+			if pending.reading {
+				return
+			}
+			if !pending.Open {
+				a.decidePlan(pending)
+				return
+			}
+			if a.statusText() == label {
+				a.setStatus("")
+			}
 		}
 		a.deliver(decide, nil)
 		return "", nil
 	})
+	if !started {
+		a.Apply.Pending = nil
+	}
 }
 
 // decidePlan either hands the plan to the policy override, shows it in the
@@ -197,7 +219,7 @@ func (a *App) decidePlan(pending *pendingApply) {
 		a.Apply.confirm(pending.Job)
 		return
 	}
-	if a.main == nil {
+	if a.launchWindow() == nil {
 		a.Apply.Pending = nil
 		a.runPlan(pending.Job)
 		return
@@ -211,10 +233,10 @@ func (a *App) decidePlan(pending *pendingApply) {
 // confirmPendingPlan runs the plan the preview dialog showed.
 func (a *App) confirmPendingPlan() {
 	pending := a.Apply.Pending
-	a.Apply.Pending = nil
-	if pending == nil || pending.Checking {
+	if pending == nil || !pending.Open || pending.reading || pending.Checking {
 		return
 	}
+	a.Apply.Pending = nil
 	a.runPlan(pending.Job)
 }
 
@@ -448,6 +470,12 @@ func (a *App) applyOutcome(out configsvc.Outcome, job applyJob, r applyReport) {
 	line := outcomeStatusLine(out, job.plan, r, logErr, countErr)
 	if histErr != "" {
 		line += "；" + histErr
+	}
+	if logErr == nil && countErr == nil && histErr == "" {
+		if change, ok := verifiedChange(out, job.plan.Target); ok {
+			a.setActionNotice("main", title, line, change)
+			return
+		}
 	}
 	a.setActionStatus("main", title, line)
 }

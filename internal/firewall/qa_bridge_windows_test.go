@@ -3,9 +3,26 @@
 package firewall
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestFWAcceptBridgeMissingCOMEntry(t *testing.T) {
+	// 只模拟导出解析失败，既不连接 WMI，也不访问系统策略。
+	saved := rulesProcCoInitEx
+	t.Cleanup(func() { rulesProcCoInitEx = saved })
+	rulesProcCoInitEx = rulesOle32.NewProc("NetShiftMissingCoInitializeEx")
+	called := false
+	err := rulesCOMTask(context.Background(), func() error {
+		called = true
+		return nil
+	}, false)
+	if called || err == nil || !strings.Contains(err.Error(), "NetShiftMissingCoInitializeEx") {
+		t.Fatalf("缺少 COM 入口时应报告原始错误并终止读取：called=%v err=%v", called, err)
+	}
+}
 
 // 只在进程内分配 OLE 字符串与数组，不建立 WMI 会话或读取系统策略。
 func TestFWAcceptBridgeVariantText(t *testing.T) {

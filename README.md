@@ -76,7 +76,9 @@
 
 **单项复制**：[复制生效值](docs/images/copy-live-ui7-v0.2.0.png) / [复制输入值](docs/images/copy-input-ui7-v0.2.0.png) / [复制结果提示](docs/images/copy-toast-ui7-v0.2.0.png)。空值和占位符保留原剪贴板内容。
 
-**地址检查**：[未检测到冲突](docs/images/check-free-ui9-v0.2.0.png) / [检测到冲突](docs/images/check-conflict-ui9-v0.2.0.png) / [检测失败](docs/images/check-error-ui9-v0.2.0.png)。启用「应用前检测 IP 冲突」后，主窗口会对手动配置中的首个 IPv4 地址执行 ARP 和 ICMP 冲突检查。设备可能暂时离线或不响应，分配地址前请核对地址分配记录。
+**地址检查**：[未检测到冲突](docs/images/check-free-ui9-v0.2.0.png) / [检测到冲突](docs/images/check-conflict-ui9-v0.2.0.png) / [检测失败](docs/images/check-error-ui9-v0.2.0.png)。启用「应用前检测 IP 冲突」后，点击「预览变更」或按 `Ctrl+Enter`，程序同时读取网卡配置并用 ARP 和 ICMP 检测首个手动 IPv4 地址。读完网卡即可核对差异或取消，检测结果显示后才能确认写入。设备可能暂时离线或不响应，分配地址前请核对地址分配记录。
+
+地址变更通过回读验证后，提示框上行显示原分配方式和 IP，下行加粗显示生效的分配方式和 IP。地址相同时只显示生效值。将鼠标悬停在底部状态栏可查看网卡名称和完整结果。
 
 ### 双网卡分流
 

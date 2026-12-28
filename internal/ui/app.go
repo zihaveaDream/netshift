@@ -1325,9 +1325,9 @@ func (a *App) asyncAction(window, title, label string, work func() (string, erro
 			defer a.mu.Unlock()
 			a.busy--
 			if err != nil {
-				a.setResultLocked(window, title, "✗ "+err.Error())
+				a.setResultLocked(window, title, "✗ "+err.Error(), nil)
 			} else if msg != "" {
-				a.setResultLocked(window, title, "✓ "+msg)
+				a.setResultLocked(window, title, "✓ "+msg, nil)
 			}
 		}
 		if a.main == nil {

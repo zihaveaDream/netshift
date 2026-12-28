@@ -15,6 +15,7 @@ import (
 	"netshift/internal/hostsys"
 	"netshift/internal/model"
 	"netshift/internal/netcfg"
+	"netshift/internal/netdiag"
 	"netshift/internal/store"
 )
 
@@ -193,6 +194,199 @@ func TestApplyDialogWaitsAcrossFrames(t *testing.T) {
 	tt.Frame()
 	if app.Apply.Pending == nil || !app.Apply.Pending.Open {
 		t.Errorf("a click outside dismissed the dialog: %+v", app.Apply.Pending)
+	}
+}
+
+func nextPreviewCallback(t *testing.T, queue <-chan func()) func() {
+	t.Helper()
+	select {
+	case fn := <-queue:
+		return fn
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待预览回调超时")
+		return nil
+	}
+}
+
+// 阻塞网卡读取，检查预检确实从点击时启动，结果先到也要等实时网卡核验。
+func TestPreviewStartsCheckOnClick(t *testing.T) {
+	for _, name := range []string{"free", "occupied", "missing", "read-error", "unchanged", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			app := newLayoutApp(t)
+			app.Launch.window = &fakeLaunchWindow{}
+			app.Conflict.Enabled = true
+			app.Form.IP = "192.168.1.99"
+			app.Apply.exec = &configsvc.Executor{}
+			queue := make(chan func(), 3)
+			app.Apply.post = func(fn func()) { queue <- fn }
+			var checks atomic.Int32
+			app.Apply.checkConflict = func(ip string, _ map[string]bool, _ time.Duration) netdiag.ConflictResult {
+				checks.Add(1)
+				return netdiag.ConflictResult{IP: ip, Occupied: name == "occupied"}
+			}
+			read := make(chan struct{}, 1)
+			t.Cleanup(func() { close(read); waitIdle(t, app) })
+			app.Apply.live = func() ([]netcfg.Adapter, error) {
+				<-read
+				ad := appliedEth()
+				switch name {
+				case "missing":
+					ad.GUID = "different"
+				case "read-error":
+					return nil, errors.New("read failed")
+				case "unchanged":
+					ad.IPv4[0] = "192.168.1.99"
+				}
+				return []netcfg.Adapter{ad}, nil
+			}
+			tt := ui.NewTester(app.MainView, 1020, 620)
+			if err := tt.Click("预览变更"); err != nil {
+				t.Fatal(err)
+			}
+			done := nextPreviewCallback(t, queue)
+			done()
+			tt.Frame()
+			if checks.Load() != 1 || tt.HasText("确认应用配置") || app.ApplyBusy() {
+				t.Fatal("网卡未读完时应仅完成一次预检，不能打开预览或写入")
+			}
+			if name == "cancel" {
+				app.cancelPendingPlan()
+			}
+			read <- struct{}{}
+			show := nextPreviewCallback(t, queue)
+			show()
+			waitIdle(t, app)
+			tt.Frame()
+			p := app.Apply.Pending
+			if checks.Load() != 1 || app.ApplyBusy() || len(queue) != 0 {
+				t.Fatal("预检重复执行或提前写入")
+			}
+			if name != "free" && name != "occupied" {
+				if p != nil || tt.HasText("确认应用配置") {
+					t.Fatal("已取消、网卡读取异常或配置相同时不应展示预览")
+				}
+				return
+			}
+			label := "确认应用"
+			if name == "occupied" {
+				label = "仍然应用"
+			}
+			if p == nil || !p.Open || p.Checking || p.Conflict == nil || p.Conflict.IP != app.Form.IP || !tt.HasText(label) {
+				t.Fatalf("首帧未采用已完成的预检：%v", tt.Texts())
+			}
+		})
+	}
+}
+
+// 只投递网卡读取结果，暂不投递冲突预检结果，验证两帧之间能核对差异但不能写入。
+func TestDHCPToStaticPreviewDuringCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		result        netdiag.ConflictResult
+		want          string
+	}{
+		{"free", 1020, 620, netdiag.ConflictResult{}, "冲突预检：192.0.2.99 未检测到冲突"},
+		{"occupied", 680, 540, netdiag.ConflictResult{Occupied: true, MAC: "02-00-00-00-00-01"}, "冲突预检：192.0.2.99 已被设备 02-00-00-00-00-01 占用（ARP）"},
+		{"failed", 1560, 900, netdiag.ConflictResult{Err: errors.New("检测失败")}, "冲突预检失败：检测失败"},
+		{"cancel", 1020, 620, netdiag.ConflictResult{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := headlessApp(t)
+			app.Launch.window = &fakeLaunchWindow{}
+			app.Conflict.Enabled = true
+			lease := staticEth([]string{"192.0.2.15"}, []string{"255.255.252.0"}, []string{"192.0.2.1"}, []string{"192.0.2.53"})
+			lease.DHCP, lease.DNSMode = true, netcfg.DNSConfig{Mode: model.ModeAuto}
+			target := staticEth([]string{"192.0.2.99"}, lease.Masks, lease.Gateways, []string{"192.0.2.53", "192.0.2.54"})
+			cached := lease
+			cached.IPv4 = []string{"192.0.2.12"}
+			useAdapters(app, []netcfg.Adapter{cached})
+			app.adoptAdapter(cached)
+			app.Form.Mode, app.Form.IP = formAddressManual, target.CurrentIP()
+			app.Form.DNSMode, app.Form.DNS2 = model.ModeManual, target.DNS[1]
+			f := &fakeSystem{}
+			f.installWrite(t, app, lease, target)
+			queue := make(chan func(), 2)
+			app.Apply.post = func(fn func()) { queue <- fn }
+			release := make(chan struct{}, 1)
+			t.Cleanup(func() { close(release); waitIdle(t, app) })
+			app.Apply.checkConflict = func(ip string, _ map[string]bool, _ time.Duration) netdiag.ConflictResult {
+				<-release
+				res := tc.result
+				res.IP = ip
+				return res
+			}
+			tt := ui.NewTester(app.MainView, tc.width, tc.height)
+			if tc.width == 680 {
+				tt.Key(ui.Cmd, ui.KeyEnter)
+			} else if err := tt.Click("预览变更"); err != nil {
+				t.Fatal(err)
+			}
+			show := nextPreviewCallback(t, queue)
+			show()
+			p := app.Apply.Pending
+			if p == nil || !p.Open || !p.Checking {
+				t.Fatalf("预检阻塞差异展示，状态 %s", app.statusText())
+			}
+			release <- struct{}{}
+			finish := nextPreviewCallback(t, queue)
+			waitIdle(t, app)
+			app.Apply.post = nil
+			tt.Frame()
+			if !tt.HasText("确认应用配置") || !tt.HasText(lease.CurrentIP()) || !tt.HasText(target.CurrentIP()) ||
+				!tt.HasText("正在预检 192.0.2.99 是否存在 IP 冲突…") || tt.HasText("确定写入以上变更吗？") {
+				t.Fatalf("实时差异或预检状态不符：%v", tt.Texts())
+			}
+			b := bounds(t, tt, "确认应用")
+			ip := bounds(t, tt, target.CurrentIP())
+			tt.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+			if app.Apply.Pending != p {
+				t.Fatalf("点击预检中的确认按钮关闭了预览：%s", app.statusText())
+			}
+			tt.Key(0, ui.KeyEnter)
+			app.confirmPendingPlan()
+			if app.Apply.Pending != p || len(f.writes) != 0 {
+				t.Fatalf("检测期间确认导致预览关闭或写入：%s，写入 %d 次", app.statusText(), len(f.writes))
+			}
+			if tc.name == "cancel" {
+				tt.Key(0, ui.KeyEscape)
+				tt.Frame()
+			}
+			finish()
+			tt.Frame()
+			if tc.name == "cancel" {
+				if app.Apply.Pending != nil || p.Conflict != nil || tt.HasText("确认应用配置") || len(f.writes) != 0 || app.Form.IP != target.CurrentIP() {
+					t.Fatal("取消后迟到结果重新打开预览、写入或更改了草稿")
+				}
+				return
+			}
+			if app.Apply.Pending != p || p.Checking || !tt.HasText(tc.want) || len(f.writes) != 0 ||
+				!tt.HasText("确定写入以上变更吗？") || strings.Contains(app.statusText(), "正在预检") {
+				t.Fatalf("未在原预览正确显示结果：%v", tt.Texts())
+			}
+			label := "确认应用"
+			if tc.result.Occupied {
+				label = "仍然应用"
+				if tt.Focused(label) {
+					t.Fatal("检测到冲突时默认聚焦了仍然应用")
+				}
+			}
+			ready := bounds(t, tt, label)
+			if !nearly(ready.Y, b.Y) || !nearly(bounds(t, tt, target.CurrentIP()).Y, ip.Y) || ready.Y+ready.H > float32(tc.height) {
+				t.Fatalf("预检结果移动了表格或操作按钮：%v → %v", b, ready)
+			}
+			if tc.name == "free" {
+				if err := tt.Click("确认应用"); err != nil {
+					t.Fatal(err)
+				}
+				waitIdle(t, app)
+				if len(f.writes) != 1 || f.writes[0].DHCP || f.writes[0].IPv4[0] != target.CurrentIP() || !strings.Contains(app.statusText(), "已验证") {
+					t.Fatalf("DHCP 转静态：writes=%v，状态 %s", f.writes, app.statusText())
+				}
+				tt.Frame()
+				checkApplyNoticeText(t, tt, "DHCP", lease.CurrentIP(), "静态 IP", target.CurrentIP())
+			}
+		})
 	}
 }
 

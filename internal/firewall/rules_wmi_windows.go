@@ -313,6 +313,12 @@ func rulesCOMTask(ctx context.Context, fn func() error, writing bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// COM 初始化早于任务的异常处理，先检查入口，避免缺少导出时 Addr 触发 panic。
+	for _, proc := range []*windows.LazyProc{rulesProcCoInitEx, rulesProcCoInitSec} {
+		if err := proc.Find(); err != nil {
+			return err
+		}
+	}
 	done := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()

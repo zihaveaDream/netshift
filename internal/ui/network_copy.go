@@ -129,13 +129,19 @@ func networkCopyNotices(c *ui.Context) {
 			toast := ui.ToastBase(c, notice)
 			label := nsLabel("操作提示", "Action notification")
 			maxWidth := float32(400)
+			change, hasChange := notice.Data.(applyChange)
+			showChange := hasChange && notice.Type == "success"
+			if showChange {
+				style.bg = colSurface
+				style.bordered = activePalette.HighContrast
+			}
 			if notice.Type == "copy" {
 				label = nsLabel("复制成功", "Copy successful")
 				maxWidth = 420
 			}
-			root := toast.Root.Row().AlignItems(ui.Center).Gap(10).Padding(12, 17).
+			root := toast.Root.Row().AlignItems(ui.Center).
 				Label(label).MaxWidth(min(width-32, maxWidth)).
-				Background(style.bg).Radius(12).Shadow(0, 5, 18, 0, ui.RGBA(10, 21, 45, .23)).
+				Background(style.bg).Radius(12).
 				Transition(ui.ElementTransition{
 					Duration: 120 * time.Millisecond, Colors: true,
 					Enter: &ui.Motion{Y: 4}, Exit: &ui.Motion{Y: -3},
@@ -143,6 +149,12 @@ func networkCopyNotices(c *ui.Context) {
 			if style.bordered {
 				root = root.Border(1, style.border)
 			}
+			if showChange {
+				root.Gap(13).Padding(10, 15).Shadow(0, 3, 12, 0, ui.RGBA(25, 47, 76, .14)).
+					Children(func() { drawApplyChange(c, change) })
+				continue
+			}
+			root.Gap(10).Padding(12, 17).Shadow(0, 5, 18, 0, ui.RGBA(10, 21, 45, .23))
 			if notice.Type == "copy" {
 				// 复制提示沿用原有的单行布局与图标配色。
 				root.Children(func() {

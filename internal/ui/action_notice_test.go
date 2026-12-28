@@ -2,14 +2,158 @@ package ui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"netshift/internal/configsvc"
+	"netshift/internal/model"
 	"netshift/internal/netcfg"
 	"netshift/internal/netdiag"
 )
+
+// 主界面也有“静态 IP”，只核对浮层实际显示的内容。
+func checkApplyNoticeText(t *testing.T, tt *ui.Tester, want ...string) {
+	t.Helper()
+	texts := tt.Texts()
+	i := slices.Index(texts, "操作提示")
+	if i < 0 || !slices.Equal(texts[i+1:], want) {
+		t.Fatalf("成功提示 %q，预期 %q", texts[i+1:], want)
+	}
+}
+
+func TestApplyChangeNotice(t *testing.T) {
+	resetLocaleForTest(t)
+	resetAppearanceForTest(t)
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		before, after string
+	}{
+		{"static", 1020, 620, "192.0.2.15", "192.0.2.99"},
+		{"dhcp", 680, 540, "192.0.2.99", "192.0.2.15"},
+		{"same", 1560, 900, "192.0.2.99", "192.0.2.99"},
+		{"long", 680, 540, "192.168.100.201", "192.168.100.202"},
+		{"overflow", 680, 540, "192.168.100.201", "192.168.100.202"},
+		{"dns", 1020, 620, "192.0.2.15", "192.0.2.15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newLayoutApp(t)
+			before := staticEth([]string{tc.before}, []string{"255.255.255.0"}, []string{"192.0.2.1"}, []string{"192.0.2.53"})
+			after := staticEth([]string{tc.after}, before.Masks, before.Gateways, []string{"192.0.2.53", "192.0.2.54"})
+			before.Name, after.Name = "WLAN", "WLAN"
+			if tc.name == "long" {
+				before.Name = "Ethernet 2 (USB Gigabit Network Adapter for the office)"
+				after.Name = before.Name
+			}
+			if tc.name == "overflow" {
+				before.Name = "Ethernet 2 (USB Gigabit Network Adapter for the office) - " + strings.Repeat("研发办公室", 9) + " - LAN 5"
+				after.Name = before.Name
+			}
+			before.DHCP = tc.name != "dhcp" && tc.name != "dns"
+			after.DHCP = tc.name == "dhcp"
+			req := netcfg.Request{Adapter: after.Name, IPv4: after.IPv4, Masks: after.Masks,
+				Gateways: []model.Gateway{{Addr: after.Gateways[0]}}, DNS: after.DNS}
+			if tc.name == "dns" {
+				req = netcfg.Request{Adapter: after.Name, AddressMode: model.ModeKeep, DNS: after.DNS}
+			}
+			target := configsvc.FullTarget(req)
+			out := configsvc.Outcome{PreWrite: before, Written: true, Changed: true}
+			if after.DHCP {
+				target = configsvc.FullTarget(netcfg.Request{Adapter: after.Name, DHCP: true, DNSMode: model.ModeKeep})
+				out.Lease = configsvc.LeaseResult{AdapterName: after.Name, Adapter: after, Found: true,
+					Status: configsvc.LeaseVerified, IP: tc.after, Switched: true}
+			} else {
+				out.Result = configsvc.Result{AdapterName: after.Name, Adapter: after, Found: true,
+					Status: configsvc.StatusVerified, Diff: configsvc.Compare(target, after)}
+			}
+			job := applyJob{plan: configsvc.Plan{Intent: configsvc.Intent{Target: target, Source: "表单"}}}
+			report := applyReport{done: "已应用配置到 [" + after.Name + "]", log: "测试记录"}
+			tt := ui.NewTester(app.MainView, tc.width, tc.height)
+			app.applyOutcome(out, job, report)
+			tt.Frame()
+			tt.Advance(200 * time.Millisecond)
+			tt.Frame()
+			if !strings.Contains(app.statusText(), "network_config.log 已记录") || slices.Contains(tt.Texts(), strings.TrimPrefix(app.statusText(), "✓ ")) {
+				t.Fatalf("完整结果未与提示分开：%s", app.statusText())
+			}
+			box := bounds(t, tt, "操作提示")
+			if bar := bounds(t, tt, app.statusText()); bar.Y <= box.Y+box.H {
+				t.Fatalf("完整记录应位于弹窗下方的状态栏：%v %v", box, bar)
+			}
+			zoom := mainWindowZoom(float32(tc.width), float32(tc.height))
+			t.Logf("成功提示 %.0f × %.0f DIP", box.W/zoom, box.H/zoom)
+			if box.W > 270*zoom || box.H > 70*zoom || !nearly(box.X+box.W/2, float32(tc.width)/2) ||
+				!nearly(centerY(box), float32(tc.height)/2) {
+				t.Fatalf("提示未保持紧凑居中：%v", box)
+			}
+			want := []string{"DHCP", tc.before, "静态 IP", tc.after}
+			switch tc.name {
+			case "dhcp":
+				want = []string{"静态 IP", tc.before, "DHCP", tc.after}
+			case "same":
+				want = []string{"静态 IP", tc.after}
+			case "dns":
+				want = []string{"DNS 已更新", "192.0.2.53, 192.0.2.54"}
+			}
+			checkApplyNoticeText(t, tt, want...)
+			if !strings.Contains(app.statusText(), after.Name) {
+				t.Fatalf("状态栏缺少完整网卡名：%s", app.statusText())
+			}
+			inside := func(text string) ui.Rect {
+				t.Helper()
+				r := bounds(t, tt, text)
+				if r.W < 1 || r.X < box.X || r.X+r.W > box.X+box.W || r.Y < box.Y || r.Y+r.H > box.Y+box.H {
+					t.Fatalf("文字越界：%s %v %v", text, box, r)
+				}
+				return r
+			}
+			current := inside(want[len(want)-1])
+			if len(want) == 4 {
+				old := inside(tc.before)
+				if old.Y+old.H >= current.Y || !nearly(old.X, current.X) {
+					t.Fatalf("新旧 IP 未按上旧下新对齐：%v %v", old, current)
+				}
+			} else if tc.name == "dns" && inside(want[0]).Y >= current.Y {
+				t.Fatal("DNS 结果应位于标题下方")
+			}
+			tt.Advance(3 * time.Second)
+			tt.Frame()
+			if tt.HasText("操作提示") {
+				t.Fatal("成功提示没有自动消失")
+			}
+		})
+	}
+}
+
+func TestApplyNoticeRequiresVerifiedReadback(t *testing.T) {
+	ad := appliedEth()
+	req := targetReq()
+	target := configsvc.FullTarget(req)
+	for _, tc := range []struct {
+		name string
+		edit func(*configsvc.Outcome)
+	}{
+		{"failed", func(o *configsvc.Outcome) { o.Err = errors.New("写入失败") }},
+		{"partial", func(o *configsvc.Outcome) { o.Result.Status = configsvc.StatusPartialVerified }},
+		{"late", func(o *configsvc.Outcome) { o.Result.Late = true }},
+		{"replaced", func(o *configsvc.Outcome) { o.Result.Replaced = true }},
+		{"waiting", func(o *configsvc.Outcome) {
+			o.Lease = configsvc.LeaseResult{Switched: true, Status: configsvc.LeaseWaiting}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := configsvc.Outcome{PreWrite: ad, Written: true,
+				Result: configsvc.Result{Adapter: ad, AdapterName: ad.Name, Found: true, Status: configsvc.StatusVerified}}
+			tc.edit(&out)
+			if _, ok := verifiedChange(out, target); ok {
+				t.Fatal("异常状态不能替换成配置成功提示")
+			}
+		})
+	}
+}
 
 func TestManualConflictResultNotice(t *testing.T) {
 	resetLocaleForTest(t)
