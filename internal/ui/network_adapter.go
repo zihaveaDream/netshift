@@ -183,7 +183,7 @@ func (a *App) networkAdapterTitle(c *ui.Context, s netAdapterSize, ad netcfg.Ada
 		if btn.Hovered() {
 			btn = btn.Background(netCoverChip)
 		}
-		btn.OnClick(func() { a.work.AdaptersOpen = true }).Tooltip(tip).Children(func() {
+		nsTooltip(c, btn.OnClick(func() { a.work.AdaptersOpen = true }), tip).Children(func() {
 			nsIcon(c, netAdapterGlyph(ad), s.glyphSize, netCoverInk)
 			ui.Text(c, name).FontSize(s.nameSize).FontWeight(weightHeading).TextColor(netCoverInk).
 				SingleLine().Ellipsis("…").MinWidth(0)
@@ -303,36 +303,35 @@ func (a *App) networkAdapterLive(c *ui.Context, s netAdapterSize, width float32,
 				live = live.Background(colSurfaceHover)
 				liveInk, arrowInk = colAccent, colAccent
 			}
-			live.OnClick(func() { a.work.LiveOpen = true }).
-				Tooltip(nsLabel("查看当前配置详情", "View live configuration details")).Children(func() {
+			nsTooltip(c, live.OnClick(func() { a.work.LiveOpen = true }), nsLabel("查看当前配置详情", "View live configuration details")).Children(func() {
 				nsIcon(c, "monitor", monitorIcon, colAccent)
 				ui.Text(c, nsLabel("当前配置", "Live config")).FontSize(liveFont).
 					FontWeight(weightHeading).TextColor(liveInk).SingleLine()
 				nsIcon(c, "right", arrowIcon, arrowInk)
 			})
-			nsAction(c, "copy", "", func() {
+			nsTooltip(c, nsAction(c, "copy", "", func() {
 				copyWithNotice(c, a.currentSummary(), nsLabel("当前配置", "Current configuration"))
 				a.setStatus("✓ " + nsLabel("已复制当前配置（不含草稿）", "Copied the current configuration without the draft"))
-			}).Label(nsLabel("复制当前配置", "Copy live configuration")).Disabled(!hasAd).Tooltip(nsLabel("复制当前配置（不含草稿）", "Copy the current configuration (without draft)"))
+			}).Label(nsLabel("复制当前配置", "Copy live configuration")).Disabled(!hasAd), nsLabel("复制当前配置（不含草稿）", "Copy the current configuration (without draft)"))
 			ui.Spacer(c).Grow(1)
 			tip := nsLabel("把网卡恢复为上次修改前保存的快照", "Restore the adapter to the snapshot saved before the last change")
 			if hasSnap && snap.Summary != "" {
 				tip += "\n" + snap.Summary
 			}
-			nsAction(c, "rotate", nsLabel("回退上次配置", "Roll back"), a.rollbackSnapshot).
-				Border(1, colControlBorder).PaddingX(9).FontWeight(weightMedium).Disabled(!hasSnap || a.busyNow()).Tooltip(tip)
+			nsTooltip(c, nsAction(c, "rotate", nsLabel("回退上次配置", "Roll back"), a.rollbackSnapshot).
+				Border(1, colControlBorder).PaddingX(9).FontWeight(weightMedium).Disabled(!hasSnap || a.busyNow()), tip)
 		})
 		if a.adaptersErr != "" {
 			msg := trf("main.real.load_failed", map[string]string{"error": a.adaptersErr})
 			ui.Row(c).PaddingX(7).PaddingY(2).Background(colDangerBg).Border(1, colDangerBorder).
 				Radius(ctrlRadius).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, msg).FontSize(s.labelSize).TextColor(colDanger).
-					SingleLine().Ellipsis("…").MinWidth(0).Tooltip(msg)
+				nsTooltip(c, ui.Text(c, msg).FontSize(s.labelSize).TextColor(colDanger).
+					SingleLine().Ellipsis("…").MinWidth(0), msg)
 			})
 		} else if !hasAd {
 			msg := tr("main.real.none")
-			ui.Text(c, msg).FontSize(s.labelSize).TextColor(colTextMuted).
-				SingleLine().Ellipsis("…").MinWidth(0).Tooltip(msg)
+			nsTooltip(c, ui.Text(c, msg).FontSize(s.labelSize).TextColor(colTextMuted).
+				SingleLine().Ellipsis("…").MinWidth(0), msg)
 		}
 		// 两列以各自的几何中心为对齐轴。上、下行均占一半空间，数值长度不影响位置。
 		gridW := width - 2 - 2*s.pad
@@ -369,8 +368,8 @@ func (a *App) networkCopyButton(c *ui.Context, label, value, detail string, draf
 	if detail != "" && detail != value && detail != "—" {
 		tip += "\n" + nsLabel("完整列表：", "All entries: ") + detail
 	}
-	return ui.ButtonBase(c).MinWidth(0).KeepFocus().Radius(5).Cursor(ui.CursorPointer).
-		Label(action + name).Tooltip(tip).OnClick(func() {
+	return nsTooltip(c, ui.ButtonBase(c).MinWidth(0).KeepFocus().Radius(5).Cursor(ui.CursorPointer).
+		Label(action+name), tip).OnClick(func() {
 		copyWithNotice(c, value, value)
 		a.setStatus("✓ " + nsLabel("已复制：", "Copied: ") + value)
 	})
@@ -408,7 +407,7 @@ func netPlainAction(c *ui.Context, glyph, label string, width, fontSize, pad flo
 		b = b.Background(colSurfaceHover)
 		ink = colAccent
 	}
-	b = b.Disabled(disabled).Tooltip(tip).OnClick(click)
+	b = nsTooltip(c, b.Disabled(disabled), tip).OnClick(click)
 	return b.Children(func() {
 		if glyph != "" {
 			nsIcon(c, glyph, fontSize+2.5, ink)
@@ -509,16 +508,16 @@ func (a *App) networkCommonPanel(c *ui.Context, width, height float32) {
 				if topName == "" {
 					glyph = "alert"
 				}
-				nsAction(c, glyph, "", func() {
+				nsTooltip(c, nsAction(c, glyph, "", func() {
 					a.openPresets()
 					if topName != "" {
 						a.recommendationSelect(topName)
 						a.Pre.RecOpen = true
 					}
-				}).Label(nsLabel("查看推荐", "View recommendation")).Tooltip(recTip)
+				}).Label(nsLabel("查看推荐", "View recommendation")), recTip)
 			}
 			ui.Spacer(c).Grow(1)
-			nsAction(c, "search", "", func() {
+			nsTooltip(c, nsAction(c, "search", "", func() {
 				a.work.SearchOpen = !a.work.SearchOpen
 				if a.work.SearchOpen {
 					a.work.SearchFocus = true
@@ -526,7 +525,7 @@ func (a *App) networkCommonPanel(c *ui.Context, width, height float32) {
 					a.work.PresetQuery = ""
 					a.work.SearchFocus = false
 				}
-			}).Tooltip(nsLabel("搜索常用方案（Ctrl+F）", "Search common profiles (Ctrl+F)"))
+			}), nsLabel("搜索常用方案（Ctrl+F）", "Search common profiles (Ctrl+F)"))
 			allTip := nsLabel("打开全部方案管理（Ctrl+O）", "Open all profiles (Ctrl+O)")
 			if len(list) > rows {
 				allTip += "\n" + trf("main.presets.more", map[string]string{"count": strconv.Itoa(len(list))})
@@ -605,8 +604,8 @@ func (a *App) networkCommonRow(c *ui.Context, p model.Profile, index int, rowH f
 		tileIcon, badgeFont, badgeH, badgePadX = 16, 10.5, 16, 5
 	}
 	tip := p.Name + "\n" + sub
-	ui.Row(c).Key("ns-common-" + strconv.Itoa(index) + "-" + p.Name).Height(rowH).Gap(rowGap).AlignItems(ui.Center).
-		Radius(ctrlRadius).Tooltip(tip).Children(func() {
+	nsTooltip(c, ui.Row(c).Key("ns-common-"+strconv.Itoa(index)+"-"+p.Name).Height(rowH).Gap(rowGap).AlignItems(ui.Center).
+		Radius(ctrlRadius), tip).Children(func() {
 		ui.Box(c).Size(tileSize, tileSize).Shrink(0).Background(colSurface.Mix(color, .1)).Radius(tileSize / 4).
 			AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			nsIcon(c, glyph, tileIcon, color)
@@ -616,22 +615,20 @@ func (a *App) networkCommonRow(c *ui.Context, p model.Profile, index int, rowH f
 				ui.Text(c, p.Name).FontSize(nameSize).FontWeight(weightHeading).TextColor(colText).
 					SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 				if recommended {
-					ui.Row(c).Height(badgeH).PaddingX(badgePadX).AlignItems(ui.Center).Radius(badgeH / 2).
-						Background(colSurfaceHover).Tooltip(recTip).Children(func() {
+					nsTooltip(c, ui.Row(c).Height(badgeH).PaddingX(badgePadX).AlignItems(ui.Center).Radius(badgeH/2).
+						Background(colSurfaceHover), recTip).Children(func() {
 						ui.Text(c, nsLabel("推荐", "Top")).FontSize(badgeFont).FontWeight(weightHeading).
 							TextColor(colAccent).SingleLine()
 					})
 				}
 			})
-			ui.Text(c, sub).FontSize(subSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-				MinWidth(0).Tooltip(sub)
+			nsTooltip(c, ui.Text(c, sub).FontSize(subSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
+				MinWidth(0), sub)
 		})
-		nsAction(c, "", nsLabel("填入", "Fill"), func() { a.loadProfileIntoDraft(p) }).
-			Disabled(a.busyNow()).
-			Tooltip(nsLabel("只填入表单草稿，不写入系统；确认后点「预览变更」", "Fill the form draft only, nothing is written; confirm with Apply"))
-		nsAction(c, "", nsLabel("应用", "Apply"), func() { a.applyProfile(p) }).TextColor(colAccent).FontWeight(weightHeading).
-			Disabled(a.busyNow()).
-			Tooltip(nsLabel("通过统一计划预览并确认后应用到当前网卡", "Preview through the unified plan and apply to the current adapter after confirmation"))
+		nsTooltip(c, nsAction(c, "", nsLabel("填入", "Fill"), func() { a.loadProfileIntoDraft(p) }).
+			Disabled(a.busyNow()), nsLabel("只填入表单草稿，不写入系统；确认后点「预览变更」", "Fill the form draft only, nothing is written; confirm with Apply"))
+		nsTooltip(c, nsAction(c, "", nsLabel("应用", "Apply"), func() { a.applyProfile(p) }).TextColor(colAccent).FontWeight(weightHeading).
+			Disabled(a.busyNow()), nsLabel("通过统一计划预览并确认后应用到当前网卡", "Preview through the unified plan and apply to the current adapter after confirmation"))
 	})
 }
 
@@ -643,7 +640,7 @@ func netLinkAction(c *ui.Context, label, tip string, click func()) ui.Element {
 		b = b.Background(colSurfaceHover)
 		ink = colAccentHover
 	}
-	b = b.OnClick(click).Tooltip(tip)
+	b = nsTooltip(c, b.OnClick(click), tip)
 	return b.Children(func() {
 		ui.Text(c, label).FontSize(bodySize - 0.5).FontWeight(weightRegular).TextColor(ink).SingleLine()
 		nsIcon(c, "right", 14, ink)

@@ -35,11 +35,11 @@ func quickFillDeleteAction(c *ui.Context, label string, onClick func()) ui.Eleme
 func quickFillManageRow(c *ui.Context, name, value string, disabled bool, onUse, onEdit, onDelete func()) {
 	ui.Row(c).Gap(rowGap).PaddingY(3).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, name).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").
-				MinWidth(0).Tooltip(name)
+			nsTooltip(c, ui.Text(c, name).FontSize(bodySize).TextColor(colText).SingleLine().Ellipsis("…").
+				MinWidth(0), name)
 			if value != "" {
-				ui.Text(c, value).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-					MinWidth(0).Tooltip(value)
+				nsTooltip(c, ui.Text(c, value).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
+					MinWidth(0), value)
 			}
 		})
 		nsAction(c, "", nsLabel("填入", "Fill"), onUse).Shrink(0).Disabled(disabled)
@@ -181,8 +181,8 @@ func (a *App) QuickFillView(c *ui.Context) {
 							if len(q.Prefs.RecentDNS) == 0 || a.busyNow() {
 								quickClearDNS = quickClearDNS.Disabled(true)
 							}
-							quickClearMask.Tooltip(nsLabel("清空最近使用的掩码", "Clear recently used masks"))
-							quickClearDNS.Tooltip(nsLabel("清空最近使用的 DNS", "Clear recently used DNS"))
+							nsTooltip(c, quickClearMask, nsLabel("清空最近使用的掩码", "Clear recently used masks"))
+							nsTooltip(c, quickClearDNS, nsLabel("清空最近使用的 DNS", "Clear recently used DNS"))
 						})
 						if len(q.Prefs.RecentMasks) == 0 {
 							hint(c, nsLabel("最近掩码：暂无", "Recent masks: none"))

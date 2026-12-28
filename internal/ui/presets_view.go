@@ -111,8 +111,8 @@ func presetSegmentWidth(labels []string, fontSize float32) float32 {
 // presetFieldRow 对齐预设编辑器的标签列与控件列，与主窗表单保持同一基线和间距。
 func presetFieldRow(c *ui.Context, label string, width, gap float32, fn func()) {
 	ui.Row(c).MinHeight(rowH).Gap(gap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).Width(width).Shrink(0).FontSize(bodySize).FontWeight(weightMedium).
-			TextColor(colLabel).SingleLine().Ellipsis("…").Tooltip(label)
+		nsTooltip(c, ui.Text(c, label).Width(width).Shrink(0).FontSize(bodySize).FontWeight(weightMedium).
+			TextColor(colLabel).SingleLine().Ellipsis("…"), label)
 		fn()
 	})
 }
@@ -130,8 +130,8 @@ func (a *App) presetModeHead(c *ui.Context, key, glyph, title, help string, labe
 		}
 		row.Children(func() {
 			nsIcon(c, glyph, 16, colAccent)
-			t := ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
-				SingleLine().MinWidth(0).Shrink(1).Tooltip(title)
+			t := nsTooltip(c, ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
+				SingleLine().MinWidth(0).Shrink(1), title)
 			if grow {
 				t = t.Ellipsis("…")
 			}
@@ -504,7 +504,7 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile, width float3
 	// 两排筛选控件共用列宽，避免筛选值变化时输入框或排序列移动。
 	typeSelectW := min(float32(148), innerW*0.42)
 	headerRight := func() {
-		nsAction(c, "refresh", "", a.reloadProfiles).Size(28, 28).Label(tr("presets.reload")).Tooltip(tr("presets.reload")).Disabled(a.busyNow())
+		nsTooltip(c, nsAction(c, "refresh", "", a.reloadProfiles).Size(28, 28).Label(tr("presets.reload")), tr("presets.reload")).Disabled(a.busyNow())
 		pill(c, fmt.Sprintf("%d", len(list)), colTextMuted, colSurfaceSubtle, colBorderSoft)
 	}
 	card := nsSection(c, "layers", tr("presets.list.title"),
@@ -513,7 +513,7 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile, width float3
 		headerRight, func() {
 			ui.Row(c).Height(rowH).Gap(8).AlignItems(ui.Center).Children(func() {
 				c.Key("presets-search")
-				searchField(c, &a.Pre.Query, nsLabel("搜索方案", "Search profiles")).Grow(1).MinWidth(0).Tooltip(tr("presets.search"))
+				nsTooltip(c, searchField(c, &a.Pre.Query, nsLabel("搜索方案", "Search profiles")).Grow(1).MinWidth(0), tr("presets.search"))
 				c.Key("presets-type-filter")
 				ui.Select(c, &a.Pre.TypeFilter, profileTypeFilters).Width(typeSelectW).MinWidth(0).PaddingX(9).Height(rowH - 2).FontSize(hintSize).Shrink(0)
 			})
@@ -577,15 +577,15 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile, width float3
 						nsIcon(c, "layers", iconSize, colTextMuted.Mix(colSurface, .55))
 						if hasFilter {
 							msg := tr("presets.empty_filter")
-							ui.Text(c, msg).FontSize(hintSize).TextColor(colTextMuted).
-								TextAlign(ui.Center).Wrap().Width(innerW).Tooltip(msg)
+							nsTooltip(c, ui.Text(c, msg).FontSize(hintSize).TextColor(colTextMuted).
+								TextAlign(ui.Center).Wrap().Width(innerW), msg)
 							return
 						}
 						title, desc := tr("main.presets.empty_title"), tr("presets.empty")
-						ui.Text(c, title).FontSize(emptyTitleSize).FontWeight(weightMedium).TextColor(colText).
-							TextAlign(ui.Center).SingleLine().Tooltip(title)
-						ui.Text(c, desc).FontSize(hintSize).TextColor(colTextMuted).
-							TextAlign(ui.Center).Wrap().Width(innerW).Tooltip(desc)
+						nsTooltip(c, ui.Text(c, title).FontSize(emptyTitleSize).FontWeight(weightMedium).TextColor(colText).
+							TextAlign(ui.Center).SingleLine(), title)
+						nsTooltip(c, ui.Text(c, desc).FontSize(hintSize).TextColor(colTextMuted).
+							TextAlign(ui.Center).Wrap().Width(innerW), desc)
 					})
 					return
 				}
@@ -633,8 +633,8 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile, width float3
 						// MinWidth(0) 让文字列可收缩，名称与附加说明单行省略并在提示中保留全文。
 						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, p.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
-									SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(p.Name)
+								nsTooltip(c, ui.Text(c, p.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
+									SingleLine().Ellipsis("…").MinWidth(0).Grow(1), p.Name)
 								if pref.Favorite {
 									ui.Text(c, tr("presets.favorite_badge")).FontSize(hintSize).TextColor(colWarn).SingleLine()
 								}
@@ -643,17 +643,17 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile, width float3
 								}
 							})
 							sub := profileSubtitle(p)
-							ui.Text(c, sub).FontSize(hintSize).TextColor(colTextMuted).
-								SingleLine().Ellipsis("…").MinWidth(0).Tooltip(sub)
+							nsTooltip(c, ui.Text(c, sub).FontSize(hintSize).TextColor(colTextMuted).
+								SingleLine().Ellipsis("…").MinWidth(0), sub)
 							if pref.Note != "" {
 								noteText := trf("presets.note_prefix", map[string]string{"note": pref.Note})
-								ui.Text(c, noteText).FontSize(hintSize).TextColor(colTextMuted).
-									SingleLine().Ellipsis("…").MinWidth(0).Tooltip(noteText)
+								nsTooltip(c, ui.Text(c, noteText).FontSize(hintSize).TextColor(colTextMuted).
+									SingleLine().Ellipsis("…").MinWidth(0), noteText)
 							}
 							if peers := dups[p.Name]; len(peers) > 0 {
 								dupText := trf("presets.duplicate_prefix", map[string]string{"peers": strings.Join(peers, "、")})
-								ui.Text(c, dupText).FontSize(hintSize).TextColor(colWarn).
-									SingleLine().Ellipsis("…").MinWidth(0).Tooltip(dupText)
+								nsTooltip(c, ui.Text(c, dupText).FontSize(hintSize).TextColor(colWarn).
+									SingleLine().Ellipsis("…").MinWidth(0), dupText)
 							}
 						})
 						if p.Usage > 0 {
@@ -675,8 +675,8 @@ func (a *App) presetsListPanel(c *ui.Context, list []model.Profile, width float3
 								Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).
 								OnClick(func() { a.toggleLocationCollapsed(g.Key) }).Children(func() {
 								nsIcon(c, arrow, 14, colTextMuted)
-								ui.Text(c, heading).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).
-									SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(heading)
+								nsTooltip(c, ui.Text(c, heading).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).
+									SingleLine().Ellipsis("…").MinWidth(0).Grow(1), heading)
 							})
 							if collapsed {
 								continue
@@ -730,7 +730,7 @@ func (a *App) presetListActions(c *ui.Context, innerW float32) {
 	ui.Row(c).Height(36).Padding(7, 0, 0, 0).Gap(4).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(colBorderSoft).Children(func() {
 		icon := func(glyph, label string, active bool, fn func()) {
-			b := nsAction(c, glyph, "", fn).Label(label).Tooltip(label).Size(28, 28).Shrink(0).Disabled(busy || name == "")
+			b := nsTooltip(c, nsAction(c, glyph, "", fn).Label(label), label).Size(28, 28).Shrink(0).Disabled(busy || name == "")
 			if active {
 				b.Background(colAccentSoft).TextColor(colAccentSoftText)
 			} else if name == "" || busy {
@@ -749,7 +749,7 @@ func (a *App) presetListActions(c *ui.Context, innerW float32) {
 		if innerW < 210+presetTextWidth(batch, bodySize-1) {
 			glyph = ""
 		}
-		presetAction(c, glyph, batch, busy, a.toggleBatchMode).Tooltip(batch)
+		nsTooltip(c, presetAction(c, glyph, batch, busy, a.toggleBatchMode), batch)
 	})
 }
 
@@ -832,8 +832,8 @@ func (a *App) presetsEditorPanel(c *ui.Context, width float32) {
 		ui.Row(c).MinHeight(rowH).PaddingX(8).Gap(6).AlignItems(ui.Center).
 			Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 			nsIcon(c, "layers", 14, colTextMuted)
-			ui.Text(c, counts).FontSize(hintSize).TextColor(colTextMuted).
-				SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(counts)
+			nsTooltip(c, ui.Text(c, counts).FontSize(hintSize).TextColor(colTextMuted).
+				SingleLine().Ellipsis("…").MinWidth(0).Grow(1), counts)
 		})
 	}
 	modes := netEditorModes()
@@ -848,7 +848,7 @@ func (a *App) presetsEditorPanel(c *ui.Context, width float32) {
 				if iconsOnly {
 					text = ""
 				}
-				b := nsAction(c, glyph, text, fn).Label(label).Tooltip(label).Shrink(0)
+				b := nsTooltip(c, nsAction(c, glyph, text, fn).Label(label), label).Shrink(0)
 				if active {
 					b.Background(colAccentSoft).TextColor(colAccentSoftText)
 				}

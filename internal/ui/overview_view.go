@@ -269,8 +269,8 @@ func (a *App) overviewCard(c *ui.Context, ad netcfg.Adapter, egress EgressInfo) 
 			if name == "" {
 				name = nsLabel("未命名网卡", "Unnamed adapter")
 			}
-			ui.Text(c, name).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).
-				SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(name)
+			nsTooltip(c, ui.Text(c, name).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).
+				SingleLine().Ellipsis("…").MinWidth(0).Shrink(1), name)
 			nsTip(c, "info", name+nsLabel("详情", " details"), overviewCardHelp(fields))
 			ui.Spacer(c).Grow(1)
 			overviewStatusChip(c, ad)
@@ -285,13 +285,13 @@ func (a *App) overviewCard(c *ui.Context, ad netcfg.Adapter, egress EgressInfo) 
 				favGlyph = "check"
 				favColor = colAccent
 			}
-			nsAction(c, favGlyph, favLabel, func() {
+			nsTooltip(c, nsAction(c, favGlyph, favLabel, func() {
 				a.overviewToggleFavorite(ad)
-			}).Width(localeWidth(84, 106)).TextColor(favColor).Tooltip(nsLabel("按网卡 GUID 收藏，网卡改名后仍保留", "Favorited by adapter GUID, kept after renaming"))
-			nsAction(c, "copy", nsLabel("复制", "Copy"), func() {
+			}).Width(localeWidth(84, 106)).TextColor(favColor), nsLabel("按网卡 GUID 收藏，网卡改名后仍保留", "Favorited by adapter GUID, kept after renaming"))
+			nsTooltip(c, nsAction(c, "copy", nsLabel("复制", "Copy"), func() {
 				copyWithNotice(c, overviewCopyText(ad, a.profiles, a.Overview.TableEntries, a.Overview.TableRead, egress), ad.Name)
 				a.setStatus("✓ " + nsLabel("已复制网卡 [", "Copied overview of [") + ad.Name + nsLabel("] 的概览信息", "]"))
-			}).Width(localeWidth(84, 106)).Tooltip(nsLabel("复制完整概览信息，含 GUID 身份、全部地址与判定依据", "Copy the complete overview including GUID identity, all addresses and basis"))
+			}).Width(localeWidth(84, 106)), nsLabel("复制完整概览信息，含 GUID 身份、全部地址与判定依据", "Copy the complete overview including GUID identity, all addresses and basis"))
 		})
 		ui.Box(c).Height(1).Background(colBorderSoft)
 		// 网关只放地址。完整跃点分解留在网卡详情中；读数异常直接在卡片显示。
@@ -365,7 +365,7 @@ func overviewFieldCell(c *ui.Context, label string, field compareField, width fl
 		value = "—"
 	}
 	ui.Column(c).Width(width).MinWidth(0).Gap(4).Children(func() {
-		ui.Text(c, labelText).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").Tooltip(labelText)
+		nsTooltip(c, ui.Text(c, labelText).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…"), labelText)
 		for _, line := range strings.Split(value, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -479,7 +479,7 @@ func (a *App) overviewComparePanel(c *ui.Context, egress EgressInfo) {
 				pick := func(label string, value, key *string) {
 					ui.Column(c).MinWidth(0).Gap(unit).Children(func() {
 						ui.Text(c, label).FontSize(hintSize).TextColor(colLabel).FontWeight(weightMedium)
-						sel := ui.Select(c, value, choices).MinWidth(0).Height(rowH).FontSize(bodySize).Tooltip(*value)
+						sel := nsTooltip(c, ui.Select(c, value, choices).MinWidth(0).Height(rowH).FontSize(bodySize), *value)
 						if sel.Changed() {
 							if k := overviewKeyForChoice(a.adapters, *value); k != "" {
 								*key = k
@@ -529,7 +529,7 @@ func (a *App) overviewComparePanel(c *ui.Context, egress EgressInfo) {
 					fg, bg, border = colInfo, colInfoBg, colInfoBorder
 				}
 				toolDataRow(c.Key(fmt.Sprintf("ov-cmp-%d", i))).PaddingY(5).Gap(cmpGap).Children(func() {
-					ui.Text(c, fa.Label).Width(cmpLabelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Ellipsis("…").Tooltip(fa.Label)
+					nsTooltip(c, ui.Text(c, fa.Label).Width(cmpLabelW).FontSize(hintSize).TextColor(colLabel).SingleLine().Ellipsis("…"), fa.Label)
 					for _, value := range []string{fa.Value, fb.Value} {
 						ui.Text(c, value).Width(cmpValW).MinWidth(0).FontSize(bodySize).TextColor(colText).Wrap()
 					}

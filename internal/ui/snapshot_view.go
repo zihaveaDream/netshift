@@ -271,19 +271,19 @@ func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time
 		}
 		return col.Children(func() {
 			titleLine := fmt.Sprintf("[%s] %s  %s", s.Adapter.Name, s.Source, s.At.Format("01-02 15:04:05"))
-			ui.Text(c, titleLine).FontSize(bodySize).TextColor(colText).
-				SingleLine().Ellipsis("…").MinWidth(0).Tooltip(titleLine)
+			nsTooltip(c, ui.Text(c, titleLine).FontSize(bodySize).TextColor(colText).
+				SingleLine().Ellipsis("…").MinWidth(0), titleLine)
 			changeLine := fmt.Sprintf(nsLabel("变更前 %s → 变更后 %s", "Before %s → after %s"), s.Before.Summary(), afterSummary(s))
-			ui.Text(c, changeLine).FontSize(hintSize).TextColor(colTextMuted).
-				SingleLine().Ellipsis("…").MinWidth(0).Tooltip(changeLine)
+			nsTooltip(c, ui.Text(c, changeLine).FontSize(hintSize).TextColor(colTextMuted).
+				SingleLine().Ellipsis("…").MinWidth(0), changeLine)
 		})
 	}
 	actions := func() {
 		keepLabel := nsLabel("保留", "Keep")
 		if unfinished {
-			ui.Text(c, nsLabel("⚠ 上次运行未完成，不会自动恢复", "⚠ Left unfinished by the last run; will not restore automatically")).
+			nsTooltip(c, ui.Text(c, nsLabel("⚠ 上次运行未完成，不会自动恢复", "⚠ Left unfinished by the last run; will not restore automatically")).
 				FontSize(hintSize).TextColor(colDanger).SingleLine().
-				Shrink(1).MinWidth(0).Ellipsis("…").Tooltip(nsLabel("这项临时配置来自上次运行，本次只提示；请选择恢复或保留", "This temporary configuration comes from the last run and is only reported now; restore or keep it"))
+				Shrink(1).MinWidth(0).Ellipsis("…"), nsLabel("这项临时配置来自上次运行，本次只提示；请选择恢复或保留", "This temporary configuration comes from the last run and is only reported now; restore or keep it"))
 			quickChip(c, keepLabel, false, func() { _ = a.KeepRestore(s.ID) })
 			dangerButton(c, tr("snapshot.restore_now"), 92, func() { a.snapshotRestoreManual(s.ID) }).Disabled(a.busyNow())
 			return
@@ -293,8 +293,8 @@ func (a *App) snapshotPendingRow(c *ui.Context, s *model.Snapshot, now time.Time
 			if r := []rune(reason); len(r) > 40 {
 				reason = string(r[:40]) + "…"
 			}
-			ui.Text(c, "⚠ "+reason).FontSize(hintSize).TextColor(colDanger).SingleLine().
-				Shrink(1).MinWidth(0).Ellipsis("…").Tooltip(plan.Held)
+			nsTooltip(c, ui.Text(c, "⚠ "+reason).FontSize(hintSize).TextColor(colDanger).SingleLine().
+				Shrink(1).MinWidth(0).Ellipsis("…"), plan.Held)
 			if strings.HasPrefix(plan.Held, "恢复失败") || strings.HasPrefix(plan.Held, "回读") {
 				// A failed or unverified restore: the retry runs the same checks.
 				primaryButton(c, tr("snapshot.retry"), 64, func() { a.snapshotRestoreManual(s.ID) }).Disabled(a.busyNow())
@@ -495,15 +495,15 @@ func (a *App) snapshotRowView(c *ui.Context, row snapshotRow, colTime, colIf, co
 			snapshotResultBadge(c, rec)
 			if rec.Restore != nil {
 				due := pendingText(rec, now)
-				ui.Text(c, due).FontSize(hintSize).TextColor(colDanger).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(due)
+				nsTooltip(c, ui.Text(c, due).FontSize(hintSize).TextColor(colDanger).SingleLine().Ellipsis("…").MinWidth(0), due)
 			} else if rec.Note != "" {
-				ui.Text(c, rec.Note).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(rec.Note)
+				nsTooltip(c, ui.Text(c, rec.Note).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0), rec.Note)
 			} else if detail := snapshotResultDetail(rec.Result); detail != "" {
 				fg := colTextMuted
 				if strings.HasPrefix(rec.Result, "失败") || strings.HasPrefix(rec.Result, "明确不符") || strings.HasPrefix(rec.Result, "未生效") {
 					fg = colDanger
 				}
-				ui.Text(c, detail).FontSize(hintSize).TextColor(fg).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(rec.Result)
+				nsTooltip(c, ui.Text(c, detail).FontSize(hintSize).TextColor(fg).SingleLine().Ellipsis("…").MinWidth(0), rec.Result)
 			}
 		})
 	}
@@ -590,7 +590,7 @@ func snapshotResultBadge(c *ui.Context, rec *model.Snapshot) ui.Element {
 	short, fg, bg, bdr := snapshotResultStyle(rec.Result)
 	badge := pill(c, short, fg, bg, bdr).AlignItems(ui.Center).Justify(ui.Center)
 	if trimmed := strings.TrimSpace(rec.Result); trimmed != "" {
-		badge = badge.Tooltip(trimmed)
+		badge = nsTooltip(c, badge, trimmed)
 	}
 	return badge
 }
@@ -822,7 +822,7 @@ func (a *App) snapshotComparePanel(c *ui.Context, row snapshotRow) {
 								cell = cell.Width(width)
 							}
 							cell.Children(func() {
-								ui.Text(c, text).FontSize(bodySize - 1).TextColor(fg).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(text)
+								nsTooltip(c, ui.Text(c, text).FontSize(bodySize-1).TextColor(fg).SingleLine().Ellipsis("…").MinWidth(0), text)
 							})
 						}
 						valueCell(emptyDash(it.Target), valW, targetBg, targetFg, false)

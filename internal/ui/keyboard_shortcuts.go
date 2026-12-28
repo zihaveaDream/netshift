@@ -113,6 +113,9 @@ func (a *App) undoFormEdit() bool {
 // keyboard, so the window shortcuts wait behind it (the modal itself handles
 // Escape, Enter and text focus).
 func (a *App) mainModalOpen() bool {
+	if len(a.fw.dialogs) != 0 || a.Launch.ConfirmElevate {
+		return true
+	}
 	w := &a.work
 	if w.SystemOpen || w.AdaptersOpen || w.LiveOpen || w.SwitchOpen || w.DiffOpen || w.ResetOpen || w.KeysOpen || a.restorePreviewOpen() {
 		return true
@@ -175,6 +178,16 @@ func (a *App) mainShortcuts(c *ui.Context) {
 	}
 	if a.work.page != pageNetwork {
 		// 非网络页中不要让 Ctrl+S、Ctrl+Enter 或撤销操作碰到隐藏的配置表单。
+		if a.work.page == pageFirewall {
+			if c.Shortcut(0, ui.KeyF5) {
+				a.fwRefresh()
+			}
+			if c.Shortcut(cmd, ui.KeyF) {
+				a.fw.focusSearch = true
+			}
+			// Esc 交给当前下拉框、搜索框和来源视图依次处理。
+			return
+		}
 		if c.Shortcut(0, ui.KeyEscape) {
 			if a.work.page == pageSnapshots && a.work.toolHistory {
 				a.openToolbox()

@@ -173,7 +173,7 @@ func (a *App) networkQuickLane(c *ui.Context, dns, disabled bool, innerWidth flo
 						tip += "\n" + nsLabel("请先将 IP 地址切换为手动设置", "Switch IP addressing to manual first")
 					}
 				}
-				chip.OnClick(e.click).Tooltip(tip).Children(func() {
+				nsTooltip(c, chip.OnClick(e.click), tip).Children(func() {
 					ui.Text(c, e.label).FontSize(chipFont).TextColor(fg).SingleLine().Ellipsis("…").
 						Shrink(1).MinWidth(0)
 				})
@@ -185,7 +185,7 @@ func (a *App) networkQuickLane(c *ui.Context, dns, disabled bool, innerWidth flo
 		if manage.Hovered() {
 			manage = manage.Background(colSurfaceHover)
 		}
-		manage.OnClick(a.openQuickFill).Label(manageTip).Tooltip(manageTip).Children(func() {
+		nsTooltip(c, manage.OnClick(a.openQuickFill).Label(manageTip), manageTip).Children(func() {
 			if g.action >= 100 {
 				nsIcon(c, "sliders", 14, manageFg)
 			}

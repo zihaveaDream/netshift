@@ -393,7 +393,7 @@ func ndDialogHeader(c *ui.Context, title, help string, closeFn func()) {
 		if help != "" {
 			nsHelp(c, title, help)
 		}
-		nsAction(c, "close", "", closeFn).Tooltip(nsLabel("关闭", "Close"))
+		nsTooltip(c, nsAction(c, "close", "", closeFn), nsLabel("关闭", "Close"))
 	})
 }
 
@@ -509,13 +509,13 @@ func (a *App) ndAdaptersDialog(c *ui.Context, d *deviceDialogState) {
 								ndDeviceTile(c, snap).Shrink(0)
 								ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 									longNameText(c, ad.Name, "", bodySize, colText)
-									ui.Text(c, fmt.Sprintf("%s%s", nsLabel("IPv4：", "IPv4: "),
+									nsTooltip(c, ui.Text(c, fmt.Sprintf("%s%s", nsLabel("IPv4：", "IPv4: "),
 										ndDash(strings.Join(ad.IPv4, "、")))).
 										FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-										MinWidth(0).Tooltip(strings.Join(ad.IPv4, "、"))
-									ui.Text(c, adapterTerm(snap.TypeRaw)+"  "+ndDash(snap.Description)).
+										MinWidth(0), strings.Join(ad.IPv4, "、"))
+									nsTooltip(c, ui.Text(c, adapterTerm(snap.TypeRaw)+"  "+ndDash(snap.Description)).
 										FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-										MinWidth(0).Tooltip(snap.Description)
+										MinWidth(0), snap.Description)
 								})
 								ui.Row(c).Width(statusW).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 									ndStatusPill(c, snap.StatusRaw).Shrink(0)
@@ -524,13 +524,13 @@ func (a *App) ndAdaptersDialog(c *ui.Context, d *deviceDialogState) {
 									if current {
 										nsAction(c, "check", nsLabel("使用中", "In use"), nil).Width(actionW).Disabled(true).Shrink(0)
 									} else {
-										nsAction(c, "", nsLabel("切换", "Switch"), func() {
+										nsTooltip(c, nsAction(c, "", nsLabel("切换", "Switch"), func() {
 											label := ad.Label()
 											a.work.AdaptersOpen = false
 											d.resetAdapters()
 											a.selectAdapterByLabel(label)
 											a.RefreshTrayMenu()
-										}).Width(actionW).Border(1, colControlBorder).Tooltip(ad.Label()).TextColor(colAccent).Shrink(0)
+										}).Width(actionW).Border(1, colControlBorder), ad.Label()).TextColor(colAccent).Shrink(0)
 									}
 								})
 							})
@@ -538,11 +538,11 @@ func (a *App) ndAdaptersDialog(c *ui.Context, d *deviceDialogState) {
 					}
 					ui.Divider(c)
 					ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-						nsAction(c, "layers", a.virtualToggleButtonLabel(), func() {
+						nsTooltip(c, nsAction(c, "layers", a.virtualToggleButtonLabel(), func() {
 							a.work.AdaptersOpen = false
 							d.resetAdapters()
 							a.toggleVirtualVPN()
-						}).Tooltip(nsLabel(
+						}), nsLabel(
 							"虚拟与 VPN 网卡默认隐藏；显示前会再次确认，隐藏则立即生效。",
 							"Virtual and VPN adapters are hidden by default; showing them asks for confirmation first, hiding applies at once."))
 						if a.VirtualFallback {
@@ -595,9 +595,9 @@ func (a *App) ndLiveDialog(c *ui.Context, d *deviceDialogState) {
 									longNameText(c, ad.Name, "", bodySize, colText).Grow(1)
 									ndStatusPill(c, snap.StatusRaw)
 								})
-								ui.Text(c, adapterTerm(snap.TypeRaw)+"  "+ndDash(snap.Description)).
+								nsTooltip(c, ui.Text(c, adapterTerm(snap.TypeRaw)+"  "+ndDash(snap.Description)).
 									FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-									MinWidth(0).Tooltip(snap.Description)
+									MinWidth(0), snap.Description)
 							})
 						})
 					})
@@ -720,13 +720,13 @@ func (a *App) ndSwitchDialog(c *ui.Context, d *deviceDialogState) {
 									longNameText(c, d.switchTarget.Name, "", bodySize, colText).Grow(1)
 									ndStatusPill(c, d.switchTarget.StatusRaw)
 								})
-								ui.Text(c, adapterTerm(d.switchTarget.TypeRaw)+"  "+ndDash(d.switchTarget.Description)).
+								nsTooltip(c, ui.Text(c, adapterTerm(d.switchTarget.TypeRaw)+"  "+ndDash(d.switchTarget.Description)).
 									FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-									MinWidth(0).Tooltip(d.switchTarget.Description)
-								ui.Text(c, fmt.Sprintf("%s%s", nsLabel("IPv4：", "IPv4: "),
+									MinWidth(0), d.switchTarget.Description)
+								nsTooltip(c, ui.Text(c, fmt.Sprintf("%s%s", nsLabel("IPv4：", "IPv4: "),
 									ndDash(strings.Join(d.switchTarget.IPv4, "、")))).
 									FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-									MinWidth(0).Tooltip(strings.Join(d.switchTarget.IPv4, "、"))
+									MinWidth(0), strings.Join(d.switchTarget.IPv4, "、"))
 							})
 						})
 					})
@@ -1221,11 +1221,11 @@ func (a *App) ndSystemEditBody(c *ui.Context, d *deviceDialogState, compact bool
 					d.systemError = ""
 					d.systemPreview = false
 				}
-				nsAction(c, "refresh", nsLabel("随机", "Random"), func() {
+				nsTooltip(c, nsAction(c, "refresh", nsLabel("随机", "Random"), func() {
 					d.systemComputer = hostsys.RandomName()
 					d.systemError = ""
 					d.systemPreview = false
-				}).Tooltip(nsLabel("随机生成计算机名", "Random computer name")).Disabled(d.systemRunning)
+				}), nsLabel("随机生成计算机名", "Random computer name")).Disabled(d.systemRunning)
 			})
 		})
 		ndSystemField(c, nsLabel("工作组", "Workgroup"), compact, func() {
@@ -1257,9 +1257,9 @@ func (a *App) ndSystemEditBody(c *ui.Context, d *deviceDialogState, compact bool
 					longNameText(c, d.systemDevice.Name, "", bodySize, colText).Grow(1)
 					ndStatusPill(c, d.systemDevice.StatusRaw)
 				})
-				ui.Text(c, adapterTerm(d.systemDevice.TypeRaw)+"  "+ndDash(d.systemDevice.Description)).
+				nsTooltip(c, ui.Text(c, adapterTerm(d.systemDevice.TypeRaw)+"  "+ndDash(d.systemDevice.Description)).
 					FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-					MinWidth(0).Tooltip(d.systemDevice.Description)
+					MinWidth(0), d.systemDevice.Description)
 			})
 		})
 		ui.Divider(c)
@@ -1274,11 +1274,11 @@ func (a *App) ndSystemEditBody(c *ui.Context, d *deviceDialogState, compact bool
 			ui.Text(c, nsLabel("MAC 地址", "MAC address")).FontSize(bodySize).
 				FontWeight(weightHeading).TextColor(colLabel).SingleLine()
 			ui.Spacer(c).Grow(1)
-			nsAction(c, "rotate", nsLabel("还原原始 MAC", "Restore original MAC"), func() {
+			nsTooltip(c, nsAction(c, "rotate", nsLabel("还原原始 MAC", "Restore original MAC"), func() {
 				d.systemRestoreMAC = true
 				d.systemError = ""
 				d.systemPreview = false
-			}).Tooltip(nsLabel("清除自定义 MAC，恢复网卡硬件原始地址；预览确认后执行",
+			}), nsLabel("清除自定义 MAC，恢复网卡硬件原始地址；预览确认后执行",
 				"Clear the custom MAC and restore the adapter's original hardware address; runs after preview confirmation")).
 				Disabled(!d.systemHasMAC || d.systemRunning)
 		})
@@ -1321,9 +1321,9 @@ func (a *App) ndSystemPreviewBody(c *ui.Context, d *deviceDialogState, compact b
 				ndDeviceTile(c, d.systemDevice)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 					longNameText(c, d.systemDevice.Name, "", bodySize, colText).Grow(1)
-					ui.Text(c, adapterTerm(d.systemDevice.TypeRaw)+"  "+ndDash(d.systemDevice.Description)).
+					nsTooltip(c, ui.Text(c, adapterTerm(d.systemDevice.TypeRaw)+"  "+ndDash(d.systemDevice.Description)).
 						FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").
-						MinWidth(0).Tooltip(d.systemDevice.Description)
+						MinWidth(0), d.systemDevice.Description)
 				})
 			})
 		})

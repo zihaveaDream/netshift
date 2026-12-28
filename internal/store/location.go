@@ -26,6 +26,13 @@ type locationPreference struct {
 
 const locationNamespace = "data_location"
 
+// 迁移和导出保护只识别防火墙本地数据。访问事件始终在内存中。
+const (
+	FirewallSnapshotsDir = "firewall-snapshots"
+	FirewallTagsFile     = "firewall-tags.json"
+	FirewallEvidenceFile = "firewall-access-records.json"
+)
+
 func sameDirectory(a, b string) bool {
 	return a != "" && b != "" && strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
@@ -142,12 +149,12 @@ func migrationFiles(src string) ([]string, error) {
 		files = append(files, name)
 		return nil
 	}
-	for _, file := range []string{SettingsFile, ProfileFile, LegacyFile, DHCPHistoryFile, "environments.json", LogFile} {
+	for _, file := range []string{SettingsFile, ProfileFile, LegacyFile, DHCPHistoryFile, "environments.json", LogFile, FirewallTagsFile, FirewallEvidenceFile} {
 		if err := add(file); err != nil {
 			return nil, err
 		}
 	}
-	for _, folder := range []string{SnapshotsDir, IPv6RestoreDir} {
+	for _, folder := range []string{SnapshotsDir, IPv6RestoreDir, FirewallSnapshotsDir} {
 		dir := filepath.Join(src, folder)
 		info, err := os.Lstat(dir)
 		if os.IsNotExist(err) {
@@ -248,6 +255,7 @@ func migrateLocation(src, dst string) error {
 			}
 			_ = os.Remove(filepath.Join(dir, SnapshotsDir))
 			_ = os.Remove(filepath.Join(dir, IPv6RestoreDir))
+			_ = os.Remove(filepath.Join(dir, FirewallSnapshotsDir))
 		}
 		_ = os.Remove(backup)
 		_ = os.Remove(filepath.Dir(backup))

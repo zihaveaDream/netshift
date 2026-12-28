@@ -1879,6 +1879,9 @@ func (a *App) needsQuitDecision() bool {
 // any, it quits at once. The tray's 退出程序, the main window's close and
 // the before-quit prompt call it with the real quit.
 func (a *App) RequestQuit(quit func()) {
+	if !a.ExitApproved() && a.fwHoldExit(quit) {
+		return
+	}
 	if a.Launch.Elevating && !a.ExitApproved() {
 		a.setStatus("管理员模式交接中，请等待系统确认")
 		return

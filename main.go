@@ -22,7 +22,7 @@ import (
 )
 
 // version is shown in the status bar and the about window.
-const version = "0.2.0"
+const version = "0.2.1"
 
 const (
 	appTitle = "NetShift — 网络配置工具箱"

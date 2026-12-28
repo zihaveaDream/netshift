@@ -115,8 +115,7 @@ func (a *App) transferExportPanel(c *ui.Context) {
 			ui.Grid(c).Columns(3).Gap(2 * unit).Children(func() {
 				quickChip(c, nsLabel("全选方案", "Select all"), false, a.transferSelectAllProfiles).Height(rowH - 2)
 				quickChip(c, nsLabel("清空选择", "Clear selection"), false, a.transferClearProfileSelection).Height(rowH - 2)
-				quickChip(c, nsLabel("整包选择", "Full backup"), false, a.transferSelectWholeBackup).Height(rowH - 2).
-					Tooltip("选中全部方案与可选偏好、DHCP 历史、命名环境。身份字段需单独勾选。")
+				nsTooltip(c, quickChip(c, nsLabel("整包选择", "Full backup"), false, a.transferSelectWholeBackup).Height(rowH-2), "选中全部方案与可选偏好、DHCP 历史、命名环境。身份字段需单独勾选。")
 			})
 			if len(a.profiles) == 0 {
 				toolEmpty(c, "layers", nsLabel("当前没有可导出的方案。", "No profiles to export"), nsLabel("可单独选择下方的偏好、DHCP 历史或网络环境", "Select preferences, DHCP history or environments below"))
@@ -126,7 +125,7 @@ func (a *App) transferExportPanel(c *ui.Context) {
 				for _, p := range a.profiles {
 					on := a.Transfer.SelectedProfiles[p.Name]
 					toolDataRow(c.Key(p.Name)).Children(func() {
-						box := ui.Checkbox(c, &on, p.Name).FontSize(bodySize).Grow(1).Shrink(1).MinWidth(0).Tooltip(p.Name)
+						box := nsTooltip(c, ui.Checkbox(c, &on, p.Name).FontSize(bodySize).Grow(1).Shrink(1).MinWidth(0), p.Name)
 						if box.Changed() {
 							a.Transfer.SelectedProfiles[p.Name] = on
 						}

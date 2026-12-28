@@ -250,11 +250,11 @@ func (a *App) PingView(c *ui.Context) {
 									cell = cell.Background(colSurfaceHover).Border(bdrW, colAccent)
 								}
 								if a.Ping.State[n] == 1 {
-									cell = cell.Tooltip(fmt.Sprintf("%s.%d 在线  %d ms", a.Ping.Prefix, n, a.Ping.RTT[n]))
+									cell = nsTooltip(c, cell, fmt.Sprintf("%s.%d 在线  %d ms", a.Ping.Prefix, n, a.Ping.RTT[n]))
 								} else if a.Ping.State[n] == 2 {
-									cell = cell.Tooltip(fmt.Sprintf("%s.%d 无应答，地址占用状态未知", a.Ping.Prefix, n))
+									cell = nsTooltip(c, cell, fmt.Sprintf("%s.%d 无应答，地址占用状态未知", a.Ping.Prefix, n))
 								} else {
-									cell = cell.Tooltip(fmt.Sprintf("点击选中并探测 %s.%d", a.Ping.Prefix, n))
+									cell = nsTooltip(c, cell, fmt.Sprintf("点击选中并探测 %s.%d", a.Ping.Prefix, n))
 								}
 								cell.OnClick(func() {
 									a.Ping.SelectedHost = n

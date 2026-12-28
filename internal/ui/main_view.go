@@ -52,13 +52,17 @@ func (a *App) MainView(c *ui.Context) {
 				a.snapshotPageView(c, true)
 			case pageToolbox:
 				a.toolboxPage(c, bodyW, bodyH, true)
+			case pageFirewall:
+				a.fwWorkspaceView(c, bodyW, bodyH)
 			default:
 				a.networkPageBody(c, bodyW, bodyH, m)
 			}
 		})
 		a.mainStatusBar(c)
 	})
-	a.windowNotices(c, "main")
+	if a.work.page != pageFirewall {
+		a.windowNotices(c, "main")
+	}
 	a.networkDeviceDialogs(c)
 	a.networkAuxDialogs(c)
 	if a.paste.Open {
@@ -86,6 +90,10 @@ func (a *App) MainView(c *ui.Context) {
 	// changes, the exit with temporary configurations pending — are dialogs
 	// of the main view itself, at its root.
 	a.snapshotDialogs(c)
+	if a.work.page == pageFirewall {
+		a.fwDialogs(c)
+		a.windowNotices(c, "main")
+	}
 }
 
 // 两栏的宽度和高度都设有上限，宽高比异常时把剩余空间留在卡片外。

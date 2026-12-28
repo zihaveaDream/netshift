@@ -441,6 +441,7 @@ func (a *App) Shutdown() {
 	a.closed = true
 	a.refreshGen++ // every refresh in flight is stale from here on
 	a.mu.Unlock()
+	a.fwShutdown()
 	a.CancelApply()
 	a.stopSnapshotTimer()
 	a.cancelAdapterSync()
@@ -547,6 +548,19 @@ func (a *App) onNetworkChange(ch netcfg.Change) {
 	if ch.Device {
 		netcfg.InvalidateClassCache()
 	}
+	a.postAffectingIf([]string{"main"}, func() bool {
+		if a.fw.viewCtx == nil {
+			return false
+		}
+		// 单纯路由变动不改变本地绑定或防火墙规则。接口、地址与轮询变化
+		// 则必须使正在读取的旧策略失效，和手动刷新区分处理。
+		if ch.Kinds == netcfg.ChangeRoute && !ch.Device && !ch.Polled {
+			return false
+		}
+		a.fwReadPolicy()
+		a.fwRefreshPage()
+		return true
+	})
 	if ch.Kinds == netcfg.ChangeRoute {
 		a.postAffecting([]string{"route"}, func() {})
 		return

@@ -219,9 +219,8 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 				in = in.Disabled(true)
 			}
 			if changed {
-				nsAction(c, "undo", "", func() { a.restoreDraftField(fieldID) }).
-					Width(24).Height(24).PaddingX(0).Radius(ctrlRadius).TextColor(colAccent).
-					Tooltip(nsLabel("还原为当前值", "Restore live value")).Disabled(busy).
+				nsTooltip(c, nsAction(c, "undo", "", func() { a.restoreDraftField(fieldID) }).
+					Width(24).Height(24).PaddingX(0).Radius(ctrlRadius).TextColor(colAccent), nsLabel("还原为当前值", "Restore live value")).Disabled(busy).
 					Absolute().Right(4).Top((inputH - 24) / 2)
 			}
 		})
@@ -248,7 +247,7 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 		}
 		b = b.TextColor(fg).OnClick(click)
 		if tip != "" {
-			b = b.Tooltip(tip)
+			b = nsTooltip(c, b, tip)
 		}
 		b.Children(func() {
 			if glyph != "" {
@@ -298,8 +297,8 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 			}
 			row.Children(func() {
 				nsIcon(c, icon, headIcon, colAccent)
-				ui.Text(c, title).FontSize(labelFont).FontWeight(weightHeading).TextColor(colText).
-					SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(title)
+				nsTooltip(c, ui.Text(c, title).FontSize(labelFont).FontWeight(weightHeading).TextColor(colText).
+					SingleLine().Ellipsis("…").MinWidth(0).Shrink(1), title)
 			})
 		}
 		if modeStack {
@@ -327,17 +326,15 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 			BorderWidth(0, 0, 1, 0).BorderColor(colBorderSoft).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				title := tr("main.ipv4.title")
-				ui.Text(c, title).FontSize(titleFont).FontWeight(weightHeading).TextColor(colText).
-					SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Tooltip(title)
-				nsAction(c, "paste", nsLabel("智能粘贴", "Smart paste"), func() {
+				nsTooltip(c, ui.Text(c, title).FontSize(titleFont).FontWeight(weightHeading).TextColor(colText).
+					SingleLine().Ellipsis("…").MinWidth(0).Shrink(1), title)
+				nsTooltip(c, nsAction(c, "paste", nsLabel("智能粘贴", "Smart paste"), func() {
 					a.openSmartPasteWith(c.ReadClipboard())
 				}).Height(headBtnH).PaddingX(headPadX).TextColor(colAccentSoftText).FontWeight(weightHeading).
-					Background(colAccentSoft).Radius(ctrlRadius).Shrink(0).Disabled(busy).
-					Tooltip(nsLabel("解析剪贴板中的 IP、掩码、网关与 DNS，预览后再填入草稿", "Parse IP, mask, gateway and DNS from the clipboard, preview before filling the draft"))
+					Background(colAccentSoft).Radius(ctrlRadius).Shrink(0).Disabled(busy), nsLabel("解析剪贴板中的 IP、掩码、网关与 DNS，预览后再填入草稿", "Parse IP, mask, gateway and DNS from the clipboard, preview before filling the draft"))
 			})
-			nsAction(c, "sliders", nsLabel("高级选项", "Advanced"), a.openAdvanced).
-				Height(headBtnH).PaddingX(advPadX).Shrink(0).Disabled(busy).
-				Tooltip(nsLabel("打开高级选项：多地址、网关、DNS 与接口跃点", "Open advanced options: extra addresses, gateways, DNS and interface metric"))
+			nsTooltip(c, nsAction(c, "sliders", nsLabel("高级选项", "Advanced"), a.openAdvanced).
+				Height(headBtnH).PaddingX(advPadX).Shrink(0).Disabled(busy), nsLabel("打开高级选项：多地址、网关、DNS 与接口跃点", "Open advanced options: extra addresses, gateways, DNS and interface metric"))
 		})
 
 		// 正文与底部冲突/重置行。
@@ -354,14 +351,14 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 				}
 				ui.Row(c.Key("network-editor-countdown")).Height(cdH).PaddingX(8).Gap(6).
 					AlignItems(ui.Center).Background(bg).Border(1, bdr).Radius(ctrlRadius).Children(func() {
-					ui.Text(c, text).FontSize(smallFont).TextColor(fg).SingleLine().
-						Ellipsis("…").MinWidth(0).Grow(1).Tooltip(text)
+					nsTooltip(c, ui.Text(c, text).FontSize(smallFont).TextColor(fg).SingleLine().
+						Ellipsis("…").MinWidth(0).Grow(1), text)
 					if id := a.nearestPendingSnapshot(); id != "" {
-						nsAction(c, "", tr("main.ipv4.keep_restore"), func() { _ = a.KeepRestore(id) }).
-							Disabled(busy).Tooltip(nsLabel("保留临时配置，不再自动恢复", "Keep the temporary configuration"))
-						nsAction(c, "", tr("main.ipv4.restore_now"), func() {
+						nsTooltip(c, nsAction(c, "", tr("main.ipv4.keep_restore"), func() { _ = a.KeepRestore(id) }).
+							Disabled(busy), nsLabel("保留临时配置，不再自动恢复", "Keep the temporary configuration"))
+						nsTooltip(c, nsAction(c, "", tr("main.ipv4.restore_now"), func() {
 							a.openRestorePreview(id)
-						}).Disabled(busy).Tooltip(nsLabel("立即恢复临时配置修改前的状态", "Restore the state before the temporary configuration"))
+						}).Disabled(busy), nsLabel("立即恢复临时配置修改前的状态", "Restore the state before the temporary configuration"))
 					}
 				})
 			}
@@ -401,9 +398,9 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 						}
 						prefix := maskPrefixText(a.Form.Mask)
 						slot(func() {
-							sel := ui.Select(c, &prefix, mainPrefixes).Width(g.action).MinWidth(g.action).PaddingX(8).Height(inputH).
+							sel := nsTooltip(c, ui.Select(c, &prefix, mainPrefixes).Width(g.action).MinWidth(g.action).PaddingX(8).Height(inputH).
 								Shrink(0).FontSize(selectFont).
-								Label(nsLabel("选择子网前缀", "Select subnet prefix")).Tooltip(nsLabel("选择子网前缀", "Select subnet prefix")).Disabled(addrDisabled || busy)
+								Label(nsLabel("选择子网前缀", "Select subnet prefix")), nsLabel("选择子网前缀", "Select subnet prefix")).Disabled(addrDisabled || busy)
 							if sel.Changed() && !addrDisabled && !busy {
 								a.Form.Mask = prefix
 								a.normalizeMainMaskInput()
@@ -463,15 +460,15 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 							}
 							ui.Row(c.Key("network-editor-extra-dns")).Height(extraRowH).Gap(6).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, nsLabel("附加 DNS", "Extra DNS")).FontSize(smallFont).TextColor(colTextMuted).SingleLine().Shrink(0)
-								ui.Text(c, extraDNS).FontSize(smallFont).TextColor(colText).Font(monoFont).
-									SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(extraDNS)
-								nsAction(c, "", nsLabel("清除", "Clear"), func() {
+								nsTooltip(c, ui.Text(c, extraDNS).FontSize(smallFont).TextColor(colText).Font(monoFont).
+									SingleLine().Ellipsis("…").MinWidth(0).Grow(1), extraDNS)
+								nsTooltip(c, nsAction(c, "", nsLabel("清除", "Clear"), func() {
 									if len(a.Adv.DNS) > 2 {
 										a.Adv.DNS = cloneRows(a.Adv.DNS[:2])
 									}
 									a.syncFormToAdvanced()
 									a.setActionStatus("main", nsLabel("已清除附加 DNS", "Extra DNS cleared"), nsLabel("✓ 仅修改草稿", "✓ Draft only"))
-								}).Disabled(busy).Tooltip(nsLabel("清除附加 DNS 草稿，只保留前两个服务器", "Clear extra DNS drafts and keep the first two servers"))
+								}).Disabled(busy), nsLabel("清除附加 DNS 草稿，只保留前两个服务器", "Clear extra DNS drafts and keep the first two servers"))
 							})
 						}
 					}
@@ -490,12 +487,10 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 				ui.Checkbox(c, &a.Conflict.Enabled, nsLabel("应用前检测 IP 冲突", "Pre-check IP conflict")).
 					FontSize(smallFont).Disabled(addrDisabled)
 				ui.Spacer(c).Grow(1)
-				nsAction(c, "rotate", nsLabel("恢复自动获取", "Restore DHCP"), a.applyDHCP).
-					Height(smallBtnH).PaddingX(8).Disabled(busy).
-					Tooltip(nsLabel("预览将 IP 和 DNS 同时设为自动获取，保留接口跃点", "Preview switching IP and DNS to automatic while keeping the interface metric"))
-				nsAction(c, "history", a.dhcpHistoryChipLabel(), a.openDHCPHistory).
-					Height(smallBtnH).PaddingX(8).
-					Tooltip(nsLabel("查看网卡通过 DHCP 自动获取过的地址历史，可一键填入静态草稿", "View DHCP lease history and fill a static draft"))
+				nsTooltip(c, nsAction(c, "rotate", nsLabel("恢复自动获取", "Restore DHCP"), a.applyDHCP).
+					Height(smallBtnH).PaddingX(8).Disabled(busy), nsLabel("预览将 IP 和 DNS 同时设为自动获取，保留接口跃点", "Preview switching IP and DNS to automatic while keeping the interface metric"))
+				nsTooltip(c, nsAction(c, "history", a.dhcpHistoryChipLabel(), a.openDHCPHistory).
+					Height(smallBtnH).PaddingX(8), nsLabel("查看网卡通过 DHCP 自动获取过的地址历史，可一键填入静态草稿", "View DHCP lease history and fill a static draft"))
 			})
 		})
 
@@ -528,22 +523,18 @@ func (a *App) networkEditor(c *ui.Context, width, height float32) {
 			Gap(footerGap).AlignItems(ui.Center).
 			Background(colSurfaceSubtle).BorderWidth(1, 0, 0, 0).BorderColor(colBorderSoft).
 			Radius(0, 0, bottomRadius, bottomRadius).Children(func() {
-			nsAction(c, changeGlyph, changeLabel, func() { a.work.DiffOpen = true }).
+			nsTooltip(c, nsAction(c, changeGlyph, changeLabel, func() { a.work.DiffOpen = true }).
 				Height(actionH).PaddingX(6).TextColor(colAccent).FontWeight(weightHeading).
-				MinWidth(0).Shrink(1).Disabled(changeDisabled).
-				Tooltip(nsLabel("查看当前草稿与真实配置的逐项差异", "View the field-by-field draft differences"))
-			nsAction(c, "", nsLabel("重置", "Reset"), func() { a.work.ResetOpen = true }).
+				MinWidth(0).Shrink(1).Disabled(changeDisabled), nsLabel("查看当前草稿与真实配置的逐项差异", "View the field-by-field draft differences"))
+			nsTooltip(c, nsAction(c, "", nsLabel("重置", "Reset"), func() { a.work.ResetOpen = true }).
 				Height(actionH).PaddingX(8).Shrink(0).
-				Disabled(busy || !hasLive || !dirty).
-				Tooltip(nsLabel("恢复为当前网卡的读数", "Restore the current adapter readings"))
+				Disabled(busy || !hasLive || !dirty), nsLabel("恢复为当前网卡的读数", "Restore the current adapter readings"))
 			ui.Spacer(c).Grow(1)
-			netEditorSecondary(c, "save", nsLabel("存为方案", "Save profile"), a.saveCurrent, busy, actionH, buttonFont, compact).
-				Tooltip(nsLabel("把当前表单与附加条目存为可复用方案", "Save the form and extra rows as a reusable profile"))
-			netEditorPrimary(c, "arrow", nsLabel("预览变更", "Preview changes"), func() {
+			nsTooltip(c, netEditorSecondary(c, "save", nsLabel("存为方案", "Save profile"), a.saveCurrent, busy, actionH, buttonFont, compact), nsLabel("把当前表单与附加条目存为可复用方案", "Save the form and extra rows as a reusable profile"))
+			nsTooltip(c, netEditorPrimary(c, "arrow", nsLabel("预览变更", "Preview changes"), func() {
 				a.finishAddressInput()
 				a.applyNow()
-			}, previewDisabled, actionH, buttonFont, compact).
-				Tooltip(nsLabel("预览变更（Ctrl + Enter）", "Preview changes (Ctrl + Enter)"))
+			}, previewDisabled, actionH, buttonFont, compact), nsLabel("预览变更（Ctrl + Enter）", "Preview changes (Ctrl + Enter)"))
 		})
 	})
 }
@@ -640,7 +631,7 @@ func netEditorPrimary(c *ui.Context, glyph, label string, click func(), disabled
 	} else if b.Hovered() {
 		b = b.Background(colPrimaryHover)
 	}
-	b.OnClick(click).Tooltip(label).Children(func() {
+	nsTooltip(c, b.OnClick(click), label).Children(func() {
 		if label != "" {
 			ui.Text(c, label).FontSize(fontSize).FontWeight(weightHeading).TextColor(fg).SingleLine()
 		}

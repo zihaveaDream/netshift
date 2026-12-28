@@ -123,8 +123,8 @@ func (a *App) presetLists(c *ui.Context, width float32) {
 	}
 	ui.Row(c).MinHeight(rowH).Gap(g.gap).AlignItems(ui.Center).Children(func() {
 		metricLabel := nsLabel("接口跃点：", "Interface metric:")
-		ui.Text(c, metricLabel).Width(g.label).Shrink(0).FontSize(bodySize).FontWeight(weightMedium).
-			TextColor(colLabel).SingleLine().Ellipsis("…").Tooltip(metricLabel)
+		nsTooltip(c, ui.Text(c, metricLabel).Width(g.label).Shrink(0).FontSize(bodySize).FontWeight(weightMedium).
+			TextColor(colLabel).SingleLine().Ellipsis("…"), metricLabel)
 		netEditorSegment(c, strings.TrimRight(metricLabel, ":："), metricLabels, metricActive, bodySize, rowH, false, presetSegmentWidth(metricLabels, bodySize), func(i int) {
 			switch i {
 			case 0:

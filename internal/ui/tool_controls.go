@@ -90,7 +90,7 @@ func (a *App) toolReading(c *ui.Context, label, value string, labelWidth float32
 	ink := colText
 	active := valid && (row.Hovered() || row.FocusVisible())
 	if valid {
-		row = row.KeepFocus().Cursor(ui.CursorPointer).Tooltip(nsLabel("单击复制：", "Click to copy: ") + value).OnClick(func() {
+		row = nsTooltip(c, row.KeepFocus().Cursor(ui.CursorPointer), nsLabel("单击复制：", "Click to copy: ")+value).OnClick(func() {
 			copyWithNotice(c, value, field)
 			a.setStatus("✓ " + nsLabel("已复制：", "Copied: ") + field + "  " + value)
 		})

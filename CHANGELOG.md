@@ -2,11 +2,52 @@
 
 All notable changes to **NetShift** will be documented in this file.
 
+## [v0.2.1] - 2026-12-24
+
+[中文使用说明](README.md#防火墙) | [English guide](README_en.md#firewall) | [界面预览](README.md#防火墙工作区)
+
+本节从 2026-12-24 的版本记录起，包含截至 2026-12-28 的工作区更新。公开下载版本以 [GitHub Releases](https://github.com/zihaveaDream/netshift/releases) 为准。
+
+### 新增 / Added
+
+- **防火墙工作区**：主窗口新增独立入口，包含端口管理、规则管理、实时连接、访问日志、备份恢复。可以从端口、连接或事件查看相关规则，再返回原筛选和位置。
+- **端口管理**：按程序、协议和本地端口汇总监听与绑定，逐网卡、逐地址判断入站权限。支持快捷配置、指定来源 IP 或网段、切换高级编辑和按范围恢复默认。
+- **规则与网络防护**：查看规则来源、条件和只读原因，支持新增、编辑、启停、删除、批量操作和本地标签。可分别查看或调整域、专用、公用网络的防护开关与默认动作。
+- **实时连接**：默认以流向图展示每个进程的入站来源和出站目标，支持按 PID 选择进程、查看对端明细、暂停显示和切换列表。程序图标在后台读取。
+- **访问日志**：手动检测并选择 Windows 安全日志、防火墙文本日志或 TCP 连接观测。区分允许、阻止与已建立。支持中断提示、保留记录重连和查看记录统计。
+- **变更与恢复**：按执行顺序预览前后差异，处理冲突和依赖项。写入前自动保存并校验快照，写入后回读。支持手动备份、选择性恢复、撤销、仅恢复标签和独立记录实际访问结果。
+
+### 调整 / Changed
+
+- **读取和刷新**：端口和生效规则并行读取，后台补全持久策略、规则条件及标签。首次等待达到 500 毫秒时，显示已知数据和一条读取提示。局部错误只影响相关权限。
+- **虚拟网卡判定**：网络类型缺失时，核对网卡身份和策略适用范围，按三类网络分别比较动作和完整来源范围。一致时显示共同结果；有差异或依据不足时显示「外部访问权限不明」，读取失败时显示「权限未知」。
+- **界面与键盘**：五页列表共用排序和分页，常用操作保持可见。复杂编辑使用右侧面板，关闭弹窗后恢复原控件焦点。防火墙页支持 `F5` 刷新、`Ctrl+F` 定位搜索和 `Esc` 分层返回。主窗口和工具箱统一了长提示的分行方式。
+
+### 修复与保护 / Fixed
+
+- 关联来源、搜索与筛选共同决定批量范围。隐藏项与身份缺失项排除在操作范围外，同名规则和网卡按各自标识区分。
+- 快捷配置与高级编辑往返时保留程序、协议、端口、网卡及标签草稿。扩大范围时重新确认；关闭未保存的编辑时可以继续编辑或放弃更改。
+- 进程退出、网卡变化、规则或备份被移除时保留原详情，停用失效操作。策略或标签变化后旧预览停止接受确认。重试未完成项会重新读取并生成预览。
+- 多地址权限按完整来源区间比较。已结束连接、方向未知的事件和缺失的协议或进程标识分别处理。手动访问记录默认未验证，成功时要求应用响应或客户端回执。
+
+### 升级与数据 / Upgrade and data
+
+- 升级便携版前，从托盘退出旧实例并备份[当前数据目录](README.md#数据与升级)。写入 Windows 防火墙策略需要管理员权限，主动重启后重新预览和确认操作。
+- 本机目录迁移包含 `firewall-tags.json`、`firewall-snapshots/` 和 `firewall-access-records.json`。工具箱的方案导入只更新方案库。访问事件最多在内存中保留 2,000 条，停止记录或退出后清空。
+
+### English summary
+
+- **Inspect services:** compare inbound access per adapter and address. When Windows omits a network category, NetShift checks the adapter and compares profile decisions and allowed source ranges. The UI distinguishes inconclusive results from read failures.
+- **Manage policy:** follow related rules, filter and tag them, or review network protection settings. Batch actions exclude hidden selections. Quick and advanced editing preserve the original scope and drafts.
+- **Trace connections:** switch between a process flow graph and a list. Opt into event logging or TCP observation separately. Reconnecting retains events; an observed TCP session is distinct from an allow or block decision.
+- **Review and recover:** resolve conflicts before applying changes, verify the affected items by read-back, and retry unfinished changes through a new preview. Restore selected items or tags from a snapshot and record client tests separately.
+- **Upgrade:** exit the previous instance and back up the [active data folder](README_en.md#data-and-upgrades). Migration includes firewall tags, snapshots and manual access records. The live log holds up to 2,000 events in memory.
+
 ## [v0.2.0] - 2026-12-15
 
 [下载 v0.2.0](https://github.com/zihaveaDream/netshift/releases/tag/v0.2.0) | [对比 v0.1.3 与 v0.2.0](https://github.com/zihaveaDream/netshift/compare/v0.1.3...v0.2.0)
 
-[中文使用说明](README.md) | [English guide](README_en.md) | [实施与验收记录](docs/v0.2.0-implementation-plan.md)
+[中文使用说明](README.md) | [English guide](README_en.md)
 
 ### 新增 / Added
 
@@ -58,7 +99,7 @@ All notable changes to **NetShift** will be documented in this file.
   - 在主界面 IPv4 属性区与工具箱新增「DHCP 历史记录」入口，提供独立管理窗口：默认保留最新 **50 条**，支持设为任意正整数（不设人为上限）或勾选「无限制」永不裁剪；内置关键词搜索、按网卡筛选、一键「填入静态」复用至主界面、单条/全部复制、单条删除与二次确认清空。
 - **内网分流路由支持多网段同时选择与批量添加**：
   - 分流路由配置界面升级为双列候选网段多选勾选区，可一次性同时勾选多个内网网段（例如同时访问 `10.0.0.0/8` 与 `172.16.0.0/12`），并支持继续手动追加任意自定义网段（同时兼容「网段 + 掩码下拉」与直接输入 CIDR 如 `172.16.0.0/12`、`10.20.30.40/24`，自动归算网络地址防止主机位错误）。
-  - 删除默认路由 `0.0.0.0/0` 仅执行一次（未勾选保留默认路由时），随后自动去重并为每个非直连网段依次生成并执行 `route add <net> mask <mask> <gw> [if <idx>] [-p]`；与当前网卡同网段的条目自动标记「直连 · 跳过添加」。命令预览区实时展示全部待执行命令，执行后完整写入 `network_config.log` 并刷新 IPv4 路由表。
+  - 删除默认路由 `0.0.0.0/0` 仅执行一次（未勾选保留默认路由时），随后自动去重并为每个非直连网段依次生成并执行 `route add <net> mask <mask> <gw> [if <idx>] [-p]`；与当前网卡同网段的条目自动标记「直连，跳过添加」。命令预览区实时展示全部待执行命令，执行后完整写入 `network_config.log` 并刷新 IPv4 路由表。
 
 ---
 
@@ -84,7 +125,7 @@ All notable changes to **NetShift** will be documented in this file.
 
 ### Bug Fixes / 问题修复
 - **DHCP 切换与网卡状态自动同步**：修复在 Windows 10/11 上由手动静态 IP 切换为自动获取（DHCP）后，因租约获取延迟导致网络适配器下拉框与状态徽章停留在「无 IP」、必须手动点击「刷新数据」的问题。现改为非阻塞后台轮询（不占用 `busy` 锁定按钮，最长 12 秒，受世代号与窗口关闭自动取消保护），获取有效非 APIPA IPv4 后即时同步下拉框、徽章、表单、高级页与系统托盘；同步覆盖预设切换、高级配置应用、快照回退、启用/禁用网卡及修改/还原 MAC 等场景。
-- **IPv4 路由表管理与系统命令输出乱码**：修复打包版可执行文件因内嵌 `<activeCodePage>UTF-8</activeCodePage>` 清单导致进程内 `CP_OEMCP` 被覆写为 `65001`，进而把中文 Windows 子进程（`route print -4`、`netsh`、`ipconfig` 等）输出的 CP936/GBK 字节误按 UTF-8 解码的问题（例如路由表直连网关 `在链路上` 显示为 `▯▯▯▯·▯▯`）。新增多候选代码页控制台解码器 `netcfg.DecodeConsole`，优先从注册表 `HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage` 读取不受清单覆写的真实 `OEMCP`/`ACP` 并进行严格/宽松两阶段转换。
+- **IPv4 路由表管理与系统命令输出乱码**：修复打包版可执行文件因内嵌 `<activeCodePage>UTF-8</activeCodePage>` 清单导致进程内 `CP_OEMCP` 被覆写为 `65001`，进而把中文 Windows 子进程（`route print -4`、`netsh`、`ipconfig` 等）输出的 CP936/GBK 字节误按 UTF-8 解码的问题（例如路由表直连网关 `在链路上` 显示为乱码）。新增多候选代码页控制台解码器 `netcfg.DecodeConsole`，优先从注册表 `HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage` 读取不受清单覆写的真实 `OEMCP`/`ACP` 并进行严格/宽松两阶段转换。
 - **Hosts 文件 ANSI/GBK 注释兼容**：读取系统 `hosts` 文件时若检测到非 UTF-8 编码，自动按系统控制台代码页解码，避免中文注释乱码。
 
 ### Docs & Chore / 文档与仓库

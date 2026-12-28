@@ -463,6 +463,7 @@ type App struct {
 	Conflict ConflictState
 	Diag     DiagState
 	SysNet   SysNetState
+	fw       firewallWorkspace
 
 	// dhcpHistory is the DHCP lease history, loaded before the adapters so the
 	// first adapter list can be recorded into it; dhcpHistoryErr says why the
@@ -641,6 +642,10 @@ func (a *App) SetMainWindow(w *mygo.Window) {
 		return
 	}
 	w.OnClosed(func() { a.Shutdown() })
+	w.OnHide(a.fwSuspend)
+	w.OnMinimize(a.fwSuspend)
+	w.OnShow(a.fwResume)
+	w.OnRestore(a.fwResume)
 	a.armQuitPrompts(w)
 	a.startNetworkWatch()
 	a.consumePendingLaunchWake()
@@ -670,6 +675,10 @@ func (a *App) armQuitPrompts(w *mygo.Window) {
 			a.hideMainToTray()
 			return
 		}
+		if a.fwHoldExit(w.Close) {
+			e.PreventDefault()
+			return
+		}
 		if !a.needsQuitDecision() {
 			return
 		}
@@ -678,6 +687,10 @@ func (a *App) armQuitPrompts(w *mygo.Window) {
 	})
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 		if a.Launch.Elevating && !a.ExitApproved() {
+			e.PreventDefault()
+			return
+		}
+		if !a.ExitApproved() && a.fwHoldExit(a.quitApp) {
 			e.PreventDefault()
 			return
 		}

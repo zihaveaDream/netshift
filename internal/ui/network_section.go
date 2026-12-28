@@ -29,6 +29,15 @@ func nsTip(c *ui.Context, glyph, label, text string) ui.Element {
 		ink = colAccentSoftText
 	}
 	anchor.Children(func() { nsIcon(c, glyph, 16, ink) })
+	return nsTooltip(c, anchor, text)
+}
+
+// 短操作保持单行。长提示区分标题、具体条件和操作提示，保留原文供辅助功能读取。
+func nsTooltip(c *ui.Context, anchor ui.Element, text string) ui.Element {
+	if strings.TrimSpace(text) == "" {
+		return anchor
+	}
+	anchor.Description(text)
 	ui.TooltipBase(c, anchor, func(tip ui.Element) {
 		width, _ := c.Size()
 		bg, fg := ui.Hex("#162237"), ui.Hex("#f9fbff")
@@ -38,16 +47,38 @@ func nsTip(c *ui.Context, glyph, label, text string) ui.Element {
 		if activePalette.HighContrast {
 			bg, fg = ui.Hex("#000000"), ui.Hex("#ffffff")
 		}
-		tip.Column().MaxWidth(min(float32(376), width-28)).Padding(11, 14).Gap(6).Radius(8).Background(bg).TextColor(fg).
-			Shadow(0, 3, 10, 0, ui.RGBA(15, 30, 59, .18)).
-			Children(func() {
-				for line := range strings.SplitSeq(helpBreaks.Replace(text), "\n") {
-					if point := strings.TrimSpace(line); point != "" {
-						ui.Text(c, point).FontSize(hintSize + 1).LineHeight(1.45).FontWeight(weightRegular).TextColor(fg).Wrap()
-					}
+		var points []string
+		for line := range strings.SplitSeq(helpBreaks.Replace(text), "\n") {
+			if point := strings.TrimSpace(line); point != "" {
+				points = append(points, point)
+			}
+		}
+		if len(points) == 0 {
+			return
+		}
+		accent := ui.Hex("#9FCAFF")
+		if activePalette.Dark {
+			accent = ui.Hex("#174E9E")
+		}
+		if activePalette.HighContrast {
+			accent = fg
+		}
+		tip.Column().MaxWidth(min(float32(390), width-28)).Padding(8, 12).Gap(6).Radius(8).Background(bg).TextColor(fg).
+			Shadow(0, 3, 10, 0, ui.RGBA(15, 30, 59, .18)).Children(func() {
+			for i, point := range points {
+				size, color, weight := hintSize+1, fg, weightRegular
+				if i == 0 && len(points) > 1 {
+					size, weight = bodySize, weightHeading
 				}
-			}).
-			AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 6, 0)
+				if i > 0 && strings.HasPrefix(point, "点击") {
+					color = accent
+				}
+				ui.Text(c, point).FontSize(size).LineHeight(1.4).FontWeight(weight).TextColor(color).Wrap()
+				if i == 0 && len(points) > 2 {
+					ui.Box(c).Height(1).Background(bg.Mix(fg, 0.22))
+				}
+			}
+		}).AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 6, 0)
 	})
 	return anchor
 }
@@ -60,8 +91,8 @@ func nsSection(c *ui.Context, glyph, title, help string, right, body func()) ui.
 			if glyph != "" {
 				nsIcon(c, glyph, 18, colAccent)
 			}
-			ui.Text(c, title).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).
-				SingleLine().MinWidth(0).Ellipsis("…").Tooltip(title)
+			nsTooltip(c, ui.Text(c, title).FontSize(titleSize).FontWeight(weightHeading).TextColor(colText).
+				SingleLine().MinWidth(0).Ellipsis("…"), title)
 			if help != "" {
 				nsHelp(c, title, help)
 			}

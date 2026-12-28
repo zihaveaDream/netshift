@@ -212,8 +212,8 @@ func (a *App) presetRecommendPanel(c *ui.Context) {
 					if item.Bound {
 						title += "（已绑定）"
 					}
-					ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
-						SingleLine().Ellipsis("…").MinWidth(0).Tooltip(title)
+					nsTooltip(c, ui.Text(c, title).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).
+						SingleLine().Ellipsis("…").MinWidth(0), title)
 					ui.Row(c).Gap(2).AlignItems(ui.Center).Wrap().Children(func() {
 						presetActionTone(c, "check", nsLabel("选择方案", "Select"), a.busyNow(), 1, func() { a.recommendationSelect(item.ProfileName) }).Shrink(0)
 						presetAction(c, "pin", nsLabel("绑定当前环境", "Bind current"), a.busyNow(), func() { a.recommendationBind(item.ProfileName) }).Shrink(0)

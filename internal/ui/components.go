@@ -50,7 +50,7 @@ func listRow(c *ui.Context, key string, index, total int, cells func(), onUp, on
 // text in a tooltip, for long adapter names and other labels that may not fit
 // at the current window width. width is usually Grow(1).
 func longNameText(c *ui.Context, text, font string, size float32, color ui.Color) ui.Element {
-	el := ui.Text(c, text).FontSize(size).TextColor(color).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(text)
+	el := nsTooltip(c, ui.Text(c, text).FontSize(size).TextColor(color).SingleLine().Ellipsis("…").MinWidth(0), text)
 	if font != "" {
 		el = el.Font(font)
 	}

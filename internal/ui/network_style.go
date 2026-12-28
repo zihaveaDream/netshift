@@ -119,7 +119,7 @@ func nsAction(c *ui.Context, glyph, label string, click func()) ui.Element {
 	if click != nil {
 		b = b.OnClick(click)
 	}
-	return b.TextColor(colLabel).Children(func() {
+	return trackDialogControl(c, b).TextColor(colLabel).Children(func() {
 		if glyph != "" {
 			ui.Icon(c, nsGlyphs[glyph]).Size(16, 16).Shrink(0)
 		}

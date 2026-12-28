@@ -1219,7 +1219,7 @@ func (a *App) drawPreviewMeta(c *ui.Context, st *restorePreviewState, contentW f
 			ui.Column(c).Gap(2).MinWidth(0).Grow(1).Children(func() {
 				longNameText(c, st.AdapterName, "", bodySize, colText).FontWeight(weightHeading)
 				if st.Kind != restorePreviewApply {
-					ui.Text(c, st.SnapshotLine).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(st.SnapshotLine)
+					nsTooltip(c, ui.Text(c, st.SnapshotLine).FontSize(hintSize).TextColor(colTextMuted).SingleLine().Ellipsis("…").MinWidth(0), st.SnapshotLine)
 				}
 			})
 		})
@@ -1631,8 +1631,8 @@ func (a *App) showPreviewDialog(c *ui.Context, titleZh, titleEn string, onEscape
 		panel.Width(dialogW).MaxWidth(maxW).MaxHeight(h-16).Padding(panelPad).Gap(12).Radius(10).
 			Background(colSurface).Border(1, colBorderSoft).Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.28))
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, previewLabel(titleZh, titleEn)).FontSize(titleSize + 1).FontWeight(weightHeading).
-				TextColor(colText).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(previewLabel(titleZh, titleEn))
+			nsTooltip(c, ui.Text(c, previewLabel(titleZh, titleEn)).FontSize(titleSize+1).FontWeight(weightHeading).
+				TextColor(colText).Grow(1).MinWidth(0).SingleLine().Ellipsis("…"), previewLabel(titleZh, titleEn))
 		})
 		body(c, contentW, maxBodyH)
 		footer(c)

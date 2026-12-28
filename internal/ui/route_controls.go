@@ -14,8 +14,7 @@ func routeChoiceGrid(c *ui.Context, count int, choices func()) {
 // 整格可勾选。CIDR 常显，点分掩码保留在提示、无障碍名称和已选清单中。
 func routeChoice(c *ui.Context, target routing.Target, selected bool, label string) bool {
 	cidr := target.CIDR()
-	choice := ui.Checkbox(c.Key(target.Key()), &selected, cidr).Label(label).
-		Tooltip(cidr + nsLabel("  掩码：", "  Mask: ") + target.Mask).
+	choice := nsTooltip(c, ui.Checkbox(c.Key(target.Key()), &selected, cidr).Label(label), cidr+nsLabel("  掩码：", "  Mask: ")+target.Mask).
 		Height(rowH + 4).PaddingX(10).Radius(ctrlRadius).AlignItems(ui.Center).
 		Font(monoFont).FontSize(bodySize).Cursor(ui.CursorPointer)
 	bg, fg, border := colSurfaceSubtle, colText, colBorderSoft
@@ -51,8 +50,8 @@ func routeTargetList(c *ui.Context, targets []routing.Target, ad netcfg.Adapter,
 						hint(c, nsLabel("经网关转发", "Via gateway"))
 					}
 				})
-				removeButton := nsAction(c, "close", nsLabel("移除", "Remove"), func() { remove(i) }).
-					Shrink(0).Tooltip(nsLabel("移除 ", "Remove ") + target.CIDR())
+				removeButton := nsTooltip(c, nsAction(c, "close", nsLabel("移除", "Remove"), func() { remove(i) }).
+					Shrink(0), nsLabel("移除 ", "Remove ")+target.CIDR())
 				if removeButton.Hovered() || removeButton.FocusVisible() {
 					removeButton.Background(colDangerBg).TextColor(colDanger)
 				}

@@ -184,6 +184,7 @@ func tabsAssertTop(t *testing.T, tt *ui.Tester, width float32) {
 		nsLabel("网络配置", "Network"),
 		nsLabel("预设方案", "Profiles"),
 		nsLabel("配置历史", "History"),
+		nsLabel("防火墙", "Firewall"),
 		nsLabel("工具箱", "Toolbox"),
 	} {
 		r, ok := tt.Find(label)

@@ -11,7 +11,7 @@ import (
 // TestDecodeConsoleGBKOnLink decodes the GBK bytes for 在链路上, the gateway
 // column value `route print -4` prints for a directly connected route. Before
 // DecodeConsole read the code pages from the registry, a build with
-// activeCodePage=UTF-8 turned these bytes into ▯▯▯▯·▯▯.
+// activeCodePage=UTF-8 incorrectly interpreted these GBK bytes as UTF-8.
 func TestDecodeConsoleGBKOnLink(t *testing.T) {
 	gbk := []byte{0xD4, 0xDA, 0xC1, 0xB4, 0xC2, 0xB7, 0xC9, 0xCF}
 	if utf8.Valid(gbk) {

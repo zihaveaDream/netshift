@@ -25,8 +25,8 @@ func (a *App) dataDirectoryPanel(c *ui.Context) {
 		mode += "（当前账户）"
 	}
 	help := nsLabel(
-		"数据目录保存方案、设置、租约历史、环境与快照。迁移仅安排下次启动前复制，校验通过后才切换，原文件保留。",
-		"The data directory stores profiles, settings, lease history, environments and snapshots. Migration copies on next launch and switches only after verification; original files are kept.")
+		"数据目录保存方案、设置、租约历史、环境、快照、防火墙标签和手动访问验证记录。迁移安排在下次启动前，校验通过后切换，原文件保留。",
+		"The data directory stores profiles, settings, lease history, environments, snapshots, firewall tags and manual connectivity records. Migration copies on next launch and switches only after verification; original files are kept.")
 	nsSection(c, "box", tr("data.title"), help, nil, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			pill(c, mode, colInfo, colInfoBg, colInfoBorder).Shrink(0)
@@ -75,7 +75,7 @@ func (a *App) dataDirectoryDialog(c *ui.Context) {
 	if !a.confirmDataMove {
 		return
 	}
-	message := fmt.Sprintf("源目录：%s\n目标：%s\n\n下次启动前复制方案、设置、租约历史、环境、配置快照和当前日志。原文件保留，目标目录已存在时停止。只在全部备份与回读校验通过后切换。", a.DataLocation.Dir, a.DataLocation.UserDir)
+	message := fmt.Sprintf("源目录：%s\n目标：%s\n\n下次启动前复制方案、设置、租约历史、环境、配置快照和当前日志，同时复制防火墙标签、规则快照及手动访问验证记录。访问事件只在内存中保留。原文件保留，目标目录已存在时停止。只在全部备份与回读校验通过后切换。", a.DataLocation.Dir, a.DataLocation.UserDir)
 	if ui.AlertDialog(c, &a.confirmDataMove, "确认数据迁移", message, "取消", "安排迁移") == 1 {
 		a.changeMigration(true)
 	}

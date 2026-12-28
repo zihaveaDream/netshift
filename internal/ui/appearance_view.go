@@ -93,7 +93,9 @@ func (a *App) AppearanceView(c *ui.Context) {
 		statusBar(c, a.statusText(), a.Version(), a.busyNow())
 	})
 	a.dataDirectoryDialog(c)
-	a.launchDialogs(c)
+	if !a.fw.elevateHere {
+		a.launchDialogs(c)
+	}
 }
 
 // appearanceAccentDisabled reports whether the accent choice is locked by an

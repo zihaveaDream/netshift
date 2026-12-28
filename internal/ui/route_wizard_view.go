@@ -173,7 +173,7 @@ func (a *App) wizardChooseStep(c *ui.Context) {
 		a.wizardNetworkSource(c, "已保存网段：", savedRouteNetworks(a.profiles))
 		a.wizardNetworkSource(c, "历史网段：", a.Wizard.HistoryNets)
 		toolFormRow(c, "添加网段：", func() {
-			monoField(c, &a.Wizard.CustomNet, 0).Grow(1).MinWidth(0).Placeholder("自定义 CIDR，如 10.20.0.0/16").Tooltip("也可输入点分掩码，如 10.20.0.0/255.255.0.0")
+			nsTooltip(c, monoField(c, &a.Wizard.CustomNet, 0).Grow(1).MinWidth(0).Placeholder("自定义 CIDR，如 10.20.0.0/16"), "也可输入点分掩码，如 10.20.0.0/255.255.0.0")
 			button(c, "添加自定义网段", 144, a.wizardAddCustomTarget).Disabled(strings.TrimSpace(a.Wizard.CustomNet) == "")
 		})
 		toolField(c, "已选网段：", func() {

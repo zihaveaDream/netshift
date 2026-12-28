@@ -245,7 +245,7 @@ func button(c *ui.Context, label string, width float32, onClick func()) ui.Eleme
 	if width > 0 {
 		b = b.Width(width)
 	}
-	return b
+	return trackDialogControl(c, b)
 }
 
 // primaryButton is the high-contrast accent primary action button.
@@ -255,7 +255,7 @@ func primaryButton(c *ui.Context, label string, width float32, onClick func()) u
 	if width > 0 {
 		b = b.Width(width)
 	}
-	return b
+	return trackDialogControl(c, b)
 }
 
 // dangerButton is a clear destructive-tinted button.
@@ -264,7 +264,7 @@ func dangerButton(c *ui.Context, label string, width float32, onClick func()) ui
 	if width > 0 {
 		b = b.Width(width)
 	}
-	return b
+	return trackDialogControl(c, b)
 }
 
 // textField is a crisp single-line input sized for the grid; width <= 0 lets it grow.
@@ -275,7 +275,7 @@ func textField(c *ui.Context, value *string, width float32) ui.Element {
 	if width > 0 {
 		in = in.Width(width)
 	}
-	return in
+	return trackDialogControl(c, in)
 }
 
 // inlineField is a compact single-line table input with exact vertical text centering.

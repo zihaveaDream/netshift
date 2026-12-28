@@ -55,6 +55,9 @@ func TestDataLocationMigrationBackupAndResume(t *testing.T) {
 		"settings.json":     []byte(`{"version":2,"other":{"keep":true}}`),
 		filepath.Join(SnapshotsDir, "NIC-1.json"):    []byte("sample"),
 		filepath.Join(IPv6RestoreDir, "sample.json"): []byte("sample-v6"),
+		FirewallTagsFile:     []byte(`{"tags":[]}`),
+		FirewallEvidenceFile: []byte(`{"records":[]}`),
+		filepath.Join(FirewallSnapshotsDir, "manual-1.json"): []byte(`{"id":"manual-1"}`),
 	}
 	for name, data := range files {
 		locationSample(t, exe, name, data)

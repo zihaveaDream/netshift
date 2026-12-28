@@ -198,7 +198,7 @@ func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 	modeWidth := max(float32(192), 13*bodySize)
 	ui.Column(c).Gap(2*unit).Padding(panelPad).Background(colSurfaceSubtle).Border(1, colBorderSoft).Radius(ctrlRadius).Children(func() {
 		ui.Row(c).Height(rowH).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, da.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine().MinWidth(0).Ellipsis("…").Tooltip(da.Name)
+			nsTooltip(c, ui.Text(c, da.Name).FontSize(bodySize).FontWeight(weightHeading).TextColor(colText).SingleLine().MinWidth(0).Ellipsis("…"), da.Name)
 			if da.GUID != "" {
 				nsHelp(c, da.Name+nsLabel("标识", " ID"), "GUID: "+da.GUID)
 			}
@@ -207,7 +207,7 @@ func (a *App) envDraftAdapterRow(c *ui.Context, i int) {
 			}
 			ui.Spacer(c).Grow(1)
 			ui.Text(c, "角色：").Width(4 * bodySize).FontSize(bodySize).TextColor(colLabel).SingleLine()
-			textField(c, &da.Role, 130).Placeholder("如 业务网卡").Tooltip("可填写业务网卡、互联网出口或备用等角色")
+			nsTooltip(c, textField(c, &da.Role, 130).Placeholder("如 业务网卡"), "可填写业务网卡、互联网出口或备用等角色")
 		})
 		static := false
 		toolFormRow(c, "地址：", func() {

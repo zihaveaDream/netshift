@@ -133,10 +133,10 @@ func (a *App) hostsDetailsDialog(c *ui.Context, duplicates []sysnet.HostDuplicat
 								ink = colWarn
 							}
 							ui.Text(c, counts).FontSize(hintSize).TextColor(ink).SingleLine().Shrink(0)
-							nsAction(c, "search", "筛选", func() {
+							nsTooltip(c, nsAction(c, "search", "筛选", func() {
 								state.HostsQuery = d.Domain
 								closeDetails()
-							}).TextColor(colAccent).Shrink(0).Tooltip("在映射列表中搜索 " + d.Domain)
+							}).TextColor(colAccent).Shrink(0), "在映射列表中搜索 "+d.Domain)
 						})
 					}
 				})
@@ -167,18 +167,18 @@ func (a *App) hostsPanel(c *ui.Context, diffs []sysnet.HostDiff) {
 				}
 			}
 			label := fmt.Sprintf("重复域名 %d 组", len(dups))
-			nsAction(c, icon, label, func() {
+			nsTooltip(c, nsAction(c, icon, label, func() {
 				a.SysNet.hostsShowDiff = false
 				a.SysNet.hostsDetailsOpen = true
-			}).Label("重复域名提示").Tooltip("查看重复域名及各自的启用数量").
+			}).Label("重复域名提示"), "查看重复域名及各自的启用数量").
 				TextColor(ink).Border(1, border).Shrink(0)
 		}
 		if len(diffs) > 0 {
 			label := fmt.Sprintf("%d 处差异待保存", len(diffs))
-			nsAction(c, "split", label, func() {
+			nsTooltip(c, nsAction(c, "split", label, func() {
 				a.SysNet.hostsShowDiff = true
 				a.SysNet.hostsDetailsOpen = true
-			}).Label("差异预览").Tooltip("查看尚未保存的修改").
+			}).Label("差异预览"), "查看尚未保存的修改").
 				TextColor(colAccent).Border(1, colControlBorder).Shrink(0)
 		}
 	}

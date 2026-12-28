@@ -177,12 +177,12 @@ func (a *App) subnetMainPanel(c *ui.Context, setPrefix func(int)) {
 
 func (a *App) subnetRelationPanel(c *ui.Context) {
 	nsSection(c, "layers", tr("subnet.relation.title"), nsLabel("填写归属 IP 判断它是否属于当前网段及地址角色；填写对比 IP/CIDR 判断是否同网段；输入网段 A/B 查看包含、重叠、相邻与合并关系。", "Enter a member IP to classify it inside the current subnet, a compare IP/CIDR to test the same network, or networks A/B to see containment, overlap, adjacency and merge relations."), func() {
-		quickChip(c, "当前网段→A", a.Sub.Info.Network == "", func() {
+		nsTooltip(c, quickChip(c, "当前网段→A", a.Sub.Info.Network == "", func() {
 			a.Sub.PairA = subnetInfoCIDR(a.Sub.Info)
-		}).Tooltip("把当前计算结果的网段填入下方网段 A")
-		quickChip(c, "当前网段→B", a.Sub.Info.Network == "", func() {
+		}), "把当前计算结果的网段填入下方网段 A")
+		nsTooltip(c, quickChip(c, "当前网段→B", a.Sub.Info.Network == "", func() {
 			a.Sub.PairB = subnetInfoCIDR(a.Sub.Info)
-		}).Tooltip("把当前计算结果的网段填入下方网段 B")
+		}), "把当前计算结果的网段填入下方网段 B")
 	}, func() {
 		// 输入时保留有效结果，格式错误在失焦或按回车后显示。
 		input := func(label string, value *string, example string) bool {

@@ -8,7 +8,7 @@ import (
 	"netshift/internal/model"
 )
 
-// 四个工作区共享一个原生主窗口，切换只改变当前页，保留各自的编辑数据。
+// 工作区共享一个原生主窗口，切换时保留各自的编辑数据。
 type networkPage uint8
 
 const (
@@ -16,6 +16,7 @@ const (
 	pagePresets
 	pageSnapshots
 	pageToolbox
+	pageFirewall
 )
 
 func (a *App) switchNetworkPage(page networkPage) {
@@ -24,6 +25,9 @@ func (a *App) switchNetworkPage(page networkPage) {
 	}
 	if a.work.page == pageNetwork {
 		a.finishAddressInput()
+	}
+	if a.work.page == pageFirewall {
+		a.fwSuspend()
 	}
 	if page == pageSnapshots {
 		ad, _ := a.currentAdapterOK()
@@ -37,6 +41,9 @@ func (a *App) switchNetworkPage(page networkPage) {
 	}
 	a.work.toolHistory = false
 	a.work.page = page
+	if page == pageFirewall {
+		a.fwResume()
+	}
 	a.invalidateWindows("main")
 }
 
@@ -44,6 +51,7 @@ func (a *App) showNetworkPage()     { a.switchNetworkPage(pageNetwork) }
 func (a *App) openPresets()         { a.switchNetworkPage(pagePresets) }
 func (a *App) openSnapshotHistory() { a.switchNetworkPage(pageSnapshots) }
 func (a *App) openToolbox()         { a.switchNetworkPage(pageToolbox) }
+func (a *App) openFirewall()        { a.switchNetworkPage(pageFirewall) }
 
 func (a *App) openToolHistory() {
 	a.openSnapshotHistory()
@@ -53,18 +61,21 @@ func (a *App) openToolHistory() {
 func networkSideInset(width float32) float32 { return max(float32(0), (width-1320)/2) }
 
 func (a *App) networkNavigation(c *ui.Context, width, h float32) {
-	compact := width < 860
+	compact := width < 980
 	pad, gap := float32(17), float32(22)
 	if compact {
 		pad, gap = 12, 10
 	}
 	ui.Row(c).Height(h).Shrink(0).PaddingX(pad+networkSideInset(width)).Gap(gap).AlignItems(ui.Center).Background(colSurface).BorderWidth(0, 0, 1, 0).BorderColor(colBorderSoft).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).PaddingX(2).Children(func() {
-			ui.Image(c, networkLogo).Size(29, 29)
-			if width >= 625 {
+		// 标准最小窗宽仍保留名称，空间不足时先收起装饰图标。
+		if width >= 680 {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).PaddingX(2).Children(func() {
+				if width >= 790 {
+					ui.Image(c, networkLogo).Size(29, 29)
+				}
 				ui.Text(c, "NetShift").Font("Segoe UI, sans-serif").FontSize(20).FontWeight(700).SingleLine().TextColor(colText)
-			}
-		})
+			})
+		}
 		if !compact {
 			ui.Box(c).Width(8)
 		}
@@ -90,6 +101,7 @@ func (a *App) networkNavigation(c *ui.Context, width, h float32) {
 		nav(pageNetwork, "network", nsLabel("网络配置", "Network"), a.showNetworkPage)
 		nav(pagePresets, "layers", nsLabel("预设方案", "Profiles"), a.openPresets)
 		nav(pageSnapshots, "history", nsLabel("配置历史", "History"), a.openSnapshotHistory)
+		nav(pageFirewall, "shield", nsLabel("防火墙", "Firewall"), a.openFirewall)
 		nav(pageToolbox, "box", nsLabel("工具箱", "Toolbox"), a.openToolbox)
 		ui.Spacer(c).Grow(1)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -98,14 +110,14 @@ func (a *App) networkNavigation(c *ui.Context, width, h float32) {
 			if dark {
 				glyph, tip = "sun", nsLabel("切换浅色", "Switch to light")
 			}
-			nsAction(c, glyph, "", func() { a.toggleNetworkTheme(false) }).Label(tip).Tooltip(tip).Disabled(a.busyNow())
+			nsTooltip(c, nsAction(c, glyph, "", func() { a.toggleNetworkTheme(false) }).Label(tip), tip).Disabled(a.busyNow())
 			ui.Box(c).Size(1, 18).Background(colBorderSoft)
 			label := nsLabel("外观", "Appearance")
 			text := label
-			if width < 720 {
+			if width < 885 {
 				text = ""
 			}
-			nsAction(c, "palette", text, a.openAppearance).Label(label).Tooltip(label)
+			nsTooltip(c, nsAction(c, "palette", text, a.openAppearance).Label(label), label)
 		})
 	})
 }
@@ -161,7 +173,7 @@ func (a *App) mainStatusBar(c *ui.Context) {
 		if a.busyNow() {
 			ui.Spinner(c).Size(13, 13)
 		}
-		ui.Text(c, text).SingleLine().MinWidth(0).Grow(1).FontSize(hintSize).TextColor(fg).Ellipsis("…").Tooltip(text)
+		nsTooltip(c, ui.Text(c, text).SingleLine().MinWidth(0).Grow(1).FontSize(hintSize).TextColor(fg).Ellipsis("…"), text)
 		label := nsLabel("高对比", "High contrast")
 		if a.Appearance.Applied.EffectiveTheme() == model.AppearanceThemeHighContrast {
 			label = nsLabel("标准对比", "Standard")
@@ -175,9 +187,9 @@ func (a *App) mainStatusBar(c *ui.Context) {
 
 // 署名、版本号及中间的空白共用一个点击区域，常态保持原有排版。
 func mainAboutLink(c *ui.Context, version string, open func()) {
-	link := ui.ButtonBase(c).Height(statusH - 4).Shrink(0).Gap(8).PaddingX(4).MarginX(-4).
+	link := nsTooltip(c, ui.ButtonBase(c).Height(statusH-4).Shrink(0).Gap(8).PaddingX(4).MarginX(-4).
 		AlignItems(ui.Center).Radius(5).Cursor(ui.CursorPointer).
-		Label(tr("toolbox.about")).Description(tr("toolbox.about.desc")).Tooltip(tr("window.about")).OnClick(open)
+		Label(tr("toolbox.about")), tr("window.about")).Description(tr("toolbox.about.desc")).OnClick(open)
 	fg := colTextMuted
 	if link.Hovered() || link.FocusVisible() {
 		link.Background(colAccentSoft)
@@ -257,7 +269,7 @@ func (a *App) networkAuxDialogs(c *ui.Context) {
 				}
 				ui.Divider(c)
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					nsAction(c, "copy", tr("main.draft.copy_group"), func() { a.copyQuickFillGroup(c) }).Tooltip(nsLabel("复制草稿中的全部地址、掩码、网关和 DNS", "Copy all draft addresses, masks, gateways and DNS"))
+					nsTooltip(c, nsAction(c, "copy", tr("main.draft.copy_group"), func() { a.copyQuickFillGroup(c) }), nsLabel("复制草稿中的全部地址、掩码、网关和 DNS", "Copy all draft addresses, masks, gateways and DNS"))
 					ui.Spacer(c).Grow(1)
 					button(c, tr("common.close"), 80, func() { w.DiffOpen = false })
 					primaryButton(c, nsLabel("预览变更", "Preview changes"), localeWidth(105, 148), func() {

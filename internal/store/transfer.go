@@ -434,6 +434,8 @@ func (s *Store) isProtectedBackupTarget(target string) bool {
 		s.profilePath(), s.SettingsPath(), s.DHCPHistoryPath(), s.LogPath(), s.legacyPath(),
 		filepath.Join(s.Dir, environment.FileName),
 		filepath.Join(s.Dir, "window-state.json"),
+		filepath.Join(s.Dir, FirewallTagsFile),
+		filepath.Join(s.Dir, FirewallEvidenceFile),
 	}
 	current, _ := os.Stat(target)
 	for _, p := range protected {
@@ -447,7 +449,7 @@ func (s *Store) isProtectedBackupTarget(target string) bool {
 			}
 		}
 	}
-	for _, sub := range []string{SnapshotsDir, IPv6RestoreDir, "logs", filepath.Join("backups", "before-migration")} {
+	for _, sub := range []string{SnapshotsDir, IPv6RestoreDir, FirewallSnapshotsDir, "logs", filepath.Join("backups", "before-migration")} {
 		dir := clean(filepath.Join(s.Dir, sub))
 		if strings.HasPrefix(t, dir+string(os.PathSeparator)) {
 			return true
