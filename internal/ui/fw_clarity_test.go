@@ -88,7 +88,7 @@ func TestFWAcceptDialogLayouts(t *testing.T) {
 			if err := tt.Click("目标权限 VMnet8"); err != nil {
 				t.Fatal(err)
 			}
-			if err := tt.Click("指定 IP/网段"); err != nil {
+			if err := tt.Click("仅允许指定 IP/网段"); err != nil {
 				t.Fatal(err)
 			}
 			check("quick-ip", "取消", "高级编辑", "预览变更")

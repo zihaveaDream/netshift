@@ -9,7 +9,14 @@ import (
 
 var errRulesWindowsOnly = errors.New("Windows 防火墙原生策略提供器仅在 Windows 平台可用")
 
+func checkSinglePolicy(context.Context, Policy, Step) bool          { return false }
+func readSingleResult(context.Context, Policy, Step) (*Rule, error) { return nil, errRulesWindowsOnly }
+
 func ReadPolicy(ctx context.Context) (Policy, error) {
+	return Policy{}, errRulesWindowsOnly
+}
+
+func readCreatedPolicy(context.Context, Policy, Rule) (Policy, error) {
 	return Policy{}, errRulesWindowsOnly
 }
 

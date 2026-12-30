@@ -14,7 +14,7 @@ import (
 
 func portDisplayFixture(t *testing.T) *App {
 	a := qaViewNewApp(t)
-	a.version = "0.2.1"
+	a.version = "0.2.2"
 	s := &a.fw
 	s.policy = qaTrafficBasePolicy()
 	s.policy.Profiles[0].Interfaces = []string{qaTrafficWifiGUID, qaTrafficVMGUID}
@@ -150,7 +150,7 @@ func TestFWAcceptQuickSourceValidationOnBlur(t *testing.T) {
 			if first == second || !tt.HasText(first) || !tt.HasText(second) {
 				t.Fatalf("重名网卡未直接区分：%s / %s", first, second)
 			}
-			for _, cmd := range []string{"目标权限 " + first, "指定 IP/网段"} {
+			for _, cmd := range []string{"目标权限 " + first, "仅允许指定 IP/网段"} {
 				if err := tt.Click(cmd); err != nil {
 					t.Fatal(err)
 				}

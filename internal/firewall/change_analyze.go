@@ -556,7 +556,54 @@ func ruleProfileListHas(r Rule, name string) bool {
 	return listHasAny(r.Profiles) || listHasFold(r.Profiles, name, false)
 }
 
-// ruleExpectedActive 判断启用的规则按当前接口/配置文件/合并状态是否应当进入活动判定。
+// 精确接口缺少普通活动映射时，只接受完整策略中按 GUID 核实的网络范围。
+// compare 表示网络归属仍未知，要求所有候选网络都接受该规则，并另核对活动实例。
+func ruleNetworkScope(p Policy, r Rule) (alternative bool, note, problem string) {
+	if !r.Enabled || len(r.Interfaces) != 1 || listHasAny(r.Interfaces) {
+		return false, "", ""
+	}
+	for _, ad := range p.Adapters {
+		if normGUID(ad.GUID) != normGUID(r.Interfaces[0]) || !ad.Up {
+			continue
+		}
+		if ad.Problem != "" {
+			return false, "", ad.Name + "：" + ad.Problem
+		}
+		if len(ad.Profiles) != 0 {
+			return false, "", ""
+		}
+		for _, pr := range p.Profiles {
+			if pr.Active && listHasFold(pr.Interfaces, ad.GUID, true) {
+				return false, "", ""
+			}
+		}
+		scope := p.listenerScope(ad)
+		if scope.problem != "" {
+			return false, "", ad.Name + "：" + scope.problem
+		}
+		if len(scope.names) == 0 || scope.compare && !slices.Equal(scope.names, []string{Domain, Private, Public}) {
+			return false, "", ad.Name + "：" + scope.note + "暂时无法确认规则是否适用。"
+		}
+		hasActive := false
+		for _, name := range scope.names {
+			pr := profileByName(p, name)
+			if pr == nil || len(pr.Missing) != 0 || !pr.Enabled || !ruleProfileListHas(r, name) ||
+				!pr.MergeLocal && !isGroupPolicyRule(r) || pr.BlockAll && r.Direction == Inbound && r.Action == Allow {
+				return false, "", ad.Name + "：" + networkProfileLabel(name) + "网络下无法确认规则适用，请检查网络范围和防护设置。"
+			}
+			hasActive = hasActive || pr.Active
+		}
+		if !hasActive {
+			return false, "", ad.Name + " 当前没有可核对的活动网络。"
+		}
+		if scope.compare {
+			return true, ad.Name + " 未分配网络类型。已核对三种网络设置，实际访问需从来源设备验证。", ""
+		}
+		return true, "", ""
+	}
+	return false, "", ""
+}
+
 // 返回 false 时附带具体原因，用于区分「已写入，当前未适用」与真正的回读失败。
 func ruleExpectedActive(p Policy, r Rule) (bool, string) {
 	if !r.Enabled {
@@ -564,6 +611,9 @@ func ruleExpectedActive(p Policy, r Rule) (bool, string) {
 	}
 	if len(r.Missing) > 0 {
 		return false, "规则存在缺失条件：" + strings.Join(r.Missing, "、")
+	}
+	if ok, _, problem := ruleNetworkScope(p, r); ok || problem != "" {
+		return ok, problem
 	}
 	var profNames []string
 	if listHasAny(r.Profiles) {
@@ -671,11 +721,16 @@ func AnalyzeListener(p Policy, f Flow) Verdict {
 	return analyzeRules(p, f, analysisRules(p), directListener(f))
 }
 
+func packageExcludesProcess(r Rule, proc Process) bool {
+	return !strings.Contains(r.Extra["UnsupportedConditions"], "取反") &&
+		(proc.unpackaged || proc.PID == 4) && strings.HasPrefix(strings.ToUpper(r.Extra["Package"]), "S-1-15-2-")
+}
+
 func matchListenerRule(r Rule, f Flow) ruleMatch {
 	unsupported := r.Extra["UnsupportedConditions"]
 	if !strings.Contains(unsupported, "取反") {
 		// 包规则即使程序字段为 Any，也只适用于对应应用包。
-		if (f.Process.unpackaged || f.Process.PID == 4) && strings.HasPrefix(strings.ToUpper(r.Extra["Package"]), "S-1-15-2-") {
+		if packageExcludesProcess(r, f.Process) {
 			return ruleMatch{state: triNo}
 		}
 		if f.Process.PID == 4 {

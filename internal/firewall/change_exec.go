@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,10 +12,13 @@ import (
 
 const (
 	execWriteTimeout = 30 * time.Second
+	execExactBudget  = 6 * time.Second
 	execVerifyBudget = 10 * time.Second
 	execPollInterval = 350 * time.Millisecond
 	execReadTimeout  = 40 * time.Second
 )
+
+var errWriteAccessDenied = errors.New("系统拒绝修改防火墙规则")
 
 type ChangeExecHooks struct {
 	Progress      func(done, total int, label string)
@@ -72,10 +76,78 @@ func wantTagsOf(s Step, fallback []Tag) []Tag {
 	return slices.Clone(fallback)
 }
 
+// 离线用例按执行上下文隔离系统边界，不替换进程级全局变量。
+type changeBackend struct {
+	read        func(context.Context) (Policy, error)
+	created     func(context.Context, Policy, Rule) (Policy, error)
+	checkSingle func(context.Context, Policy, Step) bool
+	readSingle  func(context.Context, Policy, Step) (*Rule, error)
+	write       func(context.Context, Step) error
+	recheck     func(context.Context, Flow) error
+}
+
+type changeBackendKey struct{}
+
+func changeSystem(ctx context.Context) changeBackend {
+	if backend, ok := ctx.Value(changeBackendKey{}).(changeBackend); ok {
+		return backend
+	}
+	return changeBackend{read: ReadPolicy, created: readCreatedPolicy, write: WriteStep, recheck: RecheckFlow,
+		checkSingle: checkSinglePolicy, readSingle: readSingleResult}
+}
+
+// 仅限单个本地实例的名称/说明修改，或端口页追加一组确定来源。
+// 多步骤、恢复、标签、修改访问范围等仍走原有完整事务。
+func singleChangeEligible(req Request, steps []Step, p Policy) bool {
+	if len(steps) != 1 || len(req.Steps) != 1 || req.ParentID != "" || req.WholeProgram ||
+		(req.Kind != Edit && req.Kind != Change) || p.singleGuard == "" || p.Version == "" ||
+		p.Version != req.PolicyVersion || p.ActiveRules == nil || len(p.Missing) != 0 ||
+		p.rulePaths.persistent == "" || p.rulePaths.active == "" {
+		return false
+	}
+	st := steps[0]
+	r := st.After
+	if r == nil || !r.ID.Valid() || r.ID.Device != p.Device || r.ID.Source != OriginNetShift ||
+		r.ID.Store != "PersistentStore" || !strings.HasPrefix(r.ID.Name, "NetShift-") ||
+		!r.Enabled || r.Direction != Inbound || r.Action != Allow || r.Protocol != TCP && r.Protocol != UDP ||
+		len(r.Interfaces) != 1 || listHasAny(r.Interfaces) || anyValue(r.Program) || !anyValue(r.Service) ||
+		anyValue(r.LocalAddr) || anyValue(r.RemoteAddr) || anyValue(r.LocalPort) || !anyValue(r.RemotePort) ||
+		!listHasAny(r.Profiles) || len(r.Missing) != 0 || r.Extra["UnsupportedConditions"] != "" ||
+		stepWantsTags(st) || st.Exclusive || st.ResetDefault || req.Steps[0].Exclusive || req.Steps[0].ResetDefault {
+		return false
+	}
+	if st.Kind == Edit {
+		return req.Kind == Edit && metadataEdit(st) && st.Before.Persistent && st.Before.Active &&
+			st.Before.Writable && st.Before.Version != "" && len(req.Origin) == 0
+	}
+	if st.Kind != Create || st.Before != nil || req.Kind != Change || !strings.HasPrefix(st.Group, "traffic-add-") {
+		return false
+	}
+	return slices.ContainsFunc(req.Origin, func(f Flow) bool {
+		return f.Process.Identified() && samePath(f.Process.Path, r.Program) && f.Direction == Inbound &&
+			f.Protocol == r.Protocol && f.LocalPort != 0 && fmt.Sprint(f.LocalPort) == r.LocalPort && f.RemotePort == 0
+	})
+}
+
+func readChangeBoundary(ctx context.Context, base Policy, st Step, fast *bool) (Policy, error) {
+	if *fast {
+		check := changeSystem(ctx).checkSingle
+		c, stop := context.WithTimeout(ctx, 2*time.Second)
+		ok := check != nil && check(c, base, st) && c.Err() == nil
+		stop()
+		if ok {
+			return base, nil
+		}
+		// 一旦无法证明原完整策略仍有效，本次操作后续不再走快速路径。
+		*fast = false
+	}
+	return readPolicyFresh(ctx, execReadTimeout)
+}
+
 func readPolicyFresh(ctx context.Context, timeout time.Duration) (Policy, error) {
 	c, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	p, err := ReadPolicy(c)
+	p, err := changeSystem(c).read(c)
 	if err == nil {
 		err = c.Err()
 	}
@@ -121,7 +193,7 @@ func recheckFlowTimeout(ctx context.Context, f Flow) error {
 	defer cancel()
 	type ans struct{ err error }
 	ch := make(chan ans, 1)
-	go func() { ch <- ans{RecheckFlow(c, f)} }()
+	go func() { ch <- ans{changeSystem(c).recheck(c, f)} }()
 	select {
 	case r := <-ch:
 		return r.err
@@ -133,7 +205,7 @@ func recheckFlowTimeout(ctx context.Context, f Flow) error {
 func writeStepTimeout(parent context.Context, s Step) error {
 	c, cancel := context.WithTimeout(parent, execWriteTimeout)
 	defer cancel()
-	err := WriteStep(c, s)
+	err := changeSystem(c).write(c, s)
 	if err == nil {
 		err = c.Err()
 	}
@@ -191,6 +263,16 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 	}
 	notifyProgress := func(label string) {
 		if hooks.Progress != nil {
+			if len(execSteps) == 1 && !stepIsPureTag(execSteps[0]) {
+				switch {
+				case strings.HasPrefix(label, "写入："):
+					label = "正在保存更改"
+				case label == "核对写入结果" || label == "保存处理结果":
+					label = "正在确认结果"
+				default:
+					label = "正在检查规则"
+				}
+			}
 			hooks.Progress(completedResultCount(results), len(results), label)
 		}
 	}
@@ -212,8 +294,10 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 		return out
 	}
 
-	// 2) 第一遍全量新读数 + 版本/身份/网卡/进程/同名复核。
-	p1, err := readPolicyFresh(ctx, execReadTimeout)
+	// 2) 核对完整策略的有效性，以及标签、网卡、进程和目标实例。
+	fast := singleChangeEligible(req, execSteps, basePolicy)
+	notifyProgress("读取防火墙策略")
+	p1, err := readChangeBoundary(ctx, basePolicy, execSteps[0], &fast)
 	if err != nil {
 		out.PreWriteErr = "写前第一次策略读取失败：" + err.Error()
 		return out
@@ -234,6 +318,7 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 	}
 
 	// 3) 自动快照先行：保存并回读校验，失败零写入停止。
+	notifyProgress("保存并核对恢复快照")
 	snap := buildPreChangeSnapshot(out.Snapshot, req, p1, t1, execSteps)
 	snap.Results = slices.Clone(results)
 	out.Snapshot = snap
@@ -263,13 +348,16 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 		persistProgress("写前取消", true, "未执行（写前取消）")
 		return out
 	}
-	p2, err := readPolicyFresh(ctx, execReadTimeout)
+	notifyProgress("核对快照保存期间的策略变化")
+	p2, err := readChangeBoundary(ctx, basePolicy, execSteps[0], &fast)
+	reviewedAt := time.Now()
 	if err != nil {
 		out.PreWriteErr = "快照已保存，但写前第二次策略读取失败，未执行任何写入：" + err.Error()
 		persistProgress("二次复核失败", true, "未执行（复核读取失败）")
 		return out
 	}
-	if diff := describePlanChangesSince(p1, p2); diff != "" || (p1.Version != "" && p2.Version != p1.Version) {
+	if p1.Version == "" || p2.Version != p1.Version {
+		diff := describePlanChangesSince(p1, p2)
 		msg := "保存快照后检测到策略新变化，已暂停未执行步骤且未写入任何项，请重新预览。"
 		if diff != "" {
 			msg += " 具体变化：" + diff
@@ -311,7 +399,7 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 			stopKind = "cancel"
 			break
 		}
-		for _, idx := range span {
+		for pos, idx := range span {
 			if cancelRequested() {
 				stopKind = "cancel"
 				break
@@ -321,8 +409,6 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 				stopKind = "fail"
 				break
 			}
-			notifyProgress("正在处理：" + stepShortLabel(s))
-
 			if err := checkAccess(needAdmin && !stepIsPureTag(s)); err != nil {
 				results[idx] = Result{StepID: s.ID, Status: ChangeApplyFail, Problem: "写前权限/实例写入权复核未通过：" + err.Error(), At: time.Now()}
 				stopKind = "fail"
@@ -333,6 +419,7 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 
 			// 纯标签步骤：核对实例与标签版本，本地权限 CommitTags + ReadTags 验证。
 			if stepIsPureTag(s) {
+				notifyProgress("保存并核对标签")
 				res, newVer := executePureTagStep(ctx, dir, s, currentTagVer)
 				results[idx] = res
 				if newVer != "" {
@@ -348,8 +435,15 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 				continue
 			}
 
-			// 系统步骤写前逐项新读数复核。
-			preP, rerr := readPolicyFresh(ctx, 25*time.Second)
+			// 第一项直接沿用刚完成二次复核的完整读数。其余项始终重新取数，
+			// 包括核对上一项精确回读推导的预期版本，绝不沿用局部视图写下一项。
+			preP := p2
+			var rerr error
+			if idx != 0 || time.Since(reviewedAt) > time.Second {
+				fast = false
+				notifyProgress("核对下一项的策略和网卡")
+				preP, rerr = readPolicyFresh(ctx, 25*time.Second)
+			}
 			if rerr != nil {
 				results[idx] = Result{StepID: s.ID, Status: ChangeApplyFail, Problem: "逐项写前策略读取失败，未写入该项：" + rerr.Error(), At: time.Now()}
 				stopKind = "fail"
@@ -357,7 +451,7 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 				notifyResult(results[idx])
 				break
 			}
-			if len(preP.Missing) != 0 || preP.Device != p2.Device || preP.Version == "" || preP.Version != p2.Version {
+			if len(preP.Missing) != 0 || preP.ActiveRules == nil || preP.Device != p2.Device || preP.Version == "" || preP.Version != p2.Version {
 				results[idx] = Result{StepID: s.ID, Status: ChangeApplyFail, Problem: "逐项写前环境或策略已变化：" + describePlanChangesSince(p2, preP), At: time.Now()}
 				stopKind = "fail"
 				persistProgress("写前变更", false, "执行中")
@@ -381,8 +475,19 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 				break
 			}
 
-			werr := writeStepTimeout(ctx, s)
-			res, _, postP := verifyWrittenStep(ctx, dir, s, werr, preP)
+			notifyProgress("写入：" + stepShortLabel(s))
+			if cancelRequested() {
+				stopKind = "cancel"
+				break
+			}
+			writeCtx := context.WithValue(ctx, ruleReadKey{}, preP.rulePaths)
+			if fast {
+				writeCtx = context.WithValue(writeCtx, guardedChangeKey{}, s.After.ID.Name)
+			}
+			werr := writeStepTimeout(writeCtx, s)
+			last := pos == len(span)-1
+			notifyProgress("核对写入结果")
+			res, _, postP := verifyWrittenStep(ctx, s, werr, preP, !last && !stepIsPureTag(execSteps[span[pos+1]]), fast)
 			res.StepID = s.ID
 
 			// 记录该步骤关联规则的标签原值（供标签补偿恢复原关联）。
@@ -412,9 +517,15 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 			results[idx] = res
 			persistProgress("逐步结果", false, "执行中")
 			notifyResult(results[idx])
+			notifyProgress("保存处理结果")
 
-			if isStepFailure(res) || (res.Status == ChangeWrittenNA && len(span) > 1 && s.After != nil && s.After.Enabled && s.After.Action == Block) {
+			if isStepFailure(res) || (res.Status == ChangeWrittenNA && len(span) > 1 && s.After != nil && s.After.Enabled && (s.After.Action == Block || strings.HasPrefix(s.Group, "traffic-"))) {
 				stopKind = "fail"
+				break
+			}
+			if last && len(span) > 1 && postP != nil && verifyCreatedGroup(*postP, execSteps, results, span) {
+				stopKind = "fail"
+				persistProgress("整组复核失败", false, "执行中")
 				break
 			}
 		}
@@ -455,6 +566,7 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 	}
 
 	if len(failedGroup) > 1 && (stopKind == "fail" || (stopKind == "cancel" && partialGroup)) {
+		notifyProgress("核对并撤销本组已写入的修改")
 		onlyIdx := map[int]bool{}
 		for _, i := range failedGroup {
 			onlyIdx[i] = true
@@ -488,7 +600,7 @@ func ExecuteChange(ctx context.Context, dir string, req Request, steps []Step, b
 func completedResultCount(results []Result) int {
 	n := 0
 	for _, r := range results {
-		if r.Problem != "尚未开始" {
+		if r.Status != ChangeNotRun && r.Problem != "尚未开始" {
 			n++
 		}
 	}
@@ -560,6 +672,10 @@ func stepShortLabel(s Step) string {
 	case s.Kind == Settings && s.ProfileAfter != nil:
 		return "配置文件 " + s.ProfileAfter.Name
 	case s.After != nil:
+		if strings.HasPrefix(s.Group, "traffic-") {
+			r := s.After
+			return actionLabel(r.Action) + " " + r.Protocol + " " + r.LocalPort
+		}
 		return "「" + s.After.Name + "」"
 	case s.Before != nil:
 		return "「" + s.Before.Name + "」"
@@ -665,6 +781,11 @@ func adapterRefsCheck(ifaces []string, base, cur Policy) string {
 
 // verifyBeforeOnPolicy 校验执行前目标对象仍是冻结时的原实例与原值。
 func verifyBeforeOnPolicy(p Policy, s Step) string {
+	if s.After != nil && !stepIsPureTag(s) {
+		if _, _, problem := ruleNetworkScope(p, *s.After); problem != "" {
+			return problem
+		}
+	}
 	if stepIsPureTag(s) {
 		if s.Kind == Labels && s.Before == nil && s.After == nil && !s.ChangeTags && s.TagsAfter != nil {
 			return ""
@@ -980,18 +1101,65 @@ func evalTargetState(p Policy, s Step, sameNameBase int) (ruleOK, activeOK, notA
 	return true, false, false, gotRule, nil, "持久值一致，但尚未进入 ActiveStore 活动策略集（等待活动生效）", ""
 }
 
-func verifyWrittenStep(ctx context.Context, dir string, s Step, werr error, before Policy) (Result, bool, *Policy) {
-	ctx, cancel := context.WithTimeout(ctx, execVerifyBudget)
-	defer cancel()
+// 最后一项的完整读数还须覆盖本组已确认的新实例。外部修改或替换的对象
+// 不再归属本次事务，保留现场并提示用户核对。
+func verifyCreatedGroup(p Policy, steps []Step, results []Result, span []int) bool {
+	failed := false
+	for _, idx := range span {
+		s, res := steps[idx], &results[idx]
+		if s.Kind != Create || !res.Verified || res.Rule == nil {
+			continue
+		}
+		ok, active, _, got, _, _, _ := evalTargetState(p, s, -1)
+		if !ok || !active || got == nil || got.Key() != res.Rule.Key() || got.Version != res.Rule.Version {
+			res.Status, res.Verified = ChangePendingRec, false
+			res.Problem = joinNotes(res.Problem, "整组核对时规则已改变或不再适用，已保留现场。")
+			failed = true
+		}
+	}
+	return failed
+}
+
+type guardedChangeKey struct{}
+
+func verifyWrittenStep(ctx context.Context, s Step, werr error, before Policy, intermediate, single bool) (Result, bool, *Policy) {
 	sameNameBase, _ := countRuleNameAndID(before, ptrOrZeroRule(s.Before))
-	deadline := time.Now().Add(execVerifyBudget)
 	var lastRule *Rule
 	var lastProfile *Profile
 	lastDetail := ""
 	var lastP *Policy
 	everPersistentOK := false
 	everReadOK := false
+	// 最后一项只返回已核实的目标，不把定向读数当作完整策略或用于后续写入。
+	if read := changeSystem(ctx).readSingle; single && werr == nil && read != nil {
+		c, stop := context.WithTimeout(ctx, execExactBudget)
+		got, err := read(c, before, s)
+		ok := err == nil && c.Err() == nil && got != nil && got.Active && got.Persistent && got.Writable &&
+			got.Instance != "" && got.Version != "" && got.ID == s.After.ID && ChangeRuleMatchesTarget(*got, *s.After) &&
+			(s.Before == nil || got.Key() == s.Before.Key())
+		stop()
+		if ok {
+			return Result{Written: true, Verified: true, Rule: got, Status: ChangeVerifOK, At: time.Now()}, true, nil
+		}
+	}
+	// 只在下一项必定全量复核时走精确路径。标签、异常返回、组末和
+	// 证据不完整的对象统一使用完整策略，不以写接口返回值判成功。
+	if intermediate && werr == nil && s.Kind == Create && s.After != nil && s.After.Enabled && !stepWantsTags(s) {
+		c, stop := context.WithTimeout(ctx, execExactBudget)
+		p, err := changeSystem(c).created(c, before, *s.After)
+		ready := err == nil && c.Err() == nil && p.Device == before.Device && p.Version != "" && len(p.Missing) == 0
+		stop()
+		if ready {
+			if ok, active, _, got, _, _, _ := evalTargetState(p, s, sameNameBase); ok && active {
+				return Result{Written: true, Verified: true, Rule: got, Status: ChangeVerifOK, At: time.Now()}, true, &p
+			}
+		}
+	}
 
+	// 不让按键查询占用全量回读的时间预算。
+	ctx, cancel := context.WithTimeout(ctx, execVerifyBudget)
+	defer cancel()
+	deadline := time.Now().Add(execVerifyBudget)
 	for {
 		remain := time.Until(deadline)
 		if remain <= 0 {
@@ -1000,6 +1168,9 @@ func verifyWrittenStep(ctx context.Context, dir string, s Step, werr error, befo
 		// 一次完整策略读取可使用剩余预算；避免在同一 10 秒窗口内
 		// 提前取消较大的规则集，再从头枚举同一批数据。
 		p, rerr := readPolicyFresh(ctx, remain)
+		if rerr == nil && (p.Device != before.Device || p.Version == "" || len(p.Missing) != 0 || p.ActiveRules == nil) {
+			rerr = fmt.Errorf("设备身份变化或完整策略缺失")
+		}
 		if rerr != nil {
 			lastDetail = "回读策略失败：" + rerr.Error()
 			if !sleepPoll(ctx, execPollInterval) {
@@ -1044,6 +1215,11 @@ func verifyWrittenStep(ctx context.Context, dir string, s Step, werr error, befo
 		}
 		if ruleOK && notApp {
 			return Result{Written: true, Verified: false, Rule: lastRule, Profile: lastProfile, Status: ChangeWrittenNA, Problem: naReason + "（持久值已与目标一致）", At: time.Now()}, true, lastP
+		}
+		// 明确拒绝且完整读数确认原版本未变，无需为未接受的写入轮询。
+		// 超时、状态不明或已部分写入仍走原有验证流程。
+		if single && !ruleOK && !everPersistentOK && errors.Is(werr, errWriteAccessDenied) && p.Version == before.Version {
+			break
 		}
 		if !sleepPoll(ctx, execPollInterval) {
 			break
@@ -1280,10 +1456,10 @@ func compensateCompleted(ctx context.Context, dir string, admin bool, steps []St
 		switch s.Kind {
 		case Settings:
 			if s.ProfileBefore == nil || res.Profile == nil {
-				res.Status, res.Problem = ChangePendingRec, "待恢复：缺少配置文件原值或写后读数"
+				res.Status, res.Problem = ChangePendingRec, joinNotes(res.Problem, "待恢复：缺少配置文件原值或写后读数")
 			} else if live := profileByName(p, res.Profile.Name); live == nil || !live.Writable ||
 				live.Version != res.Profile.Version || !profileSameTarget(*live, *res.Profile) {
-				res.Status, res.Problem = ChangePendingRec, "待恢复：配置文件归属、权限或内容发生变化"
+				res.Status, res.Problem = ChangePendingRec, joinNotes(res.Problem, "待恢复：配置文件归属、权限或内容发生变化")
 			} else {
 				rev := Step{Kind: Settings, ProfileBefore: live, ProfileAfter: s.ProfileBefore}
 				compensateVerifyLoop(ctx, dir, rev, writeStepTimeout(ctx, rev), res)
@@ -1295,7 +1471,7 @@ func compensateCompleted(ctx context.Context, dir string, admin bool, steps []St
 			if cur == nil {
 				if _, reused := findRuleByID(p, s.After.ID); reused {
 					res.Status = ChangePendingRec
-					res.Problem = "待恢复：原生标识被复用，保留现有对象"
+					res.Problem = joinNotes(res.Problem, "待恢复：原生标识被复用，保留现有对象")
 					notify(*res)
 					continue
 				}
@@ -1320,10 +1496,10 @@ func compensateCompleted(ctx context.Context, dir string, admin bool, steps []St
 			}
 			bc := *cur
 			cmpStep := Step{ID: "cmp-" + randomHexSuffix(3), Kind: Delete, Before: &bc, After: nil, Reason: "失败补偿：删除本次新建实例"}
-			werr := writeStepTimeout(ctx, cmpStep)
+			werr := writeStepTimeout(context.WithValue(ctx, ruleReadKey{}, p.rulePaths), cmpStep)
 			compensateVerifyLoop(ctx, dir, cmpStep, werr, res)
 			if res.Compensated {
-				res.Problem = "已按归属反向补偿删除，回读确认回到原先不存在"
+				res.Problem = joinNotes(res.Problem, "已撤销新增规则，回读确认已删除。")
 			}
 			persist("新建补偿结果", false, "执行中")
 			notify(*res)
@@ -1355,7 +1531,7 @@ func compensateCompleted(ctx context.Context, dir string, admin bool, steps []St
 			werr := writeStepTimeout(ctx, cmpStep)
 			compensateVerifyLoop(ctx, dir, cmpStep, werr, res)
 			if res.Compensated {
-				res.Problem = "已按写后值归属补偿恢复原字段与启停，并回读核对一致"
+				res.Problem = joinNotes(res.Problem, "已恢复原规则和启停状态，回读一致。")
 			}
 			persist("字段补偿结果", false, "执行中")
 			notify(*res)
@@ -1383,7 +1559,7 @@ func compensateCompleted(ctx context.Context, dir string, admin bool, steps []St
 			werr := writeStepTimeout(ctx, cmpStep)
 			compensateVerifyLoop(ctx, dir, cmpStep, werr, res)
 			if res.Compensated {
-				res.Problem = "已按快照原值补偿重建规则并回读一致"
+				res.Problem = joinNotes(res.Problem, "已按快照恢复原规则，回读一致。")
 			}
 			// 补偿重建成功后按新回读实例身份恢复原标签。
 			if res.Compensated && res.Rule != nil {
@@ -1444,7 +1620,9 @@ func compensateVerifyLoop(ctx context.Context, dir string, cmpStep Step, werr er
 			break
 		}
 		p, err := readPolicyFresh(ctx, remain)
-		if err == nil {
+		if err == nil && p.Version != "" && len(p.Missing) == 0 && p.ActiveRules != nil &&
+			(cmpStep.Before == nil || cmpStep.Before.ID.Device == p.Device) &&
+			(cmpStep.After == nil || cmpStep.After.ID.Device == p.Device) {
 			ruleOK, activeOK, _, gr, gp, _, _ := evalTargetState(p, cmpStep, sameName)
 			if ruleOK && activeOK {
 				res.Compensated = true
@@ -1454,7 +1632,7 @@ func compensateVerifyLoop(ctx context.Context, dir string, cmpStep Step, werr er
 				res.Rule = gr
 				res.Profile = gp
 				if werr != nil {
-					res.Problem = "补偿接口曾返回超时/错误，回读已确认补偿结果"
+					res.Problem = joinNotes(res.Problem, "撤销时接口返回异常，回读已确认恢复。")
 				}
 				res.At = time.Now()
 				return
@@ -1474,7 +1652,7 @@ func compensateVerifyLoop(ctx context.Context, dir string, cmpStep Step, werr er
 	if werr != nil {
 		msg = "补偿接口返回 " + werr.Error() + "；" + msg
 	}
-	res.Problem = msg
+	res.Problem = joinNotes(res.Problem, msg)
 	res.At = time.Now()
 }
 
@@ -1560,7 +1738,7 @@ func verifyOutstandingCompleted(ctx context.Context, dir string, steps []Step, r
 			}
 			continue
 		}
-		if !res.Written || res.Status == ChangeVerifTO {
+		if !res.Written || res.Verified || res.Status == ChangeVerifTO {
 			continue
 		}
 		p, err := readPolicyFresh(ctx, 15*time.Second)
@@ -1586,7 +1764,7 @@ func verifyOutstandingCompleted(ctx context.Context, dir string, steps []Step, r
 			res.Written = true
 			res.Verified = false
 			res.Status = ChangeWrittenNA
-			res.Problem = naReason + "（完成后重新读取核实）"
+			res.Problem = joinNotes(res.Problem, naReason+"（完成后重新读取核实）")
 		} else {
 			res.Verified = false
 		}

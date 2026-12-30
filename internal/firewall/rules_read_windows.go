@@ -64,6 +64,10 @@ type rulesFilterSnapshot struct {
 	security  rulesFilterMaps
 }
 
+func (fs *rulesFilterSnapshot) category(index int) *rulesFilterMaps {
+	return []*rulesFilterMaps{&fs.port, &fs.addr, &fs.app, &fs.iface, &fs.ifaceType, &fs.service, &fs.security}[index]
+}
+
 type rulesRawRuleProps struct {
 	instanceID      string
 	installDate     string
@@ -93,6 +97,7 @@ type rulesRawRuleProps struct {
 
 type rulesStoreSnapshot struct {
 	store          string
+	pathPrefix     string
 	rules          []rulesRawRuleProps
 	altToCanonical map[string]string // InstanceID 或 PolicyRuleName -> nativeID
 	filters        rulesFilterSnapshot
@@ -112,6 +117,38 @@ var rulesFilterCategorySpecs = []rulesFilterCategorySpec{
 	{"interfaceType", "MSFT_NetInterfaceTypeFilter", "MSFT_NetFirewallRuleFilterByInterfaceType"},
 	{"service", "MSFT_NetServiceFilter", "MSFT_NetFirewallRuleFilterByService"},
 	{"security", "MSFT_NetNetworkLayerSecurityFilter", "MSFT_NetFirewallRuleFilterBySecurity"},
+}
+
+type rulesProfileResult struct {
+	profiles []Profile
+	ads      []Adapter
+	networks rulesConnectionProfiles
+	gaps     []string
+	err      error
+}
+
+func rulesProfileBatch(ctx context.Context, adapters []Adapter) <-chan rulesProfileResult {
+	profiles := make(chan rulesProfileResult, 1)
+	go func() {
+		r := rulesProfileResult{ads: append([]Adapter(nil), adapters...)}
+		r.err = rulesCOMTask(ctx, func() error {
+			s, err := rulesOpenWmiSession()
+			if err != nil {
+				return err
+			}
+			defer s.close()
+			pol, err := rulesCoCreate(&rulesCLSIDFwPolicy2, &rulesIIDFwPolicy2)
+			if err != nil {
+				return err
+			}
+			defer rulesComRelease(pol)
+			r.profiles = rulesReadProfiles(ctx, s, pol, r.ads, &r.gaps)
+			r.networks, err = rulesReadConnectionProfiles(ctx, s)
+			return err
+		}, true)
+		profiles <- r
+	}()
+	return profiles
 }
 
 // ReadPolicy 读取 PersistentStore 与 ActiveStore 规则、全部关联筛选器、配置文件与网卡。
@@ -138,7 +175,6 @@ func ReadPolicyProgress(ctx context.Context, publish func(Policy)) (Policy, erro
 		err    error
 	}
 	catalog := make(chan catalogResult, 1)
-	activePorts := make(chan []Rule, 1)
 	var quick catalogResult
 	var catalogCtx context.Context
 	if publish != nil {
@@ -149,20 +185,32 @@ func ReadPolicyProgress(ctx context.Context, publish func(Policy)) (Policy, erro
 			q, err := rulesQuickCatalog(catalogCtx, p.Device)
 			catalog <- catalogResult{q, err}
 		}()
-		go func() {
-			rules, err := nativeListenerRules(catalogCtx)
-			if err != nil {
-				// 接口缺失、访问受限或布局不兼容时只显示候选，等全量 WMI。
-				rules = nil
-			}
-			activePorts <- rules
-		}()
 	}
+	// 初次读取与端口页共享一份原生活动条件，不重复枚举。
+	type baseline struct {
+		guard  string
+		active []Rule
+	}
+	baselineCh := make(chan baseline, 1)
+	go func() {
+		key, active := rulesChangeGuard(ctx)
+		baselineCh <- baseline{key, active}
+	}()
 	adapters, adErr := rulesReadAdapters()
 	if adErr != nil {
 		p.Missing = append(p.Missing, "网卡读取失败："+adErr.Error())
 	}
 	p.Adapters = adapters
+	var guard string
+	var initialActive []Rule
+	select {
+	case <-ctx.Done():
+		return Policy{}, ctx.Err()
+	case early := <-baselineCh:
+		guard, initialActive = early.guard, early.active
+	case <-time.After(450 * time.Millisecond):
+		// 快速采样迟到时继续完整读取，本轮不复用策略。
+	}
 	type indexResult struct {
 		store string
 		snap  rulesStoreSnapshot
@@ -188,33 +236,7 @@ func ReadPolicyProgress(ctx context.Context, publish func(Policy)) (Policy, erro
 			indexes <- result
 		}()
 	}
-	type profileResult struct {
-		profiles []Profile
-		ads      []Adapter
-		networks rulesConnectionProfiles
-		gaps     []string
-		err      error
-	}
-	profiles := make(chan profileResult, 1)
-	go func() {
-		r := profileResult{ads: append([]Adapter(nil), adapters...)}
-		r.err = rulesCOMTask(ctx, func() error {
-			s, err := rulesOpenWmiSession()
-			if err != nil {
-				return err
-			}
-			defer s.close()
-			pol, err := rulesCoCreate(&rulesCLSIDFwPolicy2, &rulesIIDFwPolicy2)
-			if err != nil {
-				return err
-			}
-			defer rulesComRelease(pol)
-			r.profiles = rulesReadProfiles(ctx, s, pol, r.ads, &r.gaps)
-			r.networks, err = rulesReadConnectionProfiles(ctx, s)
-			return err
-		}, true)
-		profiles <- r
-	}()
+	profiles := rulesProfileBatch(ctx, adapters)
 	// 大表查询与首屏读取互不等待。快速路径超时不重启 WMI 任务。
 	var networkList map[string][]string
 	var networkErr error
@@ -244,21 +266,8 @@ func ReadPolicyProgress(ctx context.Context, publish func(Policy)) (Policy, erro
 			if adErr == nil && profileErr == nil && catalogProfilesReady(ps) {
 				quick.policy.Profiles, quick.policy.Adapters = ps, ads
 			}
-			// 不为等待原生入口而推迟已经可用的浏览目录。
-			published := false
-			select {
-			case quick.policy.listenerRules = <-activePorts:
-			default:
-				publish(quick.policy)
-				published = true
-				select {
-				case <-catalogCtx.Done():
-				case quick.policy.listenerRules = <-activePorts:
-				}
-			}
-			if ctx.Err() == nil && (!published || quick.policy.HasListenerPolicy()) {
-				publish(quick.policy)
-			}
+			quick.policy.listenerRules = initialActive
+			publish(quick.policy)
 		}
 	}
 	var pers, act rulesStoreSnapshot
@@ -327,6 +336,7 @@ func ReadPolicyProgress(ctx context.Context, publish func(Policy)) (Policy, erro
 	case result := <-ready:
 		p.Missing = append(p.Missing, result.gaps...)
 		p.Rules, p.ActiveRules = rulesMergeStores(p.Device, result.pers, result.act, p.Adapters)
+		p.rulePaths = rulePathPrefixes{persistent: result.pers.pathPrefix, active: result.act.pathPrefix}
 		if result.act.store == "" {
 			// 区分未读到生效存储与已读取的空规则集，禁止按空集推导默认策略。
 			p.ActiveRules = nil
@@ -337,6 +347,11 @@ func ReadPolicyProgress(ctx context.Context, publish func(Policy)) (Policy, erro
 	sort.Slice(p.ActiveRules, func(i, j int) bool { return p.ActiveRules[i].ID.Key() < p.ActiveRules[j].ID.Key() })
 	p.At = time.Now()
 	p.Version = rulesPolicyVersion(p)
+	if guard != "" && len(p.Missing) == 0 && p.ActiveRules != nil {
+		if end, _ := rulesChangeGuard(ctx); end == guard {
+			p.singleGuard = guard
+		}
+	}
 	return p, nil
 }
 
@@ -461,6 +476,12 @@ func rulesReadStoreIndex(ctx context.Context, s *rulesWmiSession, store string, 
 		props, err := rulesReadRuleProps(obj)
 		if err != nil {
 			return err
+		}
+		if len(snap.rules) < 8 && props.instanceID != "" && props.policyRuleName == "" {
+			key, _, readErr := rulesObjStr(obj, "CreationClassName")
+			if prefix, ok := strings.CutSuffix(key, props.instanceID); readErr == nil && ok && prefix != "" {
+				snap.pathPrefix = prefix
+			}
 		}
 		snap.rules = append(snap.rules, props)
 		return nil
@@ -624,8 +645,7 @@ func rulesPrefetchFilters(ctx context.Context, stores ...string) func(*[]string,
 			if snap == nil || len(snap.rules) == 0 {
 				continue
 			}
-			fs := &snap.filters
-			dst := []*rulesFilterMaps{&fs.port, &fs.addr, &fs.app, &fs.iface, &fs.ifaceType, &fs.service, &fs.security}[b.index]
+			dst := snap.filters.category(b.index)
 			spec := rulesFilterCategorySpecs[b.index]
 			if b.err == nil {
 				if joined, ok := rulesJoinInstances(b.items, snap.altToCanonical); ok {

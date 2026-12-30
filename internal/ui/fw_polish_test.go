@@ -17,7 +17,7 @@ import (
 
 func polishFixture(t *testing.T, tab int) *App {
 	a := qaViewNewApp(t)
-	a.version = "0.2.1"
+	a.version = "0.2.2"
 	a.fw.tab = tab
 	a.fw.view = nil
 	a.fw.policy.Adapters = a.fw.policy.Adapters[:2]

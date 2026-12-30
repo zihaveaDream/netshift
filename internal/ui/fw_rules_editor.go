@@ -1155,7 +1155,17 @@ func (a *App) fwEditorComputeValidation(ed *fwRuleEditorState) {
 		ed.previewWarns = append(ed.previewWarns, "用户明确选择按整个程序应用：可能覆盖同一路径程序的其他服务、端口和现有规则")
 	}
 	if ed.riskScope != "" && ed.riskAck {
-		ed.previewWarns = append(ed.previewWarns, "用户已确认扩大到当前限制之外的作用范围")
+		warning := "这条规则将适用于更多设备、端口或程序。请核对变更前后的差异。"
+		if original := ed.seeds[0].before; original != nil && dr.Direction == fw.Inbound && dr.Action == fw.Allow &&
+			dr.Enabled && original.RemoteAddr != dr.RemoteAddr && len(ed.previewSteps) == 1 {
+			other := *dr
+			other.RemoteAddr = original.RemoteAddr
+			if fw.ChangeSameConditions(*original, other) {
+				warning = "允许的来源将从 " + fwRuleAnyText(original.RemoteAddr, "所有设备") + " 改为 " +
+					fwRuleAnyText(dr.RemoteAddr, "所有设备") + "。其他设备也可能访问。"
+			}
+		}
+		ed.previewWarns = append(ed.previewWarns, warning)
 	}
 }
 

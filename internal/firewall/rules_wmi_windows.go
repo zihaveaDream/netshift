@@ -454,6 +454,11 @@ func (s *rulesWmiSession) enumEach(ctx context.Context, className string, wctx u
 	if int32(hr) < 0 || enum == nil {
 		return rulesHResultErr("枚举类 "+className, hr)
 	}
+	return rulesEachObject(ctx, className, enum, fn)
+}
+
+// 接管枚举器，统一处理取消、批量释放及提供器错误。
+func rulesEachObject(ctx context.Context, className string, enum unsafe.Pointer, fn func(obj unsafe.Pointer) error) error {
 	defer rulesComRelease(enum)
 	rulesSetProxyBlanket(enum)
 
@@ -531,6 +536,9 @@ func (s *rulesWmiSession) putInstance(obj unsafe.Pointer, flags int, wctx unsafe
 	// IWbemServices::PutInstance (vtable 14)
 	hr := rulesComCall(s.svc, 14, uintptr(obj), uintptr(uint32(flags)), uintptr(wctx), 0)
 	if int32(hr) < 0 {
+		if uint32(hr) == 0x80070005 || uint32(hr) == 0x80041003 {
+			return fmt.Errorf("%w：%w", errWriteAccessDenied, rulesHResultErr("PutInstance", hr))
+		}
 		return rulesHResultErr("PutInstance", hr)
 	}
 	return nil

@@ -400,7 +400,9 @@ func TestFWAcceptTrafficAC45GuestAddressAndNICChanges(t *testing.T) {
 		if c == nil {
 			t.Fatal("观测源地址不在目标允许范围时未产生来宾地址风险冲突")
 		}
-		if !strings.Contains(c.Detail, "旧地址可能继续获准、新地址尚未获准") || !strings.Contains(c.Detail, "禁止据此自动改为整个子网或替换来源") {
+		if !strings.Contains(c.Detail, "旧地址可能继续获准，新地址仍可能受限") ||
+			!strings.Contains(c.Detail, obs.RemoteAddr) || !strings.Contains(c.Detail, target.RemoteAddr) ||
+			len(c.Options) == 0 || !strings.Contains(c.Options[0].Description, "不自动替换 IP 或扩大到整个网段") {
 			t.Fatalf("风险详情未提示旧地址风险与禁止扩大范围: %s", c.Detail)
 		}
 		for _, opt := range c.Options {
@@ -443,7 +445,7 @@ func TestFWAcceptTrafficAC45GuestAddressAndNICChanges(t *testing.T) {
 		}
 		plan := mkPlan([]fw.Flow{obsOtherIf}, nil)
 		c := findGuestConflict(plan)
-		if c == nil || !strings.Contains(c.Detail, "同名换卡") || !strings.Contains(c.Detail, "当前条件不足以唯一识别指定来宾") {
+		if c == nil || !strings.Contains(c.Detail, "同名换卡") || !strings.Contains(c.Detail, "当前无法确认来源设备") {
 			t.Fatalf("入接口不一致未提示同名换卡/不足以唯一识别来宾: %+v", c)
 		}
 

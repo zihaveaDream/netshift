@@ -451,7 +451,7 @@ func buildRuleBaseItem(ctx context.Context, wi *planWorkItem, item *ChangePlanIt
 		item.Target = ChangeDescribeRule(*base.After)
 		item.Origin = "NetShift"
 		if strings.TrimSpace(base.After.Name) != "" {
-			item.Object = "新建「" + strings.TrimSpace(base.After.Name) + "」（独立内部标识）"
+			item.Object = "新建「" + strings.TrimSpace(base.After.Name) + "」"
 		} else {
 			item.Object = "新建防火墙规则"
 		}
@@ -585,7 +585,8 @@ func findIdenticalRule(p Policy, target Rule, enabledOnly bool) (Rule, bool) {
 		if !enabledOnly && r.Enabled {
 			continue
 		}
-		if r.Name == target.Name && ChangeSameConditions(r, target) {
+		if r.Name == target.Name && r.Extra["Package"] == target.Extra["Package"] &&
+			len(r.Missing) == 0 && r.Extra["UnsupportedConditions"] == "" && ChangeSameConditions(r, target) {
 			return r, true
 		}
 	}
@@ -705,67 +706,27 @@ func ruleWiderThan(r, target Rule) bool {
 	return wider
 }
 
-func wideRulesExtraScopeText(wideRules []Rule, target Rule, p Policy) string {
-	otherPortsSet := map[string]bool{}
-	otherIfaces := map[string]bool{}
-	anyIfaceAll := false
-	hasIPv6 := false
-	for _, w := range wideRules {
-		if wb, e1 := portRangesOf(w.LocalPort); e1 == nil {
-			if tb, e2 := portRangesOf(target.LocalPort); e2 == nil {
-				if rem := portRangesText(subtractPortRangeList(wb, tb)); rem != "" {
-					otherPortsSet[rem] = true
-				}
-			}
+func wideRulesExtraScopeText(rules []Rule, target Rule, _ Policy) string {
+	writable, packaged := 0, 0
+	for _, r := range rules {
+		if r.Writable {
+			writable++
 		}
-		if isAnyInterfaces(w.Interfaces) {
-			anyIfaceAll = true
-		} else {
-			for _, g := range w.Interfaces {
-				if !isAnyInterfaces(target.Interfaces) && listHasFold(target.Interfaces, g, true) {
-					continue
-				}
-				name := g
-				for _, ad := range p.Adapters {
-					if normGUID(ad.GUID) == normGUID(g) && ad.Name != "" {
-						name = ad.Name
-						break
-					}
-				}
-				otherIfaces[name] = true
-			}
-		}
-		if !anyValue(w.RemoteAddr) {
-			if _, v6, err := SplitAddresses(w.RemoteAddr); err == nil && v6 != "" {
-				hasIPv6 = true
-			}
-		} else {
-			hasIPv6 = true
+		if r.Extra["Package"] != "" {
+			packaged++
 		}
 	}
-	var parts []string
-	if len(otherPortsSet) > 0 {
-		var list []string
-		for k := range otherPortsSet {
-			list = append(list, k)
-		}
-		slices.Sort(list)
-		parts = append(parts, "宽规则还覆盖其他本地端口（收窄/拆分将原样保留，整条停用会波及）："+strings.Join(limitStrings(list, 5), ", "))
+	if packaged == len(rules) {
+		return "这些规则只适用于特定应用，尚未确认是否与当前程序有关。"
 	}
-	if anyIfaceAll {
-		parts = append(parts, "宽规则作用于全部接口，除目标接口外还覆盖其他适用接口上的访问路径")
-	} else if len(otherIfaces) > 0 {
-		var names []string
-		for k := range otherIfaces {
-			names = append(names, k)
-		}
-		slices.Sort(names)
-		parts = append(parts, "宽规则还覆盖未选接口："+strings.Join(limitStrings(names, 8), "、")+"（方案 A/B 保留未选接口原行为）")
+	detail := "只修改这条规则，其他设备仍可能通过已有规则访问。"
+	if target.Direction == Outbound {
+		detail = "只修改这条规则，程序仍可能通过已有规则访问其他地址。"
 	}
-	if hasIPv6 {
-		parts = append(parts, "宽规则同样可能覆盖 IPv6 入站路径（方案 A 补集同时封住非目标 IPv6 来源，方案 B 按目标地址族/接口范围收窄）")
+	if writable < len(rules) {
+		detail += fmt.Sprintf("其中 %d 条规则受保护。", len(rules)-writable)
 	}
-	return strings.Join(parts, "；")
+	return detail
 }
 
 func subtractAddressRangesForSimple(base, minus string) (string, bool, error) {
@@ -797,57 +758,33 @@ func blockNarrowBatchValid(blockRules []Rule, target Rule, p Policy) (bool, stri
 }
 
 func buildWideAllowOptions(wideRules []Rule, target Rule, p Policy, allowKeep bool) []ChangeOption {
-	narrowOK := true
+	writable := 0
 	narrowWhy := ""
 	for _, w := range wideRules {
 		if !w.Writable {
-			narrowOK = false
-			narrowWhy = "包含不可写/受管宽规则「" + w.Name + "」，只能对可写项处理或保留"
-			break
+			narrowWhy = "部分规则受保护，不能一起调整。"
+			continue
 		}
+		writable++
 		if _, _, err := wideAllowReplacement(w, target, p); err != nil {
-			narrowOK = false
-			narrowWhy = err.Error()
-			break
+			narrowWhy = "调整现有规则会影响其他访问权限。"
 		}
 	}
 	cbOK, cbWhy := complementDraftsValid(target)
+	keepText := "只修改当前规则，保留其他规则"
+	if target.ID.Name == "" || !target.Persistent {
+		keepText = "保留其他规则"
+	}
 	var opts []ChangeOption
-	opts = append(opts, ChangeOption{ID: "narrow", Label: "缩窄/无损拆分可写宽规则（保留无关端口）", Description: "原规则的其他端口部分保留原条件与实例，拆分新实例按预览映射标签；全部步骤成组执行。", Disabled: !narrowOK, Reason: narrowWhy})
-	opts = append(opts, ChangeOption{ID: "disable", Label: "停用上述可写宽规则", Description: "若宽规则还包含其他端口，停用将同时影响那些端口，请在影响列核对。"})
-	opts = append(opts, ChangeOption{ID: "block_complement", Label: "不改原宽规则，新增目标之外的补集阻止", Description: "利用阻止优先压制宽允许对其他来源的开放；补集排除目标来源与本机回环，仅作用于目标接口。", Disabled: !cbOK, Reason: cbWhy})
 	if allowKeep {
-		opts = append(opts, ChangeOption{ID: "keep", Label: "保留宽规则，仅叠加窄允许", Description: "其他来源仍可能通过宽规则访问，预览与结果明确保留此剩余风险。"})
+		opts = append(opts, ChangeOption{ID: "keep", Label: keepText, Description: "其他设备仍可能通过已有规则访问。"})
 	}
+	if writable > 0 {
+		opts = append(opts, ChangeOption{ID: "narrow", Label: "调整其他规则的允许范围", Description: "保留其他端口的权限。", Disabled: narrowWhy != "", Reason: narrowWhy})
+	}
+	opts = append(opts, ChangeOption{ID: "block_complement", Label: "新增规则阻止其他来源访问", Description: "保留已有规则，阻止指定范围以外的来源。", Disabled: !cbOK, Reason: cbWhy})
+	opts = append(opts, ChangeOption{ID: "disable", Label: "停用可修改的规则（可能影响其他端口）", Description: fmt.Sprintf("将停用 %d 条规则。这些规则允许的其他连接也可能中断。", writable), Disabled: writable == 0, Reason: "这些规则均受保护，没有可停用的规则。"})
 	return opts
-}
-
-func appendUniqueRules(dst []Rule, add ...Rule) []Rule {
-	for _, r := range add {
-		dup := false
-		for _, d := range dst {
-			if d.Key() == r.Key() && r.Key() != "" {
-				dup = true
-				break
-			}
-			if d.ID.Name != "" && d.ID.Name == r.ID.Name {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			dst = append(dst, r)
-		}
-	}
-	return dst
-}
-
-func ruleNamesSummary(rules []Rule) string {
-	var names []string
-	for _, r := range rules {
-		names = append(names, "「"+r.Name+"」("+shortRuleID(r)+"，端口 "+nonEmptyRuleText(r.LocalPort)+")")
-	}
-	return strings.Join(limitStrings(names, 8), "；")
 }
 
 func findConflictByID(conflicts []ChangeConflict, id string) *ChangeConflict {

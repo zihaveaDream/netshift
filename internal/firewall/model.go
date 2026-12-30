@@ -3,6 +3,7 @@ package firewall
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,9 +134,16 @@ type Policy struct {
 	// 首次目录附带的本机生效入站条件，仅供端口页使用。不会序列化，
 	// 不填充公共 ActiveRules，也不产生编辑、备份、标签所需的策略版本。
 	listenerRules []Rule
-	// 网卡的只读网络核对结果。仅供端口解释使用，不写回接口归属或快照。
+	// 仅用于端口解释和当前变更会话，不写回接口归属或持久快照。
 	listenerNetworks map[string]listenerNetwork
+	// 仅本轮完整读取所得的 WMI 对象键布局，不作为权限或实例归属证据。
+	rulePaths rulePathPrefixes
+	// 完整读取前后均稳定的变更依据。普通快照不携带，无法复用时重新全量读取。
+	singleGuard string
 }
+
+type rulePathPrefixes struct{ persistent, active string }
+type ruleReadKey struct{}
 
 type Tag struct {
 	Name, Color string
@@ -167,5 +175,47 @@ func Clone[T any](v T) (T, error) {
 		return copy, err
 	}
 	err = json.Unmarshal(raw, &copy)
+	// 请求的进程包身份仅在当前会话内传递，不写入历史。
+	if err == nil {
+		if dst, ok := any(&copy).(*Request); ok {
+			for i, f := range any(v).(Request).Origin {
+				dst.Origin[i].Process.unpackaged = f.Process.unpackaged
+			}
+		}
+	}
 	return copy, err
+}
+
+// FreezeForChange 只为同次预览与执行复制策略，普通快照仍由 Clone 隔离临时证据。
+// 策略复制不经 JSON；未就绪的活动集保留 nil，区别于已确认的空集。
+func (p Policy) FreezeForChange() Policy {
+	out := p
+	out.listenerRules = nil
+	out.Missing = slices.Clone(p.Missing)
+	out.Adapters = slices.Clone(p.Adapters)
+	for i, ad := range out.Adapters {
+		out.Adapters[i].Addresses = slices.Clone(ad.Addresses)
+		out.Adapters[i].Profiles = slices.Clone(ad.Profiles)
+	}
+	out.Profiles = slices.Clone(p.Profiles)
+	for i, pr := range out.Profiles {
+		out.Profiles[i] = CloneProfile(pr)
+	}
+	out.Rules = slices.Clone(p.Rules)
+	out.ActiveRules = slices.Clone(p.ActiveRules)
+	for _, list := range [][]Rule{out.Rules, out.ActiveRules} {
+		for i := range list {
+			list[i] = CloneRule(list[i])
+		}
+	}
+	if p.Version != "" && p.listenerNetworks != nil {
+		out.listenerNetworks = make(map[string]listenerNetwork, len(p.listenerNetworks))
+		for id, scope := range p.listenerNetworks {
+			scope.names = slices.Clone(scope.names)
+			out.listenerNetworks[id] = scope
+		}
+	} else {
+		out.listenerNetworks = nil
+	}
+	return out
 }

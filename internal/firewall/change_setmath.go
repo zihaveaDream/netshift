@@ -593,19 +593,23 @@ func complementBlockDrafts(target Rule) ([]Rule, error) {
 	}
 
 	// IPv4 补集：0.0.0.0/0 扣除目标 IPv4 来源与回环。
+	v4Local, v6Local, err := SplitAddresses(target.LocalAddr)
+	if !anyValue(target.LocalAddr) && err != nil {
+		return nil, err
+	}
 	v4Text, err := familyComplementText(target.RemoteAddr, IPv4, 48)
 	if err != nil {
 		return nil, err
 	}
-	if v4Text != "" {
+	if v4Text != "" && (anyValue(target.LocalAddr) || v4Local != "") {
 		mk(target.Protocol, localAddrForFamily(target.LocalAddr, IPv4), v4Text)
 	}
-	// IPv6 补集：::/0 扣除目标 IPv6 来源与回环（即使目标只写了 IPv4，也封住 IPv6 旁路）。
+	// 另一族的实际监听由快捷配置单列，禁止把缺失的本地绑定推成任意地址。
 	v6Text, err := familyComplementText(target.RemoteAddr, IPv6, 48)
 	if err != nil {
 		return nil, err
 	}
-	if v6Text != "" {
+	if v6Text != "" && (anyValue(target.LocalAddr) || v6Local != "") {
 		proto := target.Protocol
 		if normProto(target.Protocol) == ICMPv4 {
 			proto = ICMPv6

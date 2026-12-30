@@ -212,6 +212,10 @@ func collectTrafficSockets(ctx context.Context, directions bool) ([]TrafficSocke
 }
 
 func readTrafficTables(ctx context.Context, tcpTable uint32, directions bool, adapters []Adapter, adErr error) ([]TrafficSocketObservation, error) {
+	return readTrafficTablesForPID(ctx, tcpTable, directions, adapters, adErr, 0)
+}
+
+func readTrafficTablesForPID(ctx context.Context, tcpTable uint32, directions bool, adapters []Adapter, adErr error, onlyPID uint32) ([]TrafficSocketObservation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -413,6 +417,9 @@ func readTrafficTables(ctx context.Context, tcpTable uint32, directions bool, ad
 	now := time.Now()
 	out := make([]TrafficSocketObservation, 0, len(raws))
 	for _, r := range raws {
+		if onlyPID != 0 && r.pid != onlyPID {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
@@ -457,6 +464,8 @@ func readTrafficTables(ctx context.Context, tcpTable uint32, directions bool, ad
 		if r.proto == TCP {
 			stateText = TrafficTCPStateText(r.state)
 			if r.localOnly {
+				// 监听行的远端列是占位值，不是来源设备。
+				f.RemoteAddr, f.RemotePort = "", 0
 				f.Evidence = "IP Helper TCP 监听套接字"
 			} else {
 				f.Direction, f.Evidence = r.direction, r.evidence
@@ -875,7 +884,12 @@ func recheckFlowImpl(ctx context.Context, f Flow) error {
 		fam = trafficFamilyOfIP(f.LocalAddr)
 	}
 	targetFamily = fam
-	obs, snapErr := collectTrafficSockets(ctx, false)
+	table := uint32(trafficTCPAll)
+	if f.Protocol == TCP && f.RemotePort == 0 {
+		table = trafficTCPListeners
+	}
+	// 已持有明确的进程身份，只复核该进程的套接字；接口另按 GUID 核对。
+	obs, snapErr := readTrafficTablesForPID(ctx, table, false, nil, nil, p.PID)
 	if pe := (*TrafficPartialError)(nil); errors.As(snapErr, &pe) {
 		// 若本次目标协议+地址族所在表读取失败，不能确认端点仍然存在。
 		for _, label := range pe.Missing {

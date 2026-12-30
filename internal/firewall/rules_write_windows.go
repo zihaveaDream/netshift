@@ -429,11 +429,6 @@ func rulesFindAssociatedFilters(ctx context.Context, sess *rulesWmiSession, spec
 	return found, nil
 }
 
-func rulesEscapeRefValue(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	return strings.ReplaceAll(s, `"`, `\"`)
-}
-
 func (sess *rulesWmiSession) findFilterInstanceByKey(ctx context.Context, className, filterName string, wctx unsafe.Pointer) (obj unsafe.Pointer, fullPath, relPath string, err error) {
 	var found unsafe.Pointer
 	var fFull, fRel string
@@ -495,12 +490,24 @@ func (sess *rulesWmiSession) findRuleRelPathsByNativeID(ctx context.Context, tar
 }
 
 type rulesLiveStoreView struct {
-	byID       map[string][]Rule
-	idToRel    map[string][]string
-	sameNameCt map[string]int
+	byID    map[string][]Rule
+	idToRel map[string][]string
 }
 
-func rulesLoadLivePersistentView(ctx context.Context, sess *rulesWmiSession) (*rulesLiveStoreView, error) {
+func rulesLoadLivePersistentView(ctx context.Context, sess *rulesWmiSession, targetID string) (*rulesLiveStoreView, error) {
+	if exact, rel, err := rulesExactStore(ctx, sess, rulesStorePersistent, targetID); err == nil {
+		ads, adErr := rulesReadAdapters()
+		device := rulesDeviceID()
+		if adErr == nil && device != "" {
+			r := rulesBuildRuleFromRaw(device, rulesStorePersistent, exact.rules[0], exact.filters, ads, true, 1)
+			if r.Writable && len(r.Missing) == 0 && r.Instance != "" {
+				return &rulesLiveStoreView{byID: map[string][]Rule{targetID: {r}}, idToRel: map[string][]string{targetID: {rel}}}, nil
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	wctx, err := rulesNewWmiContext(rulesStorePersistent)
 	if err != nil {
 		return nil, err
@@ -519,7 +526,7 @@ func rulesLoadLivePersistentView(ctx context.Context, sess *rulesWmiSession) (*r
 		return nil, fmt.Errorf("读取网卡列表失败：%w", aErr)
 	}
 
-	v := &rulesLiveStoreView{byID: map[string][]Rule{}, idToRel: map[string][]string{}, sameNameCt: map[string]int{}}
+	v := &rulesLiveStoreView{byID: map[string][]Rule{}, idToRel: map[string][]string{}}
 	err = sess.enumEach(ctx, "MSFT_NetFirewallRule", wctx, func(o unsafe.Pointer) error {
 		id, _, err := rulesObjStr(o, "InstanceID")
 		if err != nil {
@@ -532,12 +539,7 @@ func rulesLoadLivePersistentView(ctx context.Context, sess *rulesWmiSession) (*r
 		if err != nil {
 			return err
 		}
-		name, _, _ := rulesObjStr(o, "ElementName")
-		if name == "" {
-			name, _, _ = rulesObjStr(o, "DisplayName")
-		}
 		v.idToRel[id] = append(v.idToRel[id], rel)
-		v.sameNameCt[name]++
 		return nil
 	})
 	if err != nil {
@@ -604,7 +606,7 @@ func rulesRequireOriginal(ctx context.Context, sess *rulesWmiSession, original *
 	if original == nil || !original.ID.Valid() || original.Instance == "" {
 		return errors.New("原生规则身份不完整")
 	}
-	view, err := rulesLoadLivePersistentView(ctx, sess)
+	view, err := rulesLoadLivePersistentView(ctx, sess, original.ID.Name)
 	if err != nil {
 		return err
 	}
@@ -617,7 +619,7 @@ func rulesRequireOriginal(ctx context.Context, sess *rulesWmiSession, original *
 
 // 先写停用状态，按唯一原生标识读回全部筛选器，证实范围未被放宽才启用。
 func rulesFinishStaged(ctx context.Context, sess *rulesWmiSession, target Rule) error {
-	view, err := rulesLoadLivePersistentView(ctx, sess)
+	view, err := rulesLoadLivePersistentView(ctx, sess, target.ID.Name)
 	if err != nil {
 		return fmt.Errorf("读取暂存规则失败，未执行启用：%w", err)
 	}
@@ -636,7 +638,11 @@ func rulesFinishStaged(ctx context.Context, sess *rulesWmiSession, target Rule) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return rulesWriteToggleRule(ctx, sess, Step{Kind: Enable, Before: &list[0], After: &target})
+	paths := view.idToRel[target.ID.Name]
+	if len(paths) != 1 || paths[0] == "" {
+		return errors.New("暂存对象路径不唯一，未执行启用")
+	}
+	return rulesToggleAtPath(ctx, sess, Step{Kind: Enable, Before: &list[0], After: &target}, paths[0])
 }
 
 func rulesWriteCreateRule(ctx context.Context, sess *rulesWmiSession, s Step) error {
@@ -672,12 +678,15 @@ func rulesWriteCreateRule(ctx context.Context, sess *rulesWmiSession, s Step) er
 	}
 	defer rulesComRelease(wctx)
 
-	existing, _, err := sess.findRuleRelPathsByNativeID(ctx, nativeID, wctx)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 {
-		return fmt.Errorf("原生标识 %s 已存在于 PersistentStore，拒绝覆盖", nativeID)
+	// 已在快照前后核实完整策略中该标识不存在，创建仍强制 CreateOnly。
+	if protected, _ := ctx.Value(guardedChangeKey{}).(string); protected != nativeID {
+		existing, _, err := sess.findRuleRelPathsByNativeID(ctx, nativeID, wctx)
+		if err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			return fmt.Errorf("原生标识 %s 已存在于 PersistentStore，拒绝覆盖", nativeID)
+		}
 	}
 
 	// 读取当前网卡以按 GUID 核实并映射别名。
@@ -792,14 +801,7 @@ func rulesWriteCreateRule(ctx context.Context, sess *rulesWmiSession, s Step) er
 		return fmt.Errorf("创建原生防火墙规则失败：%w", err)
 	}
 
-	// 读回真实身份确认持久规则确实以指定原生标识存在。
-	backRel, _, err := sess.findRuleRelPathsByNativeID(ctx, nativeID, wctx)
-	if err != nil {
-		return fmt.Errorf("创建后回读身份失败：%w", err)
-	}
-	if len(backRel) != 1 {
-		return fmt.Errorf("创建后按原生标识回读到的规则数量为 %d（期望 1），请立即核对策略状态", len(backRel))
-	}
+	// 暂存核对同时验证原生身份和所有筛选器，避免再枚举一次规则表。
 	return rulesFinishStaged(ctx, sess, target)
 }
 
@@ -951,7 +953,7 @@ func rulesWriteEditRule(ctx context.Context, sess *rulesWmiSession, s Step) erro
 		}
 	}
 
-	view, err := rulesLoadLivePersistentView(ctx, sess)
+	view, err := rulesLoadLivePersistentView(ctx, sess, beforeID)
 	if err != nil {
 		return err
 	}
@@ -1022,24 +1024,22 @@ func rulesWriteEditRule(ctx context.Context, sess *rulesWmiSession, s Step) erro
 	}
 	// 标签、名称与描述的变更不用重写筛选器；其他编辑在停用状态下逐项提交。
 	metadataOnly := ChangeSameConditions(live, target)
-	enVal := uint16(2)
-	if metadataOnly && target.Enabled {
-		enVal = 1
+	if live.Name != target.Name {
+		err = rulesObjPutStr(rObj, "ElementName", target.Name)
 	}
-	err = rulesObjPutStr(rObj, "ElementName", target.Name)
-	if err == nil {
+	if err == nil && live.Description != target.Description {
 		err = rulesObjPutStr(rObj, "Description", target.Description)
 	}
-	if err == nil {
-		err = rulesObjPutUint16(rObj, "Enabled", enVal)
+	if !metadataOnly && err == nil {
+		err = rulesObjPutUint16(rObj, "Enabled", 2)
 	}
-	if err == nil {
+	if !metadataOnly && err == nil {
 		err = rulesObjPutUint16(rObj, "Direction", dirVal)
 	}
-	if err == nil {
+	if !metadataOnly && err == nil {
 		err = rulesObjPutUint16(rObj, "Action", actVal)
 	}
-	if err == nil {
+	if !metadataOnly && err == nil {
 		err = rulesObjPutUint16(rObj, "Profiles", profMask)
 	}
 	if err == nil {
@@ -1066,6 +1066,10 @@ func rulesWriteEditRule(ctx context.Context, sess *rulesWmiSession, s Step) erro
 }
 
 func rulesWriteToggleRule(ctx context.Context, sess *rulesWmiSession, s Step) error {
+	return rulesToggleAtPath(ctx, sess, s, "")
+}
+
+func rulesToggleAtPath(ctx context.Context, sess *rulesWmiSession, s Step, path string) error {
 	ref := s.Before
 	if ref == nil {
 		ref = s.After
@@ -1079,25 +1083,32 @@ func rulesWriteToggleRule(ctx context.Context, sess *rulesWmiSession, s Step) er
 		return err
 	}
 	defer rulesComRelease(wctx)
-	relList, _, err := sess.findRuleRelPathsByNativeID(ctx, ref.ID.Name, wctx)
-	if err != nil {
-		return err
-	}
-	if len(relList) != 1 {
-		return fmt.Errorf("原生标识匹配到 %d 个持久规则，启停已停止", len(relList))
+	if path == "" {
+		relList, _, err := sess.findRuleRelPathsByNativeID(ctx, ref.ID.Name, wctx)
+		if err != nil {
+			return err
+		}
+		if len(relList) != 1 {
+			return fmt.Errorf("原生标识匹配到 %d 个持久规则，启停已停止", len(relList))
+		}
+		path = relList[0]
 	}
 
 	// 通过原生精确对象路径只修改 Enabled（使用实例方法 Enable/Disable 保留其他全部条件）。
-	relObj, err := sess.getObject(relList[0], wctx)
+	relObj, err := sess.getObject(path, wctx)
 	if err != nil {
 		return err
 	}
-	_, _, err = rulesObjUint(relObj, "Enabled")
-	pst, _, _ := rulesObjUint(relObj, "PolicyStoreSourceType")
+	live, err := rulesReadRuleProps(relObj)
 	rulesComRelease(relObj)
 	if err != nil {
 		return err
 	}
+	if firstNonEmpty(live.instanceID, live.policyRuleName) != ref.ID.Name || live.installDate != ref.Extra["InstallDate"] ||
+		(live.enabled != 1 && live.enabled != 2) || (live.enabled == 1) != ref.Enabled {
+		return errors.New("启停前规则实例或状态已变化，请重新预览")
+	}
+	pst := live.policyStoreType
 	// 原生来源保护：不依赖调用方传入的 Origin 文本。
 	if pst == 2 || pst == 5 || pst == 6 || ref.Origin == OriginGPO || ref.Origin == OriginMDM {
 		return errors.New("受管来源规则（组策略/MDM/系统硬编码）禁止本地启停")
@@ -1109,10 +1120,10 @@ func rulesWriteToggleRule(ctx context.Context, sess *rulesWmiSession, s Step) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := sess.execMethod(relList[0], method, wctx); err != nil {
+	if err := sess.execMethod(path, method, wctx); err != nil {
 		return err
 	}
-	backObj, err := sess.getObject(relList[0], wctx)
+	backObj, err := sess.getObject(path, wctx)
 	if err != nil {
 		return fmt.Errorf("启停后回读失败：%w", err)
 	}

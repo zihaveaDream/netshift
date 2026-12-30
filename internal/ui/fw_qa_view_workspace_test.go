@@ -142,10 +142,10 @@ func qaViewOfflinePreviewSession(t *testing.T, app *App, req fw.Request) *fwChan
 	if err != nil {
 		t.Fatalf("Freeze failed: %v", err)
 	}
-	pol, err1 := fw.Clone(app.fw.policy)
-	tags, err2 := fw.Clone(app.fw.tags)
-	if err1 != nil || err2 != nil {
-		t.Fatalf("clone policy/tags: %v %v", err1, err2)
+	pol := app.fw.policy.FreezeForChange()
+	tags, err := fw.Clone(app.fw.tags)
+	if err != nil {
+		t.Fatalf("clone tags: %v", err)
 	}
 	sess := &fwChangeSession{
 		req: frozen, frozenPolicy: pol, frozenTags: tags,

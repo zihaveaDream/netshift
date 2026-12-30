@@ -157,7 +157,16 @@ func (a *App) applyQuickSteps(d *trafficQuickDraft, steps []fw.Step) {
 					d.passthrough = append(d.passthrough, cloned)
 					continue
 				}
-				r.mode = "指定 IP/网段"
+				r.mode = quickOnlySources
+				if !cloned.Exclusive {
+					if cloned.Kind != fw.Create || cloned.Before != nil {
+						// 修改原有规则不能映射成“追加”，保留完整高级步骤。
+						r.mode = "保持原值"
+						d.passthrough = append(d.passthrough, cloned)
+						continue
+					}
+					r.mode = quickAddSources
+				}
 				r.remoteText = ra
 			}
 		default:
@@ -466,7 +475,7 @@ func (a *App) buildQuickSteps(d *trafficQuickDraft, includeNotes bool) (steps []
 		type famTarget struct{ fam, remote string }
 		var targets []famTarget
 		switch mode {
-		case "指定 IP/网段":
+		case quickAddSources, quickOnlySources:
 			norm, errText := validateQuickRemote(r.remoteText)
 			if errText != "" {
 				continue // 校验错误由预览禁用拦截；切高级时跳过无效行并记录警告
@@ -482,7 +491,7 @@ func (a *App) buildQuickSteps(d *trafficQuickDraft, includeNotes bool) (steps []
 				targets = append(targets, famTarget{fw.IPv6, v6})
 			}
 			// 独占目标还要明确列出另一地址族的外部入口，避免只限制 IPv4。
-			if r.base == nil {
+			if mode == quickOnlySources && (r.base == nil || r.mappedMode == quickAddSources) {
 				for _, family := range d.fams {
 					if (family == fw.IPv4 && v4 != "") || (family == fw.IPv6 && v6 != "") {
 						continue
@@ -505,7 +514,7 @@ func (a *App) buildQuickSteps(d *trafficQuickDraft, includeNotes bool) (steps []
 			if mode == "阻止" || mode == "仅本机" {
 				action = fw.Block
 			}
-			exclusive := mode == "指定 IP/网段"
+			exclusive := mode == quickOnlySources
 			rule := a.buildQuickAfterRule(d, ad, r.base, mode, t.fam, action, t.remote, procPath)
 			if rule.LocalAddr == "" {
 				warns = append(warns, displayName+" "+t.fam+"：该网卡无已核实的外部绑定，未生成规则")
@@ -520,7 +529,10 @@ func (a *App) buildQuickSteps(d *trafficQuickDraft, includeNotes bool) (steps []
 				st.TagsBefore = append([]fw.Tag(nil), r.base.TagsBefore...)
 				st.TagsAfter = append([]fw.Tag(nil), r.base.TagsAfter...)
 			}
-			if r.base != nil && r.base.Before != nil {
+			if mode == quickAddSources {
+				st.Group = "traffic-add-" + guid
+				st.TagsBefore = nil
+			} else if r.base != nil && r.base.Before != nil {
 				before := fw.CloneRule(*r.base.Before)
 				st.Before, st.Kind = &before, fw.Edit
 				rule.ID, rule.Instance, rule.Version = before.ID, before.Instance, before.Version
@@ -579,7 +591,9 @@ func quickStepReason(mode, adName, fam, remote string) string {
 	switch mode {
 	case "仅本机":
 		return "快捷配置：保留回环使用并收紧 " + adName + "（" + fam + "）的外部入站来源"
-	case "指定 IP/网段":
+	case quickAddSources:
+		return "允许 " + remote + " 通过 " + adName + " 访问，保留其他来源的现有权限。"
+	case quickOnlySources:
 		return "快捷配置：仅允许来源 " + remote + " 经 " + adName + "（" + fam + "）访问目标端口"
 	case "阻止":
 		return "快捷配置：阻止经 " + adName + "（" + fam + "）入站访问目标端口"
@@ -613,6 +627,9 @@ func (a *App) buildQuickAfterRule(d *trafficQuickDraft, ad fw.Adapter, base *fw.
 		rule.Persistent = true
 		rule.Enabled = true
 		rule.Name = fmt.Sprintf("NetShift    %s %s %s    %s %s", d.appLabel, d.proto, d.portText, fwAdapterDisplayName(ad, d.adapters), fam)
+		if quickNeedsSources(mode) && action == fw.Block {
+			rule.Name += " 阻止外部访问"
+		}
 		rule.Service, rule.InterfaceType = fw.Any, fw.Any
 	}
 	// 快捷配置始终绑定已核实的实际程序路径，绝不改为所有程序。
@@ -777,7 +794,7 @@ func (d *trafficQuickDraft) quickIntentProblem(a *App) string {
 			}
 			selected, intent = true, true
 		}
-		if r.mode == "指定 IP/网段" {
+		if quickNeedsSources(r.mode) {
 			if reason := d.remoteProblem(ad, r); reason != "" {
 				return fwAdapterDisplayName(ad, d.adapters) + "：" + reason
 			}

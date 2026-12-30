@@ -456,13 +456,15 @@ func (a *App) fwReadPolicy() {
 	}()
 }
 
+const fwPolicyChecking = "正在核对策略，请等待更新完成。"
+
 // 只读目录、入站快照和缺少来源的策略可以浏览，不能用来提交草稿。
 func (s *firewallWorkspace) draftReadProblem() string {
 	switch {
 	case s.policyErr != "" || s.tagErr != "":
 		return "策略或标签读取失败，请重新读取后预览。"
 	case s.reading || s.readAgain:
-		return "正在核对策略，请等待更新完成。"
+		return fwPolicyChecking
 	case s.policy.Device == "" || s.policy.Version == "" || s.policy.ActiveRules == nil || s.tags.Version == "":
 		return "完整策略和本地标签就绪后即可预览。"
 	case len(s.policy.Missing) != 0:

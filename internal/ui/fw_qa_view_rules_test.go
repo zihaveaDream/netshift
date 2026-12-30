@@ -643,7 +643,7 @@ func qaViewAC17(t *testing.T) {
 	if err := tt.Click("目标权限 以太网-来宾"); err != nil {
 		t.Fatalf("点击快捷行目标权限下拉: %v", err)
 	}
-	if err := tt.Click("指定 IP/网段"); err != nil {
+	if err := tt.Click("仅允许指定 IP/网段"); err != nil {
 		t.Fatalf("选择指定 IP/网段: %v", err)
 	}
 	tt.Frame()

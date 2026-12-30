@@ -11,8 +11,18 @@ import (
 	fw "netshift/internal/firewall"
 )
 
-var trafficQuickModeOptions = []string{"保持原值", "允许", "阻止", "仅本机", "指定 IP/网段", "恢复默认"}
-var trafficQuickModeLabels = []string{"保持不变", portRuleAllow, portRuleDeny, portLocalOnly, "指定 IP/网段", "恢复默认"}
+const (
+	quickAddSources  = "添加允许的 IP/网段"
+	quickOnlySources = "指定 IP/网段" // 保留原草稿的独占含义。
+	quickModeWidth   = 206
+)
+
+var trafficQuickModeOptions = []string{"保持原值", "允许", "阻止", quickAddSources, quickOnlySources, "仅本机", "恢复默认"}
+var trafficQuickModeLabels = []string{"保持不变", portRuleAllow, portRuleDeny, quickAddSources, "仅允许指定 IP/网段", portLocalOnly, "恢复默认"}
+
+func quickNeedsSources(mode string) bool {
+	return mode == quickAddSources || mode == quickOnlySources
+}
 
 type trafficQuickRow struct {
 	mode                     string // 快捷草稿与高级编辑器之间传递的选项
@@ -239,7 +249,7 @@ func (a *App) fwQuickBody(c *ui.Context, d *trafficQuickDraft) {
 		ui.Row(c).Padding(7, 14).Gap(10).AlignItems(ui.Center).Background(colSurfaceSubtle).Children(func() {
 			ui.Text(c, "网卡").FontSize(hintSize).TextColor(colLabel).Grow(1).MinWidth(0)
 			fwText(c, "当前状态", 112, false)
-			fwText(c, "调整为", 162, false)
+			fwText(c, "调整为", quickModeWidth, false)
 		})
 		for i, ad := range d.adapters {
 			if live, ok := trafficAdapterByGUID(liveAdapters, ad.GUID); ok && !portAdapterChanged(ad, liveAdapters) {
@@ -273,7 +283,7 @@ func (a *App) fwQuickBody(c *ui.Context, d *trafficQuickDraft) {
 					if implicitBlock {
 						value = portRuleDeny
 					}
-					sel := ui.Select(c, &value, trafficQuickModeLabels).Width(162).Height(rowH).Shrink(0).FontSize(bodySize).Label("目标权限 " + displayName).Disabled(locked || !available)
+					sel := ui.Select(c, &value, trafficQuickModeLabels).Width(quickModeWidth).Height(rowH).Shrink(0).FontSize(bodySize).Label("目标权限 " + displayName).Disabled(locked || !available)
 					if sel.Changed() {
 						r.mode = trafficQuickModeOptions[slices.Index(trafficQuickModeLabels, value)]
 						r.selected = implicitBlock || r.mode != "保持原值"
@@ -286,7 +296,7 @@ func (a *App) fwQuickBody(c *ui.Context, d *trafficQuickDraft) {
 						nsTooltip(c, sel, "该网卡没有已核实的外部绑定。")
 					}
 				})
-				if r.mode == "指定 IP/网段" {
+				if quickNeedsSources(r.mode) {
 					editing := false
 					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 						fwCaption(c, "允许来源")
@@ -306,7 +316,7 @@ func (a *App) fwQuickBody(c *ui.Context, d *trafficQuickDraft) {
 							fwCaption(c, "输入有效的 IP 或网段后即可预览。")
 						}
 					} else {
-						fwCaption(c, "仅允许填写的来源。预览会列出需要收紧的其他入口。")
+						fwCaption(c, a.quickTargetSummary(d, ad, r))
 					}
 				} else if r.mode == "恢复默认" {
 					if d.resetFrame == nil {
@@ -345,7 +355,7 @@ func (a *App) fwQuickBody(c *ui.Context, d *trafficQuickDraft) {
 		fwCaption(c, d.previewBlocker)
 	} else if d.previewBlocker == "" && d.advancedBlocker != "" {
 		fwCaption(c, d.advancedBlocker)
-	} else if d.checking {
+	} else if d.checking || s.reading || s.readAgain {
 		fwCaption(c, d.previewBlocker)
 	} else if !invalidSource && d.errText == "" {
 		d.dlg.Error = d.previewBlocker
@@ -389,6 +399,10 @@ func (a *App) quickTargetSummary(d *trafficQuickDraft, ad fw.Adapter, r *traffic
 		return "阻止此网卡入站访问目标端口"
 	case "仅本机":
 		return "阻止经此接口访问，保留本机回环。"
+	case quickAddSources:
+		return "允许填写的来源访问，保留其他来源的现有权限。"
+	case quickOnlySources:
+		return "仅允许填写的来源访问，其他来源将被阻止。"
 	case "恢复默认":
 		return a.quickResetMatches(d, ad).summary()
 	}

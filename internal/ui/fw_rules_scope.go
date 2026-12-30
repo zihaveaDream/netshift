@@ -69,7 +69,7 @@ func fwEditorRuleCovers(old, next fw.Rule, family string) bool {
 		return false
 	}
 	for _, guid := range next.Interfaces {
-		if !containsStr(old.Interfaces, fw.Any) && !trafficContainsNormGUID(old.Interfaces, guid) {
+		if !containsStr(old.Interfaces, fw.Any) && !trafficContainsNormGUID(old.Interfaces, trafficNormGUID(guid)) {
 			return false
 		}
 	}

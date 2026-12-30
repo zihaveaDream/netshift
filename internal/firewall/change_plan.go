@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,6 +276,21 @@ func editChanges(before, after Rule) bool {
 		before.Name != after.Name || before.Description != after.Description || before.Group != after.Group
 }
 
+// 仅改变名称或说明时，原有访问条件、启用状态及规则归属全部保留。
+// 仅在已有实例通过身份、权限和完整性检查后使用。
+func metadataEdit(st Step) bool {
+	b, a := st.Before, st.After
+	return st.Kind == Edit && !st.Exclusive && !st.ResetDefault && b != nil && a != nil &&
+		b.ID == a.ID && b.Instance != "" && a.Instance == b.Instance && b.Group == a.Group &&
+		(b.Name != a.Name || b.Description != a.Description) &&
+		len(b.Missing) == 0 && len(a.Missing) == 0 && maps.Equal(b.Extra, a.Extra) && b.Extra["UnsupportedConditions"] == "" &&
+		a.Extra["UnsupportedConditions"] == "" && ChangeSameConditions(*b, *a)
+}
+
+func (wi *planWorkItem) metadataOnly() bool {
+	return !wi.base.Exclusive && !wi.base.ResetDefault && len(wi.steps) == 1 && metadataEdit(wi.steps[0])
+}
+
 // 任意本地端口是一项需要确认的选择，不是发现了其他服务的证据。
 // 只有实际观测到的同程序监听和已读取的规则才计入补充说明。
 func programScopeSummary(target Rule, before *Rule, original string, listeners []Flow, rules []Rule) (string, string) {
@@ -521,7 +537,7 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 	// 为避免 stepIDs 引用在重算时混乱，冲突与项通过 ItemKey 关联。
 	// 冲突检测基于全部来源与完整策略，不受界面筛选影响。
 	for _, wi := range items {
-		if wi.pureTag || wi.kind == Settings {
+		if wi.pureTag || wi.kind == Settings || wi.metadataOnly() {
 			continue
 		}
 		after := firstAfterRule(wi)
@@ -576,44 +592,38 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 
 		// 来宾地址与实际入接口核对（第九节、AC-45）。
 		if normDir(target.Direction) == Inbound && strings.EqualFold(target.Action, Allow) && !anyValue(target.RemoteAddr) {
-			// 多次命中同一地址和接口也不能据此判断有几台实际设备。
-			if itemExclusive || len(req.Origin) > 0 {
-				plan.Warnings = appendUniqueFold(plan.Warnings, "规则限定宿主机可见的来源地址。若多台设备经 NAT 或转发共享源地址，同一入接口上的流量会匹配相同规则。来宾身份未验证。")
-			}
 			var obsIPs []string
 			var mismatchIfaces []string
 			for _, f := range req.Origin {
-				if strings.TrimSpace(f.RemoteAddr) == "" {
+				ip, ok := parseFlowAddr(f.RemoteAddr)
+				if !ok || ip.Unmap().IsUnspecified() || normDir(f.Direction) != Inbound || f.Protocol == TCP && f.RemotePort == 0 {
 					continue
 				}
+				plan.Warnings = appendUniqueFold(plan.Warnings, "共享源地址的设备会匹配同一条规则，来宾身份未验证。")
 				if f.InterfaceInferred {
 					plan.Warnings = appendUniqueFold(plan.Warnings, "网卡按本地地址推断，实际入接口未验证。")
 				}
-				ip, ok := parseFlowAddr(f.RemoteAddr)
-				if !ok {
-					continue
-				}
-				st, _ := matchAddrCond(target.RemoteAddr, ip.String(), "来源")
+				st, _ := matchAddrCond(target.RemoteAddr, ip.Unmap().String(), "来源")
 				if st != triYes {
 					obsIPs = appendUniqueFold(obsIPs, ip.String())
 				}
-				if f.InterfaceGUID != "" && !isAnyInterfaces(target.Interfaces) && len(target.Interfaces) > 0 && !listHasFold(target.Interfaces, f.InterfaceGUID, true) {
+				if !f.InterfaceInferred && f.InterfaceGUID != "" && !isAnyInterfaces(target.Interfaces) && len(target.Interfaces) > 0 && !listHasFold(target.Interfaces, f.InterfaceGUID, true) {
 					mismatchIfaces = appendUniqueFold(mismatchIfaces, f.InterfaceGUID)
 				}
 			}
 			if len(obsIPs) > 0 || len(mismatchIfaces) > 0 {
 				detail := ""
 				if len(obsIPs) > 0 {
-					detail += "观测到来源地址 " + strings.Join(limitStrings(obsIPs, 5), "、") + " 不在目标允许范围（" + target.RemoteAddr + "）内。请检查来宾地址：旧地址可能继续获准、新地址尚未获准，禁止据此自动改为整个子网或替换来源。 "
+					detail += "实际来源 " + strings.Join(limitStrings(obsIPs, 5), "、") + " 不在填写的范围 " + target.RemoteAddr + " 内。旧地址可能继续获准，新地址仍可能受限。"
 				}
 				if len(mismatchIfaces) > 0 {
-					detail += "观测入接口（" + strings.Join(limitStrings(mismatchIfaces, 3), "、") + "）与规则限定接口不一致，可能存在桥接/转发、地址转换或同名换卡，当前条件不足以唯一识别指定来宾。"
+					detail += "实际接入网卡与所选网卡不同，请检查地址转换或同名换卡。当前无法确认来源设备。"
 				}
 				c := ChangeConflict{
 					ID: "guest_addr|" + wi.key, ItemKey: wi.key, Kind: "guest_address", Severity: ConflictChoice,
-					Title: "来宾源地址或实际入接口证据不一致", Detail: detail,
+					Title: "实际访问来源与配置不一致", Detail: detail,
 					Options: []ChangeOption{
-						{ID: "keep_addr", Label: "保留原配置地址与接口范围", Description: "不自动替换来源或扩大为子网；按明确写入值核对回读，来宾实际访问另记未验证。"},
+						{ID: "keep_addr", Label: "保留填写的地址和网卡", Description: "只使用填写的范围，不自动替换 IP 或扩大到整个网段。"},
 						skipOpt("暂不确定来宾地址时跳过此项，保持原值"),
 					},
 				}
@@ -718,7 +728,7 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 
 	// 3. ResetDefault 与 Exclusive 独占补集（依赖自身目标及现有规则，独立于宽规则冲突，但若选窄化宽规则会合并处理）。
 	for _, wi := range items {
-		if wi.pureTag || wi.kind == Settings || wi.skip {
+		if wi.pureTag || wi.kind == Settings || wi.metadataOnly() || wi.skip && !wi.base.Exclusive {
 			continue
 		}
 		after := firstAfterRule(wi)
@@ -758,13 +768,36 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 
 		if after != nil && wi.base.Exclusive && strings.EqualFold(after.Action, Allow) {
 			cbOK, cbReason := complementDraftsValid(*after)
-			wideRules := collectWideAllowsForItem(p, wi, *after)
+			wideRules := collectWideAllowsForItem(p, wi, *after, req.Origin)
 			narrowOK := true
 			narrowWhy := ""
+			if after.Direction == Inbound {
+				if len(p.Profiles) == 0 {
+					narrowOK, narrowWhy = false, "缺少默认入站权限，无法确认其他来源是否被阻止。"
+				}
+				for _, profile := range p.Profiles {
+					if !ruleProfileListHas(*after, profile.Name) {
+						continue
+					}
+					if !profile.Enabled || len(profile.Missing) != 0 || profile.DefaultInbound == "" {
+						narrowOK, narrowWhy = false, "当前网络设置不足以确认其他来源已被阻止。"
+					} else if profile.DefaultInbound != Block {
+						narrowOK, narrowWhy = false, "默认入站权限不限制其他来源，请选择阻止其他来源访问。"
+					}
+				}
+			}
 			for _, w := range wideRules {
-				if !w.Writable {
+				if !w.Writable || w.Extra["Package"] != "" || w.Extra["UnsupportedConditions"] != "" {
 					narrowOK = false
-					narrowWhy = "包含只读/受管宽规则「" + w.Name + "」，不可写项不能收窄（可改用方案 A 补集阻止）"
+					narrowWhy = "部分规则受管理或另有适用条件，无法安全调整。"
+					break
+				}
+				if after.Direction == Inbound && (normPath(w.Program) != normPath(after.Program) ||
+					normProto(w.Protocol) != normProto(after.Protocol) || w.Direction != Inbound ||
+					normAddrsForCompare(w.LocalAddr) != normAddrsForCompare(after.LocalAddr) ||
+					!strings.EqualFold(w.Service, after.Service) || normPortsForCompare(w.RemotePort) != normPortsForCompare(after.RemotePort) ||
+					!stringSetsEqualFoldAny(w.Profiles, after.Profiles, false) || isAnyInterfaces(w.Interfaces) && !isAnyInterfaces(after.Interfaces)) {
+					narrowOK, narrowWhy = false, "调整现有规则会影响其他程序、地址或网络。"
 					break
 				}
 				if _, _, err := wideAllowReplacement(w, *after, p); err != nil {
@@ -775,12 +808,19 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 			}
 			c := ChangeConflict{
 				ID: "exclusive|" + wi.key, ItemKey: wi.key, Kind: "exclusive", Severity: ConflictChoice,
-				Title: "选择如何限制指定范围以外的访问", Detail: "只添加允许规则时，其他来源或 IPv6 连接仍可能通过。以下方案保留网络默认设置。",
+				Title: "其他来源的访问权限", Detail: "仅允许填写的来源。要保留原有权限，请返回选择「添加允许的 IP/网段」。",
+				Rules: wideRules,
 				Options: []ChangeOption{
-					{ID: "block_complement", Label: "方案 A：保留现有规则，新增规则拦截其他来源", Description: "仅对目标网卡和端口生效，保留指定来源和本机回环访问。", Disabled: !cbOK, Reason: cbReason},
-					{ID: "narrow_wide", Label: "方案 B：缩小现有允许规则的范围", Description: "必要时拆分可编辑规则，保留其他端口和网卡的权限。拆分结果和标签可在清单中查看。", Disabled: !narrowOK, Reason: narrowWhy},
-					{ID: "keep", Label: "只添加允许规则，其他来源仍可能访问", Description: "此方案无法满足仅允许指定来源的要求，确认将保持禁用。"},
+					{ID: "block_complement", Label: "阻止其他来源访问", Description: "保留原有规则，新增阻止规则。", Disabled: !cbOK, Reason: cbReason},
+					{ID: "narrow_wide", Label: "调整现有允许规则", Description: "按清单收紧现有规则，其他来源按网络默认权限处理。", Disabled: !narrowOK, Reason: narrowWhy},
 				},
+			}
+			if after.Direction == Outbound {
+				c.Title, c.Detail = "其他目标的访问权限", "选择如何处理指定目标以外的连接。"
+				c.Options[0].Label = "阻止访问其他目标"
+			} else if len(wideRules) == 0 {
+				c.Options[1].Label = "沿用默认阻止策略"
+				c.Options[1].Description = "当前没有额外放行的来源，不新增阻止规则。"
 			}
 			addConflict(c)
 			wi.confIDs = append(wi.confIDs, c.ID)
@@ -789,7 +829,7 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 
 	// 4. 针对目标规则的现有规则冲突：宽允许、显式阻止、同动作交集（与 Exclusive 选 narrow_wide 联动但分开列出宽规则明细时去重）。
 	for _, wi := range items {
-		if wi.pureTag || wi.kind == Settings || wi.skip {
+		if wi.pureTag || wi.kind == Settings || wi.metadataOnly() || wi.skip && !wi.base.Exclusive {
 			continue
 		}
 		after := firstAfterRule(wi)
@@ -798,6 +838,8 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 		}
 		target := *after
 		isExclusive := wi.base.Exclusive
+		appendOnly := !isExclusive && wi.base.Kind == Create && strings.HasPrefix(wi.base.Group, "traffic-add-") &&
+			target.Direction == Inbound && !anyValue(target.RemoteAddr)
 
 		if strings.EqualFold(target.Action, Allow) && target.Enabled {
 			var wideRules []Rule
@@ -810,10 +852,10 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 				if r.ID.Name != "" && wi.base.Before != nil && r.ID.Name == wi.base.Before.ID.Name {
 					continue
 				}
-				if !r.Enabled {
+				if !r.Enabled || packageExcludedForTarget(r, target, req.Origin) {
 					continue
 				}
-				overlap, detail := rulesOverlap(r, target)
+				overlap, _ := rulesOverlap(r, target)
 				if !overlap {
 					continue
 				}
@@ -829,15 +871,20 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 						overlapAllowRules = append(overlapAllowRules, r)
 					}
 				}
-				_ = detail
 			}
 
 			// 显式阻止覆盖拟允许流量。
-			if len(blockRules) > 0 && !isExclusive {
+			if len(blockRules) > 0 && appendOnly {
+				addItemConflict(wi, addConflict, ChangeConflict{
+					ID: "blocked_add|" + wi.key, Kind: "blocked_add", Severity: ConflictBlocker,
+					Title: "现有阻止规则可能拦截填写的来源", Rules: blockRules,
+					Detail: "请先核对阻止范围。添加允许规则会保留原有阻止规则。",
+				})
+			} else if len(blockRules) > 0 && !isExclusive {
 				var opts []ChangeOption
 				narrowOK, narrowWhy := blockNarrowBatchValid(blockRules, target, p)
 				opts = append(opts, ChangeOption{ID: "narrow", Label: "只从阻止范围中移除本次要放行的流量", Description: "保留对其他端口、来源和网卡的拦截。", Disabled: !narrowOK, Reason: narrowWhy})
-				opts = append(opts, ChangeOption{ID: "disable", Label: "停用冲突的可编辑规则，其他端口也可能受影响", Description: "整条规则将停用，其中的其他端口和来源也会失去这条规则的保护。"})
+				opts = append(opts, ChangeOption{ID: "disable", Label: "停用冲突的可编辑规则，其他端口也可能受影响", Description: "整条规则将停用，其中的其他端口和来源也会失去这条规则的保护。", Disabled: slices.ContainsFunc(blockRules, func(r Rule) bool { return !r.Writable }), Reason: "包含只读规则，无法停用。"})
 				opts = append(opts, ChangeOption{ID: "keep", Label: "保留原规则，继续拦截", Description: "允许规则仍会写入，匹配阻止规则的访问会被拦截。"})
 				c := ChangeConflict{
 					ID: "explicit_block|" + wi.key, ItemKey: wi.key, Kind: "explicit_block", Severity: ConflictChoice,
@@ -851,11 +898,10 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 				// 独占方案同样需要说明已有显式阻止与目标允许重叠。
 				c := ChangeConflict{
 					ID: "explicit_block|" + wi.key, ItemKey: wi.key, Kind: "explicit_block", Severity: ConflictChoice,
-					Title:  fmt.Sprintf("显式阻止与独占允许重叠（%d 条，阻止优先）", len(blockRules)),
-					Detail: "目标来宾流量同时命中以下阻止规则时仍会被阻止。可写项可收窄或停用；不可写/受管项保持原样并标方案受阻。",
+					Title:  "现有阻止规则可能拦截填写的来源",
+					Detail: "请先从阻止范围中移除需要允许的来源。",
 					Options: []ChangeOption{
-						{ID: "narrow", Label: "收窄可写阻止至互不重叠", Description: "保留其他来源/端口阻止，仅让出目标允许范围。", Disabled: func() bool { ok, _ := blockNarrowBatchValid(blockRules, target, p); return !ok }()},
-						{ID: "keep", Label: "保留阻止现状", Description: "阻止保持优先；若目标允许被阻止，方案受阻并暂停确认，不会把未生效项列为成功。"},
+						{ID: "narrow", Label: "从阻止范围移除指定来源", Description: "保留其他来源和端口的阻止规则。", Disabled: func() bool { ok, _ := blockNarrowBatchValid(blockRules, target, p); return !ok }(), Reason: "现有规则不支持单独调整该范围。"},
 					}, Rules: blockRules,
 				}
 				addConflict(c)
@@ -863,28 +909,27 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 			}
 
 			// 宽允许冲突：非独占直接列出；独占在 exclusive 方案中联动处理，避免重复二选一。
-			if len(wideRules) > 0 && !isExclusive {
+			if appendOnly && len(wideRules)+len(overlapAllowRules) > 0 {
+				related := append(wideRules, overlapAllowRules...)
+				addConflict(ChangeConflict{
+					ID: "existing_allow|" + wi.key, ItemKey: wi.key, Kind: "existing_allow", Severity: ConflictInfo,
+					Title:  fmt.Sprintf("%d 条现有规则可能覆盖填写的来源", len(related)),
+					Detail: "保留原有权限，仅追加允许规则。", Rules: related,
+				})
+			} else if len(wideRules) > 0 && !isExclusive {
 				opts := buildWideAllowOptions(wideRules, target, p, true)
 				c := ChangeConflict{
 					ID: "wide_allow|" + wi.key, ItemKey: wi.key, Kind: "wide_allow", Severity: ConflictChoice,
-					Title:   fmt.Sprintf("%d 条宽允许覆盖了受限范围", len(wideRules)),
-					Detail:  joinNotes("若只追加窄允许，其他来源或未选路径仍可能经宽规则访问。请选择缩窄/拆分、停用、补集阻止或明确保留；不能静默接管或删除第三方规则。", wideRulesExtraScopeText(wideRules, target, p)),
+					Title:   "其他规则也可能允许访问",
+					Detail:  wideRulesExtraScopeText(wideRules, target, p),
 					Options: opts, Rules: wideRules,
 				}
 				addConflict(c)
 				wi.confIDs = append(wi.confIDs, c.ID)
-			} else if len(wideRules) > 0 && isExclusive {
-				// 将宽规则列表补充到 exclusive 冲突详情，方便单处决策。
-				for ci := range conflicts {
-					if conflicts[ci].ID == "exclusive|"+wi.key {
-						conflicts[ci].Rules = appendUniqueRules(conflicts[ci].Rules, wideRules...)
-						conflicts[ci].Detail += " 涉及宽允许规则：" + ruleNamesSummary(wideRules) + "。" + wideRulesExtraScopeText(wideRules, target, p)
-					}
-				}
 			}
 
 			// 同动作交集（非宽允许的情况）。
-			if len(overlapAllowRules) > 0 {
+			if len(overlapAllowRules) > 0 && !appendOnly && !isExclusive {
 				var opts []ChangeOption
 				opts = append(opts, ChangeOption{ID: "keep", Label: "保留重叠规则，不合并删除", Description: "动作相同且单纯重复不触发合并删除；保留现有规则并写入目标规则。"})
 				allWritable := true
@@ -930,7 +975,7 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 	// 5. 高风险变更统一显式确认（FW-A03、FW-R07）。
 	highRiskDetails := []string{}
 	for _, wi := range items {
-		if wi.pureTag {
+		if wi.pureTag || wi.metadataOnly() {
 			continue
 		}
 		for _, st := range wi.steps {
@@ -1041,9 +1086,9 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 			}
 			if !c.Resolved {
 				if c.Severity == ConflictBlocker && !hasSkipOption(*c) {
-					globalBlockers = append(globalBlockers, "阻断冲突「"+c.Title+"」未解决且不可跳过："+c.Detail)
+					globalBlockers = append(globalBlockers, c.Title+"："+c.Detail)
 				} else {
-					globalBlockers = append(globalBlockers, fmt.Sprintf("项目「%s」的冲突「%s」尚未明确选择处理方案", wi.item.Object, c.Title))
+					globalBlockers = append(globalBlockers, "请选择处理方式："+c.Title)
 				}
 			}
 		}
@@ -1067,6 +1112,18 @@ func BuildChangePlan(ctx context.Context, req Request, p Policy, tags TagIndex, 
 
 	// 展平有效原生步骤并排序（组原子、保留安全边界优先、标签最后）。
 	plan.Steps = flattenAndOrderSteps(plan.Items, tags, p)
+	// 必须检查最终步骤，包括选择方案后才生成的阻止与拆分项。
+	for _, step := range plan.Steps {
+		if step.After == nil || stepIsPureTag(step) || metadataEdit(step) {
+			continue
+		}
+		_, note, problem := ruleNetworkScope(p, *step.After)
+		if problem != "" {
+			plan.Blockers = appendUniqueFold(plan.Blockers, problem)
+		} else if note != "" {
+			plan.Warnings = appendUniqueFold(plan.Warnings, note)
+		}
+	}
 	if !allStepsPureTag(plan.Steps) && len(plan.Steps) > 0 && (len(p.Missing) != 0 || p.ActiveRules == nil) {
 		plan.Blockers = append(plan.Blockers, "策略来源不完整，请重新读取："+strings.Join(p.Missing, "、"))
 	}

@@ -26,9 +26,9 @@ func (a *App) fwChangeStartExecution(sess *fwChangeSession) {
 	}
 	execReq, reqErr := fw.Clone(sess.req)
 	execSteps, stepsErr := fw.Clone(sess.plan.Steps)
-	basePolicy, policyErr := fw.Clone(sess.frozenPolicy)
+	basePolicy := sess.frozenPolicy.FreezeForChange()
 	baseTags, tagsErr := fw.Clone(sess.frozenTags)
-	if err := errors.Join(reqErr, stepsErr, policyErr, tagsErr); err != nil {
+	if err := errors.Join(reqErr, stepsErr, tagsErr); err != nil {
 		sess.auxErr = "复制变更计划失败：" + err.Error()
 		return
 	}
@@ -51,7 +51,7 @@ func (a *App) fwChangeStartExecution(sess *fwChangeSession) {
 	}
 	sess.progressDone = 0
 	sess.progressTotal = len(execSteps)
-	sess.progressLabel = "准备写前复核与自动快照…"
+	sess.progressLabel = "正在检查规则"
 	flag := &atomic.Bool{}
 	sess.cancelFlag = flag
 	sess.cancelRequested = false
@@ -60,8 +60,23 @@ func (a *App) fwChangeStartExecution(sess *fwChangeSession) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dir := sess.dir
 
+	// 执行线程按阶段计时，结束后一次性交给结果页，避免界面排队时间污染读数。
+	stage, since := "准备变更", time.Now()
+	var timings []string
+	var firstIssue string
+	nextStage := func(label string) {
+		if label == stage {
+			return
+		}
+		now := time.Now()
+		if len(timings) < 128 {
+			timings = append(timings, stage+"："+now.Sub(since).Round(time.Millisecond).String())
+		}
+		stage, since = label, now
+	}
 	hooks := fw.ChangeExecHooks{
 		Progress: func(done, total int, label string) {
+			nextStage(label)
 			a.postAffecting([]string{"main"}, func() {
 				if !a.fwChangeCurrent(sess) || !sess.running || sess.cancelRequested {
 					return
@@ -69,7 +84,11 @@ func (a *App) fwChangeStartExecution(sess *fwChangeSession) {
 				sess.progressDone, sess.progressTotal, sess.progressLabel = done, total, label
 			})
 		},
-		Result: func(_ fw.Result, all []fw.Result) {
+		Result: func(event fw.Result, all []fw.Result) {
+			if firstIssue == "" && (event.Status == fw.ChangeWrittenNA || event.Status == fw.ChangeApplyFail ||
+				event.Status == fw.ChangeVerifTO || event.Status == fw.ChangeTagFail) {
+				firstIssue = event.Problem
+			}
 			copied, err := fw.Clone(all)
 			a.postAffecting([]string{"main"}, func() {
 				if !a.fwChangeCurrent(sess) || !sess.running {
@@ -101,10 +120,12 @@ func (a *App) fwChangeStartExecution(sess *fwChangeSession) {
 	go func() {
 		defer cancel()
 		out := fw.ExecuteChange(ctx, dir, execReq, execSteps, basePolicy, baseTags, admin, hooks)
+		nextStage("")
 		// 执行器已返回，结果交由界面独占，避免重复序列化整份策略快照。
 		a.postAffecting([]string{"main"}, func() {
 			a.fwEndWrite()
 			if a.fwChangeCurrent(sess) {
+				sess.timings, sess.firstIssue = timings, firstIssue
 				a.fwFinishChange(sess, out)
 			}
 		})
@@ -132,8 +153,10 @@ func (a *App) fwFinishChange(sess *fwChangeSession, out fw.ChangeExecOutcome) {
 		}
 	}
 	sess.syncStage()
-	// 未开始的计划保留原表单。已提交的草稿不再接受第二次提交。
-	if out.Started && a.fwTop() == sess.dlg {
+	// 已完全回退的快捷配置只保留输入，返回时按当前策略重新生成预览。
+	if draft := a.fwQuickDraft(); draft != nil && sess.restoredQuickChange() && a.fwTop() == sess.dlg {
+		draft.policyVersion, draft.tagVersion = "", ""
+	} else if out.Started && a.fwTop() == sess.dlg {
 		stack := a.fw.dialogs
 		for i := len(stack) - 2; i >= 0; i-- {
 			if closeDraft := stack[i].OnClose; closeDraft != nil {
@@ -143,7 +166,7 @@ func (a *App) fwFinishChange(sess *fwChangeSession, out fw.ChangeExecOutcome) {
 		a.fw.dialogs = []*fwDialog{sess.dlg}
 	}
 	sess.finalSummary = sess.outcomeNotice()
-	a.fwFeedback(sess.finalSummary)
+	// 结果窗口已经显示本次结论，不再用居中通知遮挡规则行。
 }
 
 func (s *fwChangeSession) outcomeNotice() string {
@@ -167,7 +190,12 @@ func (a *App) fwChangeRequestStop(sess *fwChangeSession) {
 	}
 	sess.cancelRequested = true
 	sess.cancelFlag.Store(true)
-	sess.progressLabel = "正在停止后续步骤，并核查/补偿已开始的项…"
+	if sess.progressTotal == 1 {
+		sess.progressLabel = "正在确认取消结果"
+		a.invalidateWindows("main")
+		return
+	}
+	sess.progressLabel = "正在停止后续步骤，核对已写入的修改…"
 	a.fwFeedback("已请求停止后续步骤")
 	a.invalidateWindows("main")
 }
@@ -223,7 +251,6 @@ func (a *App) fwChangeCheckResult(sess *fwChangeSession, tagsOnly bool) {
 			sess.execSnap, sess.results, sess.auxErr = updated, updated.Results, msg
 			if msg == "" {
 				sess.finalSummary = sess.outcomeNotice()
-				a.fwFeedback(boolOnOff(tagsOnly, "标签重试完成", "重新验证完成") + "：" + sess.finalSummary)
 			}
 		})
 	}()
@@ -246,6 +273,10 @@ func (a *App) fwChangeRetryItems(sess *fwChangeSession) {
 	if len(steps) == 0 {
 		steps = origReq.Steps
 		results = nil
+	}
+	// 整组已撤销时，从原始权限目标重新分析，不把自动生成的阻止项当成用户输入。
+	if sess.restoredQuickChange() {
+		steps, results = origReq.Steps, nil
 	}
 	var retrySteps []fw.Step
 	for i, st := range steps {

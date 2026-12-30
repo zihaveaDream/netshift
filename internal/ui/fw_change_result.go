@@ -32,8 +32,8 @@ func (st fwChangeResultStats) labels() []string {
 		n    int
 	}{
 		{"待恢复", st.PendingRecover}, {"失败", st.Failed}, {"标签失败", st.TagFailed},
-		{"待验证", st.Unverified}, {"未执行或未修改", st.NotRun}, {"当前未适用", st.WrittenNA},
-		{"已补偿", st.Compensated}, {"已验证", st.Verified},
+		{"待验证", st.Unverified}, {"未执行", st.NotRun}, {"无需修改", st.Skipped}, {"未确认生效", st.WrittenNA},
+		{"已撤销", st.Compensated}, {"已验证", st.Verified},
 	} {
 		if item.n > 0 {
 			out = append(out, fmt.Sprintf("%s %d 项", item.name, item.n))
@@ -53,12 +53,14 @@ func (s *fwChangeSession) resultAt(i int) (*fw.Step, string, int) {
 	}
 	switch {
 	case r.Compensated:
-		return step, fw.ChangeCompensate, trafficToneInfo
+		return step, "已撤销本次修改", trafficToneInfo
 	case r.Status == fw.ChangeApplyFail || r.Status == fw.ChangePendingRec || r.Status == fw.ChangeTagFail:
 		return step, r.Status, trafficToneDanger
 	case r.Status == fw.ChangeVerifTO:
 		return step, "验证超时", trafficToneWarn
-	case r.Status == fw.ChangeWrittenNA || r.Status == fw.ChangeNotRun || r.Status == fw.ChangeUnchanged:
+	case r.Status == fw.ChangeWrittenNA:
+		return step, "已写入，未确认生效", trafficToneWarn
+	case r.Status == fw.ChangeNotRun || r.Status == fw.ChangeUnchanged:
 		return step, r.Status, trafficToneWarn
 	case step != nil && (step.ChangeTags || step.Kind == fw.Labels) && !r.TagsVerified:
 		return step, "标签未验证", trafficToneWarn
@@ -84,6 +86,16 @@ func (s *fwChangeSession) resultOrder() []int {
 
 func fwResultObject(step *fw.Step, i int) string {
 	if step != nil {
+		if step.Kind == fw.Create && step.After != nil && strings.HasPrefix(step.Group, "traffic-") {
+			r := step.After
+			family := trafficIPFamilyOf(strings.Split(r.LocalAddr, ",")[0])
+			if r.Action == fw.Allow && r.RemoteAddr != fw.Any {
+				return "允许 " + r.RemoteAddr
+			}
+			if r.Action == fw.Block && r.RemoteAddr != fw.Any {
+				return "阻止其他 " + family + " 来源"
+			}
+		}
 		return fwHistStepTitle(*step)
 	}
 	return fmt.Sprintf("第 %d 项", i+1)
@@ -96,8 +108,44 @@ const (
 	fwResultPageSize = 50
 )
 
+func (s *fwChangeSession) restoredQuickChange() bool {
+	if len(s.results) == 0 || len(s.results) != len(s.execSteps) || len(s.req.Steps) == 0 {
+		return false
+	}
+	restored := false
+	for i, r := range s.results {
+		if !strings.HasPrefix(s.execSteps[i].Group, "traffic-") {
+			return false
+		}
+		switch {
+		case r.Compensated:
+			restored = true
+		case !r.Written && (r.Status == fw.ChangeNotRun || r.Status == fw.ChangeApplyFail || r.Status == fw.ChangeUnchanged):
+		default:
+			return false
+		}
+	}
+	return restored
+}
+
+func (s *fwChangeSession) failureReason() string {
+	if s.firstIssue != "" && s.stats().Compensated > 0 {
+		return s.firstIssue
+	}
+	for _, r := range s.results {
+		switch r.Status {
+		case fw.ChangeApplyFail, fw.ChangeVerifTO, fw.ChangePendingRec, fw.ChangeWrittenNA, fw.ChangeTagFail:
+			if r.Problem != "" {
+				return r.Problem
+			}
+		}
+	}
+	return ""
+}
+
 func (a *App) fwChangeResultBody(c *ui.Context, s *fwChangeSession) {
 	st := s.stats()
+	reason := s.failureReason()
 	switch {
 	case s.preWriteErr != "":
 		fwChangeBanner(c, "未修改："+s.preWriteErr, colWarnBg, colWarnBorder, colWarn)
@@ -105,6 +153,21 @@ func (a *App) fwChangeResultBody(c *ui.Context, s *fwChangeSession) {
 		fwChangeBanner(c, "已取消后续步骤，已开始的项目见下方结果。", colWarnBg, colWarnBorder, colWarn)
 	case len(s.results) == 0:
 		fwChangeBanner(c, "尚未取得回读结果，请查看历史。", colWarnBg, colWarnBorder, colWarn)
+	case s.restoredQuickChange():
+		fwChangeBanner(c, "配置未成功，已恢复原有设置。", colWarnBg, colWarnBorder, colWarn)
+	case st.PendingRecover > 0:
+		fwChangeBanner(c, "部分修改尚未恢复，请查看原因。", colDangerBg, colDangerBorder, colDanger)
+	case st.Compensated > 0:
+		fwChangeBanner(c, "部分修改已撤销，其他项目的结果见下表。", colWarnBg, colWarnBorder, colWarn)
+	case st.Verified == 1 && len(s.execSteps) == 1 && st.TagFailed == 0 && strings.HasPrefix(s.execSteps[0].Group, "traffic-add-"):
+		fwChangeBanner(c, "已添加允许规则，实际连接尚未验证。", colSuccessBg, colSuccessBorder, colSuccess)
+	}
+	if reason != "" && s.preWriteErr == "" {
+		brief, _, _ := strings.Cut(reason, "；")
+		if len([]rune(brief)) > 90 {
+			brief = "请打开对应项目查看完整原因。"
+		}
+		fwCaption(c, "原因："+brief)
 	}
 	ui.Row(c).Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
 		for _, label := range st.labels() {
@@ -114,7 +177,7 @@ func (a *App) fwChangeResultBody(c *ui.Context, s *fwChangeSession) {
 				tone = trafficToneDanger
 			case strings.HasPrefix(label, "已验证"):
 				tone = trafficToneOK
-			case strings.HasPrefix(label, "已补偿"):
+			case strings.HasPrefix(label, "已撤销"):
 				tone = trafficToneInfo
 			}
 			trafficPill(c, label, tone)
@@ -161,7 +224,7 @@ func (a *App) fwChangeResultBody(c *ui.Context, s *fwChangeSession) {
 			a.fwChangeResultRow(c, s, i)
 		}
 	})
-	if s.started && s.execSnap.ID != "" && !s.plan.PureTags {
+	if s.started && s.execSnap.ID != "" && !s.plan.PureTags && !s.restoredQuickChange() {
 		fwCaption(c, "策略回读和实际访问分开记录，可在「访问验证」中查看实测结果。")
 	}
 }
@@ -188,7 +251,7 @@ func (a *App) fwChangeResultRow(c *ui.Context, s *fwChangeSession, i int) {
 			} else {
 				ui.Box(c).Width(bw).Shrink(0)
 			}
-			action := boolOnOff(r.Problem != "" && (tone == trafficToneDanger || tone == trafficToneWarn), "查看原因", "详情")
+			action := boolOnOff(r.Problem != "" && (r.Compensated || tone == trafficToneDanger || tone == trafficToneWarn), "查看原因", "详情")
 			fwAction(c, action, bw, colAccent, func() { a.fwResultDetail(step, name, op, label, r) }).Disabled(s.busy())
 		})
 	})
@@ -209,6 +272,9 @@ func (a *App) fwResultDetail(step *fw.Step, name, op, label string, r fw.Result)
 			trafficKV(c, "执行依据", resultFlagsText(r))
 			if step != nil && step.Reason != "" {
 				trafficKV(c, "操作原因", step.Reason)
+			}
+			if step != nil && step.After != nil && r.Rule == nil {
+				trafficKV(c, "原计划", fw.ChangeRuleDetail(*step.After))
 			}
 			if r.Rule != nil {
 				trafficKV(c, "回读规则", fw.ChangeRuleDetail(*r.Rule))

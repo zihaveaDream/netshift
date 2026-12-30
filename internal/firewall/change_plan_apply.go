@@ -143,17 +143,53 @@ func companionBlockCompanions(ctx context.Context, target Rule, p Policy, nextNa
 		}
 		for _, part := range ex {
 			pc := part
+			family := IPv4
+			if strings.Contains(pc.RemoteAddr, ":") {
+				family = IPv6
+			}
+			pc.Name = strings.TrimSuffix(strings.TrimSuffix(pc.Name, " IPv4"), " IPv6") + " " + family + " 阻止其他来源"
 			pc.ID = freshCreateRuleID(pc.ID, p.Device, nextNativeName())
 			pc.Enabled = true
-			out = append(out, Step{Kind: Create, After: &pc, Reason: "独占范围补集显式阻止（不修改全局默认动作）"})
+			out = append(out, Step{Kind: Create, After: &pc, Reason: "阻止指定范围以外的 " + family + " 来源，保留本机回环。"})
 			rangesDesc = append(rangesDesc, "远端 "+pc.RemoteAddr+" 端口 "+nonEmptyRuleText(pc.LocalPort))
 		}
 	}
 	return out, "新增 " + fmt.Sprint(len(out)) + " 条补集阻止规则：" + strings.Join(limitStrings(rangesDesc, 4), "；"), nil
 }
 
-func collectWideAllowsForItem(p Policy, wi *planWorkItem, target Rule) []Rule {
+// 只有同一实际程序的全部来源证据都能排除包规则时，才从冲突分析移除。
+func packageExcludedForTarget(r, target Rule, origins []Flow) bool {
+	if r.Extra["Package"] == "" || anyValue(target.Program) {
+		return false
+	}
+	found := false
+	for _, f := range origins {
+		if !samePath(f.Process.Path, target.Program) {
+			continue
+		}
+		if !f.Process.Identified() || !packageExcludesProcess(r, f.Process) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func collectWideAllowsForItem(p Policy, wi *planWorkItem, target Rule, origins []Flow) []Rule {
 	var wide []Rule
+	scope := target
+	if target.Direction == Inbound {
+		// 只允许指定来源时，原来独立放行的其他地址也要处理。
+		scope.RemoteAddr = Any
+		if v4, v6, err := SplitAddresses(target.LocalAddr); err == nil {
+			switch {
+			case v4 != "" && v6 == "":
+				scope.RemoteAddr = "0.0.0.0/0"
+			case v6 != "" && v4 == "":
+				scope.RemoteAddr = "::/0"
+			}
+		}
+	}
 	for _, r := range p.Rules {
 		if wi.base.Before != nil && r.Key() == wi.base.Before.Key() {
 			continue
@@ -164,7 +200,17 @@ func collectWideAllowsForItem(p Policy, wi *planWorkItem, target Rule) []Rule {
 		if !r.Enabled || !strings.EqualFold(r.Action, Allow) {
 			continue
 		}
-		if ok, _ := rulesOverlap(r, target); !ok {
+		if ok, _ := rulesOverlap(r, scope); !ok || packageExcludedForTarget(r, target, origins) {
+			continue
+		}
+		if target.Direction == Inbound {
+			if !anyValue(r.RemoteAddr) {
+				remaining, _, err := subtractAddressRangesForSimple(r.RemoteAddr, target.RemoteAddr)
+				if err == nil && remaining == "" {
+					continue
+				}
+			}
+			wide = append(wide, r)
 			continue
 		}
 		if ruleWiderThan(r, target) {
@@ -202,7 +248,7 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 
 	for _, cid := range wi.confIDs {
 		cp := findConflictByID(conflicts, cid)
-		if cp == nil || cp.Severity == ConflictInfo {
+		if cp == nil || cp.Severity == ConflictInfo || !cp.Resolved {
 			continue
 		}
 		sel := cp.Selected
@@ -247,7 +293,7 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 				}
 			}
 
-		case "wide_allow", "overlap_allow":
+		case "wide_allow", "overlap_same_action":
 			target := firstAfterRule(wi)
 			if target == nil {
 				continue
@@ -280,7 +326,6 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 					}
 					handledRules["wd:"+w.ID.Name] = true
 					if !w.Writable {
-						warns = append(warns, "宽规则「"+w.Name+"」不可写，未能停用（"+ChangeRuleOrigin(w)+"）")
 						continue
 					}
 					wc, wa := w, w
@@ -295,7 +340,10 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 					}
 				}
 				addBeforeSteps(dis)
-				wi.item.Impact = joinNotes(wi.item.Impact, "已选择停用宽规则以消除冲突覆盖。")
+				if kept := len(cp.Rules) - len(dis); kept > 0 {
+					warns = append(warns, fmt.Sprintf("保留 %d 条未停用的规则，其他设备仍可能访问。", kept))
+				}
+				wi.item.Impact = joinNotes(wi.item.Impact, fmt.Sprintf("将停用 %d 条规则。", len(dis)))
 			case "block_complement":
 				comp, desc, err := companionBlockCompanions(ctx, *target, p, nextNativeName)
 				if err != nil {
@@ -306,8 +354,8 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 				}
 			case "keep":
 				if cp.Kind == "wide_allow" {
-					warns = append(warns, "项目「"+wi.item.Object+"」保留了宽允许规则：其他来源仍可能通过原宽规则访问")
-					wi.item.Impact = joinNotes(wi.item.Impact, "剩余风险：原宽允许保留，其他来源仍可能通过它访问（用户已明确选择保留）。")
+					warns = append(warns, "保留其他规则后，其他设备仍可能访问。")
+					wi.item.Impact = joinNotes(wi.item.Impact, "保留其他规则。")
 				} else {
 					wi.item.Impact = joinNotes(wi.item.Impact, "保留重叠规则，未合并删除。")
 				}
@@ -328,7 +376,7 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 					wi.item.Impact = joinNotes(wi.item.Impact, "独占采用补集方案："+desc+"；原规则对象保持不动，本机回环不在补集阻止内。")
 				}
 			case "narrow_wide":
-				wide := collectWideAllowsForItem(p, wi, *target)
+				wide := cp.Rules
 				comp, note, err := narrowWideCompanions(ctx, wide, *target, p, tags, nextNativeName)
 				if err != nil {
 					blocks = append(blocks, "独占宽规则收窄受阻："+err.Error())
@@ -338,8 +386,6 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 					addBeforeSteps(comp)
 					wi.item.Impact = joinNotes(wi.item.Impact, "独占采用宽规则无损收窄："+note+"（标签随原实例保留、新建实例按预览映射继承）")
 				}
-			case "keep":
-				blocks = append(blocks, "项目「"+wi.item.Object+"」选择了保留现有放行，未满足独占补集要求，方案受阻。请改选补集阻止、宽规则收窄或明确返回编辑调整目标。")
 			}
 
 		case "explicit_block":
@@ -496,15 +542,24 @@ func applyItemChoices(ctx context.Context, wi *planWorkItem, conflicts []ChangeC
 		dedup[i].ID = fmt.Sprintf("it-%04d-%02d", wi.origIndex, i+1)
 	}
 	wi.steps = dedup
+	if len(dedup) != 0 {
+		wi.skip, wi.item.Skipped = false, false
+	}
 	wi.item.Steps = slices.Clone(dedup)
 	wi.item.Group = gTag
 
 	// 基于本项调整后的步骤做策略模拟重算，给出预期判定与「删除后仍可能允许」提示。
-	if len(dedup) > 0 || wi.item.Current != "" {
+	if wi.metadataOnly() {
+		wi.item.Impact = "访问权限不变。"
+	} else if len(dedup) > 0 || wi.item.Current != "" {
 		sim := simulatePolicyWithSteps(p, dedup)
 		var probe *Flow
 		var label string
-		if len(wi.steps) > 0 && wi.steps[0].After != nil && wi.item.Kind != Settings {
+		if wi.base.Exclusive && wi.base.After != nil {
+			f := probeFlowForRule(*wi.base.After)
+			probe = &f
+			label = "指定来源的预计访问权限"
+		} else if len(wi.steps) > 0 && wi.steps[0].After != nil && wi.item.Kind != Settings {
 			f := probeFlowForRule(*wi.steps[0].After)
 			probe = &f
 			label = "调整后目标流量预期策略判定"

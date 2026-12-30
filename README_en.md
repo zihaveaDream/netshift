@@ -8,7 +8,7 @@
 
 [简体中文](README.md) | English
 
-[![Version](https://img.shields.io/badge/version-v0.2.1-0052a8?style=flat-square)](mygo.json)
+[![Version](https://img.shields.io/badge/version-v0.2.2-0052a8?style=flat-square)](mygo.json)
 [![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![UI](https://img.shields.io/badge/UI-mygo%20v0.7.4-1f2937?style=flat-square)](https://github.com/egoist/mygo)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%201607%2B%20%2F%2011%20x64-0078D6?style=flat-square)](#build-and-run)
@@ -22,7 +22,7 @@
 
 **NetShift** helps you switch Windows network settings, investigate connections and manage the firewall. Keep Wi-Fi as your internet connection while using Ethernet for equipment on a customer's network. Save profiles by site or combine adapters, split routes and proxies into an environment, then check which services each adapter exposes.
 
-**Current source version: v0.2.1.** The new [Firewall](#firewall) workspace links listening ports to rules, maps connections by process, previews policy changes and lets you restore from snapshots.
+**Current source version: v0.2.2.** [Firewall](#firewall) quick configuration now distinguishes adding allowed sources from allowing only specified sources. This version improves policy checks for virtual adapters, change previews and rollback messages.
 
 [Published Windows x64 downloads](https://github.com/zihaveaDream/netshift/releases) | [Changelog](CHANGELOG.md) | [Build the current source](#portable-build-only)
 
@@ -169,9 +169,13 @@ See the [status guide](docs/images/firewall-guide-v0.2.1.png) for all labels. Ex
 
 [Select the adapters](docs/images/firewall-quick-v0.2.1.png) → [Check the resulting plan](docs/images/firewall-preview-v0.2.1.png)
 
-For specific sources, enter IPs, address ranges or CIDR blocks separated by commas. Advanced editing keeps the protocol, port, program, address family and adapter scope. Return to quick configuration to continue the draft. **Restore defaults** removes only exceptions entirely within the selected scope, keeping rules that also cover other addresses or adapters or whose scope is uncertain.
+Choose **Add allowed IPs/subnets** to allow additional sources while keeping existing permissions. For example, enter `192.168.2.196` on VMnet8 for TCP 20128. Check the program, adapter and local address in the preview. Review any existing blocks affecting the new source.
+
+Choose **Allow only specified IPs/subnets** to restrict other sources. Enter IPs, address ranges or CIDR blocks separated by commas. Review the proposed blocks or changes to existing rules, including IPv6 restrictions for dual-stack listeners. Advanced editing keeps the protocol, port, program, address family and adapter scope. Return to quick configuration to continue the draft. **Restore defaults** removes only exceptions entirely within the selected scope, keeping rules that also cover other addresses or adapters or whose scope is uncertain.
 
 #### Rules
+
+Renaming a rule shows the full old and new names in the preview and keeps access permissions unchanged. When changing source addresses, use **View rules** to review other rules that may still grant access. Protected rules are retained.
 
 Select **Rules** on a port, connection or event to inspect related rules. The source, search and manual filters apply together. **All rules** clears the source and current filters. Going back restores the original filters and position. Open rule details to look up related local ports.
 
@@ -320,14 +324,14 @@ Output directory: `build/windows-amd64/`. The script creates local files. The ma
 
 | File | Purpose |
 |---|---|
-| `netshift-v0.2.1.exe` | Portable executable |
-| `netshift-setup-v0.2.1-amd64.exe` | Windows x64 installer |
+| `netshift-v0.2.2.exe` | Portable executable |
+| `netshift-setup-v0.2.2-amd64.exe` | Windows x64 installer |
 | `SHA256SUMS.txt` | SHA-256 hashes for both files |
 
 In the download folder, compare each file hash with the checksum list from the same release:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\netshift-v0.2.1.exe, .\netshift-setup-v0.2.1-amd64.exe
+Get-FileHash -Algorithm SHA256 -LiteralPath .\netshift-v0.2.2.exe, .\netshift-setup-v0.2.2-amd64.exe
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 

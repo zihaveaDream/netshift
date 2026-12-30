@@ -52,6 +52,8 @@ type fwChangeSession struct {
 	progressDone, progressTotal int
 	resultPage                  int
 	progressLabel               string
+	timings                     []string
+	firstIssue                  string
 	results                     []fw.Result
 	execSnap                    fw.Snapshot
 	execSteps                   []fw.Step
@@ -94,6 +96,7 @@ func (s *fwChangeSession) syncStage() {
 		return
 	}
 	previous := s.dlg.Title
+	s.dlg.hideCancel = s.running && s.progressTotal == 1
 	switch s.stage() {
 	case 0:
 		s.dlg.Title, s.dlg.Cancel = s.previewDialogTitle(), "取消"
@@ -243,8 +246,10 @@ func (s *fwChangeSession) stats() fwChangeResultStats {
 		case fw.ChangeTagFail:
 			// 单独写标签失败只记一次，不重复计入规则失败或待验证。
 			st.TagFailed++
-		case fw.ChangeNotRun, fw.ChangeUnchanged:
+		case fw.ChangeNotRun:
 			st.NotRun++
+		case fw.ChangeUnchanged:
+			st.Skipped++
 		case fw.ChangeTagOK:
 			if r.TagsVerified {
 				st.Verified++
@@ -358,9 +363,9 @@ func (a *App) fwShowPreview(req fw.Request) {
 		a.fwDetails("预览请求无效", "无法复制变更意图："+err.Error())
 		return
 	}
-	policyCopy, err1 := fw.Clone(a.fw.policy)
-	tagsCopy, err2 := fw.Clone(a.fw.tags)
-	if err1 != nil || err2 != nil {
+	policyCopy := a.fw.policy.FreezeForChange()
+	tagsCopy, err := fw.Clone(a.fw.tags)
+	if err != nil {
 		a.fwDetails("预览冻结失败", "复制当前策略或标签快照失败，请重新读取策略后再试。")
 		return
 	}
@@ -386,6 +391,16 @@ func (a *App) fwShowPreview(req fw.Request) {
 	}
 
 	a.fwPresentChange(sess)
+	// 快捷配置已逐个复核进程与绑定。固定端口、无需共享程序分析时，
+	// 不再启动与本次预览无关的第二轮全机监听采样。
+	rename := len(sess.plan.Steps) == 1 && fwRenameOnly(sess.plan.Steps[0])
+	if cloned.ParentID == "" && !cloned.WholeProgram && (rename || len(cloned.Origin) > 0 &&
+		a.fwQuickDraft() != nil) && !slices.ContainsFunc(sess.plan.Conflicts, func(c fw.ChangeConflict) bool {
+		return c.Kind == "shared_process"
+	}) {
+		sess.preloading = false
+		return
+	}
 
 	// 异步补充监听上下文（共享进程、端口占用核对）；策略与版本始终保持冻结值。
 	dir := sess.dir

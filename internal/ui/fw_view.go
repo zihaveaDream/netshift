@@ -224,6 +224,7 @@ type fwDialog struct {
 	Body, Actions func(*ui.Context)
 	Confirm       func(*ui.Context) // 必选的确认条件固定在正文之外
 	Dirty, Locked func() bool
+	hideCancel    bool
 	OnClose       func()
 	scroll        ui.ScrollState
 	entered       bool
@@ -432,9 +433,11 @@ func (a *App) fwDialogs(c *ui.Context) {
 				if label == "" {
 					label = "取消"
 				}
-				cancel := button(c, label, fwButtonWidth(label), func() { a.fwDismiss(d) }).Disabled(locked).Shrink(0)
-				if (!d.entered || d.restoreFocus) && !locked {
-					initialFocus = cancel
+				if !d.hideCancel {
+					cancel := button(c, label, fwButtonWidth(label), func() { a.fwDismiss(d) }).Disabled(locked).Shrink(0)
+					if (!d.entered || d.restoreFocus) && !locked {
+						initialFocus = cancel
+					}
 				}
 				ui.Spacer(c).Grow(1)
 				if d.Actions != nil {

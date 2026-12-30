@@ -26,6 +26,18 @@ func (a *App) fwPreviewRows(c *ui.Context, sess *fwChangeSession) {
 		}
 	}
 	steps := sess.plan.Steps
+	if len(steps) == 1 && fwRenameOnly(steps[0]) {
+		st := steps[0]
+		fwPanel(c, func() {
+			fwSectionTitle(c, "只修改规则名称，访问权限不变")
+			trafficKV(c, "原名称", st.Before.Name)
+			trafficKV(c, "新名称", st.After.Name)
+			fwAction(c, "详情", 64, colAccent, func() {
+				a.fwPreviewDetail(st, byID[st.ID], fwPreviewFields(st, sess.frozenPolicy.Adapters), sess.frozenPolicy.Adapters)
+			}).Label("查看变更 " + st.ID)
+		})
+		steps = nil
+	}
 	for len(steps) > 0 {
 		tags := steps[0].Kind == fw.Labels
 		n := 1
@@ -126,6 +138,12 @@ func fwPreviewFields(st fw.Step, ads []fw.Adapter) []fwPreviewField {
 	return fields
 }
 
+func fwRenameOnly(st fw.Step) bool {
+	b, a := st.Before, st.After
+	return st.Kind == fw.Edit && !st.ChangeTags && b != nil && a != nil &&
+		b.Name != a.Name && b.Description == a.Description && b.Group == a.Group && fw.ChangeSameConditions(*b, *a)
+}
+
 func fwPreviewInterfaces(r fw.Rule, ads []fw.Adapter) string {
 	if len(r.Interfaces) <= 1 {
 		return fwRuleIfaceSummary(r, ads)
@@ -186,7 +204,7 @@ func (a *App) fwPreviewRow(c *ui.Context, sess *fwChangeSession, st fw.Step, it 
 		}
 		if len(sess.req.Origin) > 0 && st.Kind == fw.Create && r.Direction == fw.Inbound &&
 			r.Program == sess.req.Origin[0].Process.Path && r.Protocol == sess.req.Origin[0].Protocol && r.LocalPort == itoaUI(int(sess.req.Origin[0].LocalPort)) {
-			title = fwRuleIfaceSummary(*r, ads)
+			title = strings.TrimPrefix(fwRuleIfaceSummary(*r, ads), "VMware Network Adapter ")
 			scope = fwRuleAnyText(r.LocalAddr, "全部本地地址")
 			if ipFamily := trafficIPFamilyOf(r.LocalAddr); ipFamily != "" {
 				scope = ipFamily + "    " + scope
@@ -220,6 +238,9 @@ func (a *App) fwPreviewRow(c *ui.Context, sess *fwChangeSession, st fw.Step, it 
 			afterTone = trafficToneMuted
 		}
 		sub = fwRuleAnyText(r.RemoteAddr, boolOnOff(r.Direction == fw.Outbound, "所有目标", "所有来源"))
+		if r.Action == fw.Block && strings.HasPrefix(st.Group, "traffic-") && r.RemoteAddr != fw.Any {
+			sub = "其他来源"
+		}
 	} else if st.Kind == fw.Delete {
 		afterTone = trafficToneDanger
 	}
