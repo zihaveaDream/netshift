@@ -76,9 +76,6 @@ func (a *App) fwChangePreviewBody(c *ui.Context, sess *fwChangeSession) {
 			})
 		}
 	}
-	if sess.currentIssue != nil && sess.currentIssue() == fwPolicyChecking {
-		fwCaption(c, fwPolicyChecking)
-	}
 	if sess.preloading {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Spinner(c).Size(14, 14)

@@ -1092,7 +1092,14 @@ func TestSnapshotHistoryWindowAndActions(t *testing.T) {
 	}
 	tt.Frame()
 	if app.Snap.Selected == "" || !tt.HasText("记录（恢复后）") || !tt.HasText("判定") {
-		t.Errorf("compare panel: selected %q", app.Snap.Selected)
+		t.Errorf("compare dialog: selected %q", app.Snap.Selected)
+	}
+	if err := tt.Click("关闭对比"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.Snap.Selected != "" || tt.HasText("关闭对比") {
+		t.Fatal("关闭后应回到配置历史列表")
 	}
 	if err := tt.Click("锁定"); err != nil {
 		t.Fatal(err)

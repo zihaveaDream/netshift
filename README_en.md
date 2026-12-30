@@ -38,7 +38,7 @@ Target platforms: **Windows 10 version 1607 (build 14393), Windows 11 and Window
 2. **Select an adapter.** Click the [adapter name](docs/images/picker-ui6-v0.2.0.png) at the top left. Check its current IP, gateway and DNS. Physical adapters appear first. You can also show virtual and VPN adapters in the picker.
 3. **Prepare the draft.** Choose automatic, manual or unchanged settings independently for IPv4 and DNS. For instance, let the router assign your IP and set DNS manually. Smart paste previews clipboard values before filling the form.
 4. **Save or apply.** To reuse the configuration, open the profile editor, enter a name and site, then choose **Save as new**. To change the adapter, first restart as administrator as described below. Select **Preview changes**, check the adapter and differences, then confirm.
-5. **Check the result.** NetShift reads the settings back after applying them. To restore a previous configuration, open **History**, select a record and [compare the live and recorded values](docs/images/history-compare-v0.2.0.png) before confirming.
+5. **Check the result.** NetShift reads the settings back after applying them. In **History**, select **Compare** next to a record to see the current and recorded values in a dialog. Press Esc or select **Close comparison** to return to your place in the list. To revert to the recorded settings, select **Restore** separately and confirm.
 
 > **Permissions and connectivity**
 >
@@ -179,7 +179,9 @@ Renaming a rule shows the full old and new names in the preview and keeps access
 
 Select **Rules** on a port, connection or event to inspect related rules. The source, search and manual filters apply together. **All rules** clears the source and current filters. Going back restores the original filters and position. Open rule details to look up related local ports.
 
-While full policy checks run, the early catalog is read-only. Once ready, you can create rules and edit, enable, disable or delete writable ones. Detailed forms open in a side panel. Closing an unsaved edit offers the choice to keep editing or discard changes.
+You can start configuring a port or drafting a new rule while firewall rules load. A status message appears above the preview button. Preview becomes available automatically once the rules and tags have loaded and the form is valid. If loading fails, retry from the form without losing your draft.
+
+Existing rules are read-only while loading. Once ready, you can edit, enable, disable or delete writable rules. Detailed forms open in a side panel. Closing an unsaved edit offers the choice to keep editing or discard changes.
 
 - **Filter and select:** filter by tag, target program and additional conditions. Select all covers every page of the filtered results and skips rows without a reliable identity. The toolbar counts writable, read-only and hidden selections. Hidden rows remain checked but are excluded from batch operations. When processing only executable items, dependent steps stay together.
 - **Local tags:** even read-only rules can have local tags when their identity is known. Names contain 1–14 characters. Bulk edits can keep, add or remove assignments. A color change affects all uses of that tag. The temporary-rule tag persists across restarts; delete the rule manually when finished.

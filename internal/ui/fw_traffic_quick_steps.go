@@ -702,22 +702,19 @@ func (d *trafficQuickDraft) originProblem(a *App) string {
 	case len(d.origin) == 0 || d.localPort == 0 || d.proto != fw.TCP && d.proto != fw.UDP ||
 		d.portText != strconv.Itoa(int(d.localPort)):
 		return "原协议或端口未核实，请重新选择端口。"
-	case s.policyErr != "" || s.watchErr != "" || len(s.policy.Missing) > 0 && s.policy.Version != "":
-		return "防火墙策略读取不完整，请重新读取。"
-	case s.tagErr != "":
-		return "本地标签读取失败，请重新读取。"
-	case s.reading || s.readAgain || s.policy.Device == "" || s.policy.Version == "" ||
-		s.policy.ActiveRules == nil || len(s.policy.Profiles) == 0 || s.tags.Version == "":
-		return "完整策略和本地标签就绪后即可预览。"
+	}
+	issue := s.draftReadProblem()
+	switch {
+	case issue == fwPolicyChecking:
+		return issue
+	case s.watchErr != "" || !s.hasFullProfiles():
+		return fwPolicyLoadFailed
+	case issue != "":
+		return issue
 	case d.policyVersion != "" && d.policyVersion != s.policy.Version || d.tagVersion != "" && d.tagVersion != s.tags.Version:
 		return "策略或标签已变化，请重新打开配置。"
 	case s.traffic.adaptersErr != "" || s.traffic.portsErr != "" && len(s.traffic.portsMissing) == 0:
 		return "网卡或端口数据已过期，请重新读取。"
-	}
-	for _, profile := range s.policy.Profiles {
-		if len(profile.Missing) != 0 {
-			return "网络配置文件读取不完整，请重新读取。"
-		}
 	}
 	ref := d.origin[0].Process
 	for _, f := range d.origin {

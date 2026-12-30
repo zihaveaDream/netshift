@@ -425,7 +425,9 @@ func (a *App) fwDialogs(c *ui.Context) {
 			if d.Confirm != nil {
 				d.Confirm(c)
 			}
-			if d.Error != "" {
+			if fwDraftReadMessage(d.Error) {
+				a.fwDraftReadBanner(c, d.Error)
+			} else if d.Error != "" {
 				a.fwDialogError(c, d.Error)
 			}
 			ui.Row(c).Wrap().Shrink(0).AlignItems(ui.Center).Gap(8).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(colBorderSoft).Children(func() {
@@ -473,6 +475,25 @@ func (a *App) fwDialogs(c *ui.Context) {
 		initialFocus.Focus()
 		d.entered = true
 	}
+}
+
+// 读取状态固定在操作区上方，长表单滚动时也能看到预览暂不可用的原因。
+func (a *App) fwDraftReadBanner(c *ui.Context, message string) {
+	if message == fwPolicyChecking {
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Padding(7, 10).Radius(ctrlRadius).Background(colAccentSoft).Children(func() {
+			ui.Spinner(c).Size(15, 15).Shrink(0)
+			ui.Text(c, message).FontSize(bodySize - 1).TextColor(colAccentSoftText).Grow(1).MinWidth(0).Wrap()
+		})
+		return
+	}
+	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Padding(6, 10).Radius(ctrlRadius).Background(colDangerBg).Children(func() {
+		nsIcon(c, "alert", 16, colDanger)
+		ui.Text(c, message).FontSize(bodySize - 1).TextColor(colDanger).Grow(1).MinWidth(0).Wrap()
+		if reason := a.fwProblems(); reason != "" {
+			nsAction(c, "info", "查看原因", func() { a.fwDetails(message, reason) }).Label("配置预览：查看原因").Shrink(0)
+		}
+		button(c, "重新读取", fwButtonWidth("重新读取"), a.fwRetryDraftRead).Label("配置预览：重新读取").Disabled(a.fw.writing || a.fw.reading).Shrink(0)
+	})
 }
 
 func (a *App) fwDialogError(c *ui.Context, message string) {

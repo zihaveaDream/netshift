@@ -86,7 +86,8 @@ type SnapshotState struct {
 	Query       string
 	Adapter     string // the adapter filter by connection name, "" or 全部网卡 for all
 	Location    string
-	Selected    string // the record the detail panel shows
+	Selected    string // the record shown in the read-only comparison dialog
+	comparison  *model.Snapshot
 	CompareWith string // the record to compare with, "" for the live adapter
 	Page        int
 	pageKey     string

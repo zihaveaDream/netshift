@@ -259,6 +259,9 @@ func (a *App) fwPushRuleEditor(ed *fwRuleEditorState) {
 		Locked: func() bool { return a.fw.writing },
 		Body: func(c *ui.Context) {
 			a.fwRuleEditorBody(c, ed)
+			if fwDraftReadMessage(ed.errText) {
+				ed.errText = ""
+			}
 			d.Error = firstNonEmptyUI(ed.previewProblem(), ed.errText)
 		},
 		Confirm: func(c *ui.Context) {
@@ -271,9 +274,12 @@ func (a *App) fwPushRuleEditor(ed *fwRuleEditorState) {
 			if ed.fromQuick {
 				button(c, "返回快捷配置", bw, func() { a.fwEditorReturnToQuick(ed) }).Disabled(a.fw.writing || ed.previewDisabled() && ed.signature() != ed.initialSig)
 			}
-			primaryButton(c, "生成变更预览", bw, func() {
+			preview := primaryButton(c, "生成变更预览", bw, func() {
 				a.fwRuleEditorPreview(ed)
 			}).Disabled(ed.previewDisabled() || a.fw.writing)
+			if problem := ed.previewProblem(); problem != "" {
+				nsTooltip(c, preview, problem)
+			}
 		},
 	})
 	d.OnClose = func() {
@@ -422,6 +428,8 @@ func (ed *fwRuleEditorState) signature() string {
 	drafts := make([]fw.Rule, len(ed.seeds))
 	for i := range ed.seeds {
 		drafts[i] = ed.seeds[i].draft
+		// 首次加载补齐设备标识属于后台读数，不是用户编辑。
+		drafts[i].ID.Device = ""
 	}
 	payload := struct {
 		Drafts []fw.Rule
@@ -1031,16 +1039,27 @@ func (a *App) fwEditorNeedsRiskAck(ed *fwRuleEditorState, expanded []fw.Rule) bo
 }
 
 func (a *App) fwEditorBlocker(ed *fwRuleEditorState) string {
-	switch {
-	case a.fw.writing:
+	if a.fw.writing {
 		return "正在应用其他变更。"
-	case ed.policyVer != a.fw.policy.Version || ed.tagVer != a.fw.tags.Version:
-		return "策略或标签已更新，请重新核对原规则。"
-	case ed.fromQuick:
-		return a.fwQuickOriginProblem()
 	}
 	if problem := a.fw.draftReadProblem(); problem != "" {
 		return problem
+	}
+	// 独立新建允许在首轮读取中填写。首次就绪只绑定空版本；旧版本不可被刷新覆盖。
+	if ed.baseReq.Kind == fw.Create && ed.baseReq.ParentID == "" && !ed.fromQuick && len(ed.baseReq.Origin) == 0 &&
+		len(ed.seeds) == 1 && ed.seeds[0].before == nil && ed.seeds[0].kind == fw.Create {
+		if ed.policyVer == "" {
+			ed.policyVer = a.fw.policy.Version
+		}
+		if ed.tagVer == "" {
+			ed.tagVer = a.fw.tags.Version
+		}
+	}
+	if ed.policyVer != a.fw.policy.Version || ed.tagVer != a.fw.tags.Version {
+		return "策略或标签已更新，请重新核对原规则。"
+	}
+	if ed.fromQuick {
+		return a.fwQuickOriginProblem()
 	}
 	if a.fw.tab == fwConnections && len(ed.baseReq.Origin) != 0 {
 		return a.fwConnOriginProblem(ed.baseReq.Origin[0])

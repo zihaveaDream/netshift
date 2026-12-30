@@ -325,7 +325,8 @@ func (a *App) fwRulesPage(c *ui.Context, w, h float32) {
 			ui.Spacer(c).Grow(1)
 			fwAction(c, boolOnOff(v.More, "收起筛选", "更多筛选"), bw, colLabel, func() { v.More = !v.More })
 			nsAction(c, "refresh", "刷新", a.fwRefresh).Width(bw).Shrink(0).Disabled(s.writing)
-			primaryButton(c, "新增规则", bw, a.fwOpenRuleCreateChooser).PaddingX(6).Shrink(0).Disabled(s.writing || s.policy.Version == "")
+			// 新建空白草稿无需等待系统规则。只在预览时绑定完整策略和标签版本。
+			primaryButton(c, "新增规则", bw, a.fwOpenRuleCreateChooser).PaddingX(6).Shrink(0).Disabled(s.writing)
 		})
 
 		shown, total, meta, empty := a.fwRuleMatchesInView(v)

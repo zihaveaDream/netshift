@@ -102,7 +102,7 @@ func TestFWAcceptQuickPendingPolicy(t *testing.T) {
 		captureFWDialog(t, tt, fmt.Sprintf("port-quick-pending-%d", w))
 		d := a.fwQuickDraft()
 		if d == nil || !d.dlg.Dirty() || d.previewBlocker == "" || d.advancedBlocker == "" ||
-			!strings.Contains(d.previewBlocker, "完整策略") || !tt.HasText(d.previewBlocker) || !tt.HasText("预览变更") {
+			d.previewBlocker != fwPolicyChecking || !tt.HasText("正在加载防火墙规则，请稍候…") || !tt.HasText("预览变更") {
 			t.Fatal("已有调整但策略未就绪时应禁用预览并说明原因")
 		}
 		for _, ad := range d.adapters {

@@ -335,8 +335,13 @@ func (a *App) fwPresentChange(sess *fwChangeSession) {
 	sess.rebuild()
 	sess.dlg = a.fwPush(fwDialog{
 		Title: sess.previewDialogTitle(), Cancel: "取消",
-		Locked:  func() bool { return sess.running || sess.auxRunning },
-		Body:    func(c *ui.Context) { a.fwChangeBody(c, sess) },
+		Locked: func() bool { return sess.running || sess.auxRunning },
+		Body:   func(c *ui.Context) { a.fwChangeBody(c, sess) },
+		Confirm: func(c *ui.Context) {
+			if sess.stage() == 0 && sess.currentIssue != nil && sess.currentIssue() == fwPolicyChecking {
+				a.fwDraftReadBanner(c, fwPolicyChecking)
+			}
+		},
 		Actions: func(c *ui.Context) { a.fwChangeActions(c, sess) },
 		OnClose: func() {
 			sess.closed = true
@@ -391,10 +396,13 @@ func (a *App) fwShowPreview(req fw.Request) {
 	}
 
 	a.fwPresentChange(sess)
-	// 快捷配置已逐个复核进程与绑定。固定端口、无需共享程序分析时，
-	// 不再启动与本次预览无关的第二轮全机监听采样。
+	// 只有需要核对同程序其他端口时才补充监听清单。固定端口的独立
+	// 新建与编辑已具备全部预览条件，来源进程仍按原流程复核。
 	rename := len(sess.plan.Steps) == 1 && fwRenameOnly(sess.plan.Steps[0])
-	if cloned.ParentID == "" && !cloned.WholeProgram && (rename || len(cloned.Origin) > 0 &&
+	fixedPort := len(cloned.Origin) == 0 && len(cloned.Steps) > 0 && !slices.ContainsFunc(cloned.Steps, func(st fw.Step) bool {
+		return st.Kind != fw.Create && st.Kind != fw.Edit || st.After == nil || st.After.LocalPort == "" || st.After.LocalPort == fw.Any
+	})
+	if cloned.ParentID == "" && !cloned.WholeProgram && (rename || fixedPort || len(cloned.Origin) > 0 &&
 		a.fwQuickDraft() != nil) && !slices.ContainsFunc(sess.plan.Conflicts, func(c fw.ChangeConflict) bool {
 		return c.Kind == "shared_process"
 	}) {

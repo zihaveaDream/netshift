@@ -187,7 +187,10 @@ func (a *App) fwOpenQuick(req fw.Request) {
 	dlgVal.Actions = func(c *ui.Context) {
 		bw := fwButtonWidth("高级编辑", "预览变更")
 		nsTooltip(c, button(c, "高级编辑", bw, func() { a.switchQuickToAdvanced(d) }).Disabled(d.advancedBlocker != ""), firstNonEmptyUI(d.advancedBlocker, "保留程序、协议、端口、地址和网卡，进入高级编辑"))
-		primaryButton(c, "预览变更", bw, func() { a.previewQuickDraft(d) }).Disabled(d.previewBlocker != "")
+		preview := primaryButton(c, "预览变更", bw, func() { a.previewQuickDraft(d) }).Disabled(d.previewBlocker != "")
+		if d.previewBlocker != "" {
+			nsTooltip(c, preview, d.previewBlocker)
+		}
 	}
 	// fwPush 内部按值存储副本，必须保存其返回的指针以进行栈内身份比较。
 	d.dlg = a.fwPush(dlgVal)
@@ -350,12 +353,18 @@ func (a *App) fwQuickBody(c *ui.Context, d *trafficQuickDraft) {
 		})
 	}
 	d.previewBlocker, d.advancedBlocker = d.quickButtonProblems(a)
+	if fwDraftReadMessage(d.errText) {
+		// 进程复核期间可能恰逢策略刷新。等待状态只跟随本帧读数。
+		d.errText = ""
+	}
 	d.dlg.Error = d.errText
-	if d.previewBlocker == quickNoIntent {
+	if fwDraftReadMessage(d.previewBlocker) {
+		d.dlg.Error = d.previewBlocker
+	} else if d.previewBlocker == quickNoIntent {
 		fwCaption(c, d.previewBlocker)
 	} else if d.previewBlocker == "" && d.advancedBlocker != "" {
 		fwCaption(c, d.advancedBlocker)
-	} else if d.checking || s.reading || s.readAgain {
+	} else if d.checking {
 		fwCaption(c, d.previewBlocker)
 	} else if !invalidSource && d.errText == "" {
 		d.dlg.Error = d.previewBlocker

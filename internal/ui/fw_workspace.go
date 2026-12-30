@@ -258,12 +258,14 @@ func (a *App) fwResume() {
 	s.viewCtx, s.stopView = context.WithCancel(s.ctx)
 	ctx, tab := s.viewCtx, s.tab
 	// 策略监听覆盖整个防火墙工作区。页面切换只重启各自的流量采样。
-	read := s.needsPolicyOnEnter(time.Now())
+	now := time.Now()
+	read := s.needsPolicyOnEnter(now)
+	tagsOnly := s.canRetryTags(now)
 	if s.stopWatch == nil || s.watchErr != "" {
 		a.fwWatchPolicy()
 	}
 	if read {
-		a.fwReadPolicy()
+		a.fwLoadPolicy(tagsOnly)
 	}
 	a.fwRefreshPage()
 	if tab != fwPorts && tab != fwConnections {
@@ -291,8 +293,26 @@ func (a *App) fwResume() {
 // 短时间内在五个子页间往返复用已验证读数。重新进入工作区、通知失败、
 // 读数缺失或过期时重新取数，手动刷新和系统变更不受此限制。
 func (s *firewallWorkspace) needsPolicyOnEnter(now time.Time) bool {
-	return !s.reading && (s.stopWatch == nil || s.watchErr != "" || s.policyErr != "" || s.tagErr != "" ||
-		s.policy.Version == "" || len(s.policy.Missing) != 0 || now.Before(s.policy.At) || now.Sub(s.policy.At) >= 30*time.Second)
+	return !s.reading && (!s.recentPolicy(now) || s.tagErr != "" || s.tags.Version == "")
+}
+
+func (s *firewallWorkspace) recentPolicy(now time.Time) bool {
+	return s.stopWatch != nil && s.watchErr == "" && s.policyErr == "" && s.policy.Device != "" &&
+		s.policy.Version != "" && s.policy.ActiveRules != nil && len(s.policy.Missing) == 0 && s.hasFullProfiles() &&
+		!now.Before(s.policy.At) && now.Sub(s.policy.At) < 30*time.Second
+}
+
+func (s *firewallWorkspace) hasFullProfiles() bool {
+	for _, profile := range s.policy.Profiles {
+		if len(profile.Missing) != 0 {
+			return false
+		}
+	}
+	return len(s.policy.Profiles) != 0
+}
+
+func (s *firewallWorkspace) canRetryTags(now time.Time) bool {
+	return !s.writing && s.draftReadProblem() == fwTagLoadFailed && s.recentPolicy(now)
 }
 
 func (a *App) fwWatchPolicy() {
@@ -365,6 +385,24 @@ func (a *App) fwRefreshPage() {
 // 同时只允许一份策略读取；视图换代、写入及变更通知使迟到结果失效。
 // 读取针对全量来源，界面的筛选与排序不传给系统。
 func (a *App) fwReadPolicy() {
+	a.fwLoadPolicy(false)
+}
+
+// 用户主动重试时，若只有本地标签失败，用仍在监听的完整策略重新关联标签。
+// 真实系统变更、手动刷新和首次进入始终保留原有的全量读取路径。
+func (a *App) fwRetryDraftRead() {
+	s := &a.fw
+	if s.reading || s.readAgain || s.writing {
+		return
+	}
+	if s.watchErr != "" {
+		a.fwRefresh()
+		return
+	}
+	a.fwLoadPolicy(s.canRetryTags(time.Now()))
+}
+
+func (a *App) fwLoadPolicy(tagsOnly bool) {
 	s := &a.fw
 	if s.viewCtx == nil || s.ctx == nil || a.store == nil || a.isClosed() {
 		return
@@ -409,10 +447,18 @@ func (a *App) fwReadPolicy() {
 			})
 		}
 	}
+	var cached fw.Policy
+	if tagsOnly {
+		cached = s.policy.FreezeForChange()
+	}
 	go func() {
 		defer cancel()
 		defer timer.Stop()
-		p, err := fw.ReadPolicyProgress(ctx, publish)
+		p := cached
+		var err error
+		if !tagsOnly {
+			p, err = fw.ReadPolicyProgress(ctx, publish)
+		}
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -426,7 +472,7 @@ func (a *App) fwReadPolicy() {
 				return false
 			}
 			s.reading, s.showReading, s.stopPolicy = false, false, nil
-			if s.readAgain {
+			if s.readAgain || tagsOnly && (!s.recentPolicy(time.Now()) || s.policy.Version != p.Version || s.policy.Device != p.Device) {
 				s.resetPortPolicy()
 				// 查询期间收到了真实变更通知。丢弃过期结果，新一轮仍会发布快速目录。
 				a.fwReadPolicy()
@@ -443,9 +489,11 @@ func (a *App) fwReadPolicy() {
 				}
 				return true
 			}
-			// 同一编辑版本的两次采样也可能有不同的端点网卡证据。
-			s.traffic.listeners, s.traffic.nicCache = nil, nil
-			s.policy, s.policyErr = p, ""
+			if !tagsOnly {
+				// 同一编辑版本的两次采样也可能有不同的端点网卡证据。
+				s.traffic.listeners, s.traffic.nicCache = nil, nil
+				s.policy, s.policyErr = p, ""
+			}
 			if tagErr != nil {
 				s.tagErr = tagErr.Error()
 			} else {
@@ -456,19 +504,25 @@ func (a *App) fwReadPolicy() {
 	}()
 }
 
-const fwPolicyChecking = "正在核对策略，请等待更新完成。"
+const (
+	fwPolicyChecking   = "正在加载防火墙规则，请稍候…"
+	fwPolicyLoadFailed = "防火墙规则加载失败"
+	fwTagLoadFailed    = "标签加载失败"
+)
+
+func fwDraftReadMessage(issue string) bool {
+	return issue == fwPolicyChecking || issue == fwPolicyLoadFailed || issue == fwTagLoadFailed
+}
 
 // 只读目录、入站快照和缺少来源的策略可以浏览，不能用来提交草稿。
 func (s *firewallWorkspace) draftReadProblem() string {
 	switch {
-	case s.policyErr != "" || s.tagErr != "":
-		return "策略或标签读取失败，请重新读取后预览。"
 	case s.reading || s.readAgain:
 		return fwPolicyChecking
-	case s.policy.Device == "" || s.policy.Version == "" || s.policy.ActiveRules == nil || s.tags.Version == "":
-		return "完整策略和本地标签就绪后即可预览。"
-	case len(s.policy.Missing) != 0:
-		return "策略读取不完整，请重新读取后预览。"
+	case s.policyErr != "" || s.policy.Device == "" || s.policy.Version == "" || s.policy.ActiveRules == nil || len(s.policy.Missing) != 0:
+		return fwPolicyLoadFailed
+	case s.tagErr != "" || s.tags.Version == "":
+		return fwTagLoadFailed
 	}
 	return ""
 }

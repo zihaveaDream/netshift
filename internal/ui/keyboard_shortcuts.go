@@ -126,7 +126,7 @@ func (a *App) mainModalOpen() bool {
 	if a.Apply.Pending != nil && a.Apply.Pending.Open {
 		return true
 	}
-	if a.Snap.ConfirmID != "" || a.Snap.ExitOpen {
+	if a.Snap.ConfirmID != "" || a.Snap.ExitOpen || w.page == pageSnapshots && a.Snap.Selected != "" {
 		return true
 	}
 	return false

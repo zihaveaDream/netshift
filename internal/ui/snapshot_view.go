@@ -133,9 +133,8 @@ func (a *App) SnapshotHistoryView(c *ui.Context) {
 
 // snapshotPageView draws the configuration history page: temporary
 // configurations with their countdown on top, the timeline of every
-// adapter's changes under the filters, and a comparison panel for the
-// selected record. Embedded pages fill the container and skip the status bar
-// and dialogs owned by the main view root.
+// adapter's changes under the filters. Comparison is a modal, independent of
+// the timeline's scroll position and the restore confirmation flow.
 func (a *App) snapshotPageView(c *ui.Context, embedded bool) {
 	useTheme(c)
 	a.localeEnsureLoaded()
@@ -155,11 +154,6 @@ func (a *App) snapshotPageView(c *ui.Context, embedded bool) {
 					a.snapshotPendingPanel(c, pending)
 				}
 				a.snapshotTimelinePanel(c, histories, rows)
-				if a.Snap.Selected != "" {
-					if row := a.snapshotRowOf(rows, a.Snap.Selected); row.rec != nil {
-						a.snapshotComparePanel(c, row)
-					}
-				}
 			})
 		})
 		footerBar(c, func() {
@@ -180,6 +174,19 @@ func (a *App) snapshotPageView(c *ui.Context, embedded bool) {
 			statusBar(c, a.statusText(), a.Version(), a.busyNow())
 		}
 	})
+	if id := a.Snap.Selected; id != "" && !a.restorePreviewOpen() && a.Snap.ConfirmID == "" && !a.Snap.ExitOpen {
+		rec := a.snapshotRowOf(rows, id).rec
+		if a.Snap.comparison == nil || a.Snap.comparison.ID != id {
+			if rec == nil {
+				a.closeSnapshotComparison()
+			} else {
+				a.Snap.comparison = rec.Clone()
+			}
+		}
+		if selected := a.Snap.comparison; selected != nil {
+			a.snapshotCompareDialog(c, selected, rec == nil)
+		}
+	}
 	if !embedded {
 		a.snapshotDialogs(c)
 	}
@@ -510,11 +517,8 @@ func (a *App) snapshotRowView(c *ui.Context, row snapshotRow, colTime, colIf, co
 	actions := func() {
 		snapshotRestoreRowButton(c, nsLabel("恢复", "Restore"), a.busyNow(), func() { a.snapshotRestoreManual(rec.ID) })
 		snapshotCompareRowButton(c, nsLabel("对比", "Compare"), a.Snap.Selected == rec.ID, func() {
-			if a.Snap.Selected == rec.ID {
-				a.Snap.Selected = ""
-			} else {
-				a.Snap.Selected = rec.ID
-			}
+			a.Snap.Selected = rec.ID
+			a.Snap.comparison = rec.Clone()
 		})
 		nsAction(c, "", nsLabel("另存预设", "Save preset"), func() { a.SaveSnapshotAsPreset(rec.ID) }).Shrink(0)
 		nsAction(c, "", lockLabel(rec), func() { _ = a.LockSnapshot(rec.ID, !rec.Locked) }).Shrink(0)
@@ -565,7 +569,7 @@ func snapshotRestoreRowButton(c *ui.Context, label string, disabled bool, click 
 	})
 }
 
-// snapshotCompareRowButton 是每行的对比切换按钮，描边与强调色区别于轻操作。
+// snapshotCompareRowButton 打开当前记录的只读对比弹窗。
 func snapshotCompareRowButton(c *ui.Context, label string, active bool, click func()) ui.Element {
 	bg, fg, bdr := colSurface, colAccent, colBorder
 	if active {
@@ -732,126 +736,137 @@ func (a *App) snapshotNoteEditor(c *ui.Context, rec *model.Snapshot) {
 	})
 }
 
-// snapshotComparePanel shows the selected record against the adapter as it
-// is now: what a restore would change, field by field, and the outcome the
-// record keeps.
-func (a *App) snapshotComparePanel(c *ui.Context, row snapshotRow) {
-	rec := row.rec
-	// The display compares against the list the window already shows; a
-	// restore re-reads the machine for itself.
-	check, checkFound := a.cachedAdapterFor(rec)
-	width, _ := c.Size()
-	title := nsLabel("配置对比", "Comparison") + "    " + rec.Adapter.Name + "    " + rec.At.Format("2006-01-02 15:04:05")
-	nsSection(c, "split", title, "", func() {
-		nsAction(c, "close", nsLabel("关闭对比", "Close comparison"), func() { a.Snap.Selected = "" })
-	}, func() {
-		if !checkFound {
-			hint(c, nsLabel("网卡已不存在或被更换，无法对比当前状态。", "The adapter no longer exists or was replaced; cannot compare with the live state."))
-		} else {
-			diff := configsvc.Compare(stateTarget(check.Name, rec.Before), check)
-			tableW := min(width, 1320) - 2*windowPad - 2*panelPad - 4
-			if tableW < 260 {
-				tableW = 260
-			}
-			fieldW := localeWidth(112, 132)
-			verdictW := localeWidth(96, 116)
-			valW := (tableW - fieldW - verdictW) / 2
-			if valW < 120 {
-				valW = 120
-			}
-			var items []configsvc.Item
-			for _, it := range diff.Items {
-				if it.State != configsvc.StateSkipped {
-					items = append(items, it)
-				}
-			}
-			ui.Column(c).Border(1, colBorderSoft).Radius(ctrlRadius).Clip().Children(func() {
-				ui.Row(c).Height(30).AlignItems(ui.Center).Background(colSurfaceSubtle).
-					BorderWidth(0, 0, 1, 0).BorderColor(colBorderSoft).Children(func() {
-					headerCell := func(label string, width float32, grow bool) {
-						cell := ui.Box(c).PaddingX(10)
-						if grow {
-							cell = cell.Grow(1).MinWidth(0)
-						} else {
-							cell = cell.Width(width)
-						}
-						cell.Children(func() {
-							ui.Text(c, label).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).
-								SingleLine().Ellipsis("…").MinWidth(0)
-						})
+func (a *App) closeSnapshotComparison() {
+	a.Snap.Selected, a.Snap.comparison = "", nil
+}
+
+// 对比只使用打开时的记录副本和界面已读取的网卡，不触发恢复或现场查询。
+func (a *App) snapshotCompareDialog(c *ui.Context, rec *model.Snapshot, removed bool) {
+	w, h := c.Size()
+	width := min(float32(840), w-80)
+	open := true
+	closeDialog := a.closeSnapshotComparison
+	ui.Modal(c.Key("snapshot-compare-modal"), &open, func() {
+		ui.Column(c).Width(width).Gap(10).Children(func() {
+			ndDialogHeader(c, nsLabel("配置对比", "Comparison"), "", closeDialog)
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				nsIcon(c, "network", 16, colAccent)
+				nsTooltip(c, ui.Text(c, rec.Adapter.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontWeight(weightHeading).FontSize(bodySize).TextColor(colText), rec.Adapter.Name)
+				ui.Text(c, rec.At.Format("2006-01-02 15:04:05")).Font(monoFont).FontSize(hintSize).TextColor(colTextMuted).Shrink(0)
+			})
+			ui.Scroll(c).Key("compare:" + rec.ID).Label(nsLabel("配置对比内容", "Comparison details")).MaxHeight(max(100, h-212)).Children(func() {
+				ui.Column(c).Shrink(0).PaddingEnd(14).Gap(10).Children(func() {
+					if removed {
+						note(c, nsLabel("原记录已移除，当前显示打开时的内容。", "The record was removed. Showing the copy opened earlier."))
 					}
-					headerCell(nsLabel("字段", "Field"), fieldW, false)
-					headerCell(nsLabel("记录（恢复后）", "Record (after restore)"), valW, false)
-					headerCell(nsLabel("当前", "Current"), valW, false)
-					headerCell(nsLabel("判定", "Verdict"), verdictW, true)
+					a.snapshotCompareBody(c, rec, width-16)
 				})
-				for i, it := range items {
-					borderBottom := float32(1)
-					if i == len(items)-1 {
-						borderBottom = 0
+			})
+			ui.Row(c).Shrink(0).Justify(ui.End).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(colBorderSoft).Children(func() {
+				button(c, nsLabel("关闭对比", "Close comparison"), 0, closeDialog).AutoFocus()
+			})
+		})
+	})
+	if !open {
+		a.closeSnapshotComparison()
+	}
+}
+
+func (a *App) snapshotCompareBody(c *ui.Context, rec *model.Snapshot, tableW float32) {
+	check, checkFound := a.cachedAdapterFor(rec)
+	if !checkFound {
+		hint(c, nsLabel("网卡已不存在或被更换，无法对比当前状态。", "The adapter no longer exists or was replaced; cannot compare with the live state."))
+	} else {
+		diff := configsvc.Compare(stateTarget(check.Name, rec.Before), check)
+		fieldW := localeWidth(112, 132)
+		verdictW := localeWidth(96, 116)
+		valW := (tableW - fieldW - verdictW) / 2
+		var items []configsvc.Item
+		for _, it := range diff.Items {
+			if it.State != configsvc.StateSkipped {
+				items = append(items, it)
+			}
+		}
+		ui.Column(c).Shrink(0).Border(1, colBorderSoft).Radius(ctrlRadius).Clip().Children(func() {
+			ui.Row(c).MinHeight(30).AlignItems(ui.Center).Background(colSurfaceSubtle).
+				BorderWidth(0, 0, 1, 0).BorderColor(colBorderSoft).Children(func() {
+				headerCell := func(label string, width float32, grow bool) {
+					cell := ui.Box(c).Padding(5, 10)
+					if grow {
+						cell = cell.Grow(1).MinWidth(0)
+					} else {
+						cell = cell.Width(width)
 					}
-					targetBg, targetFg := colSurface, colText
-					actualBg, actualFg := colSurface, colText
-					verdictFg := colTextMuted
-					switch it.State {
-					case configsvc.StateDiffer:
-						targetBg, targetFg = colAccentSoft, colAccentSoftText
-						actualBg, actualFg = colDangerBg, colDanger
-						verdictFg = colDanger
-					case configsvc.StateUnknown:
-						targetBg, targetFg = colWarnBg, colWarn
-						actualBg, actualFg = colWarnBg, colWarn
-						verdictFg = colWarn
-					}
-					ui.Row(c).AlignItems(ui.Stretch).BorderWidth(0, 0, borderBottom, 0).BorderColor(colBorderSoft).Children(func() {
-						labelFg := colTextMuted
-						labelWeight := weightRegular
-						if it.State == configsvc.StateDiffer {
-							labelFg, labelWeight = colLabel, weightHeading
-						}
-						ui.Column(c).Width(fieldW).Padding(5, 10).Justify(ui.Center).Children(func() {
-							ui.Text(c, string(it.Field)).FontSize(bodySize - 1).FontWeight(labelWeight).TextColor(labelFg).
-								SingleLine().Ellipsis("…").MinWidth(0)
-						})
-						valueCell := func(text string, width float32, bg, fg ui.Color, grow bool) {
-							cell := ui.Column(c).Padding(5, 10).Justify(ui.Center).Background(bg).
-								BorderWidth(0, 0, 0, 1).BorderColor(colBorderSoft)
-							if grow {
-								cell = cell.Grow(1).MinWidth(0)
-							} else {
-								cell = cell.Width(width)
-							}
-							cell.Children(func() {
-								nsTooltip(c, ui.Text(c, text).FontSize(bodySize-1).TextColor(fg).SingleLine().Ellipsis("…").MinWidth(0), text)
-							})
-						}
-						valueCell(emptyDash(it.Target), valW, targetBg, targetFg, false)
-						valueCell(emptyDash(it.Actual), valW, actualBg, actualFg, false)
-						ui.Row(c).Grow(1).MinWidth(0).PaddingX(9).Gap(3).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, it.State.String()).FontSize(hintSize).TextColor(verdictFg).SingleLine()
-							if detail := strings.TrimSpace(it.Detail); detail != "" {
-								nsHelp(c, string(it.Field)+nsLabel("判定", " verdict"), detail)
-							}
-						})
+					cell.Children(func() {
+						ui.Text(c, label).FontSize(hintSize).FontWeight(weightHeading).TextColor(colLabel).
+							Wrap().MinWidth(0)
 					})
 				}
+				headerCell(nsLabel("字段", "Field"), fieldW, false)
+				headerCell(nsLabel("记录（恢复后）", "Record (after restore)"), valW, false)
+				headerCell(nsLabel("当前", "Current"), valW, false)
+				headerCell(nsLabel("判定", "Verdict"), verdictW, true)
 			})
-			if !diff.HasChanges() {
-				hint(c, nsLabel("当前配置与记录一致，恢复不会改动任何字段。", "The current configuration matches the record; restoring would change nothing."))
+			for i, it := range items {
+				borderBottom := float32(1)
+				if i == len(items)-1 {
+					borderBottom = 0
+				}
+				targetBg, targetFg := colSurface, colText
+				actualBg, actualFg := colSurface, colText
+				verdictFg := colTextMuted
+				switch it.State {
+				case configsvc.StateDiffer:
+					targetBg, targetFg = colAccentSoft, colAccentSoftText
+					actualBg, actualFg = colDangerBg, colDanger
+					verdictFg = colDanger
+				case configsvc.StateUnknown:
+					targetBg, targetFg = colWarnBg, colWarn
+					actualBg, actualFg = colWarnBg, colWarn
+					verdictFg = colWarn
+				}
+				ui.Row(c).AlignItems(ui.Stretch).BorderWidth(0, 0, borderBottom, 0).BorderColor(colBorderSoft).Children(func() {
+					labelFg := colTextMuted
+					labelWeight := weightRegular
+					if it.State == configsvc.StateDiffer {
+						labelFg, labelWeight = colLabel, weightHeading
+					}
+					ui.Column(c).Width(fieldW).Padding(5, 10).Justify(ui.Center).Children(func() {
+						ui.Text(c, string(it.Field)).FontSize(bodySize - 1).FontWeight(labelWeight).TextColor(labelFg).
+							Wrap().MinWidth(0)
+					})
+					valueCell := func(text string, bg, fg ui.Color) {
+						ui.Column(c).Width(valW).Padding(5, 10).Justify(ui.Center).Background(bg).
+							BorderWidth(0, 0, 0, 1).BorderColor(colBorderSoft).Children(func() {
+							ui.Text(c, emptyDash(text)).FontSize(bodySize - 1).TextColor(fg).Wrap().MinWidth(0)
+						})
+					}
+					valueCell(it.Target, targetBg, targetFg)
+					valueCell(it.Actual, actualBg, actualFg)
+					ui.Row(c).Grow(1).MinWidth(0).PaddingX(9).Gap(3).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, it.State.String()).FontSize(hintSize).TextColor(verdictFg).SingleLine()
+						if detail := strings.TrimSpace(it.Detail); detail != "" {
+							nsHelp(c, string(it.Field)+nsLabel("判定", " verdict"), detail)
+						}
+					})
+				})
 			}
+		})
+		if diff.AllMatch() && len(diff.Unverified()) == 0 {
+			hint(c, nsLabel("当前配置与记录一致，恢复不会改动任何字段。", "The current configuration matches the record; restoring would change nothing."))
 		}
-		meta := func() {
-			if rec.Target != nil {
-				hint(c, nsLabel("变更目标：", "Change target: ")+rec.Target.Summary()+nsLabel("；网关 ", "; gateways ")+strings.Join(rec.Target.GatewayAddresses(), ", "))
-			}
-			hint(c, nsLabel("恢复范围：", "Restore scope: ")+rec.Before.RestoreScope().String()+restoreCaveat(rec.Before))
-			hint(c, nsLabel("结果：", "Result: ")+emptyDash(rec.Result))
-			if len(rec.Involved) > 0 {
-				hint(c, nsLabel("涉及：", "Involved: ")+strings.Join(rec.Involved, "；"))
-			}
+	}
+	meta := func() {
+		if rec.Target != nil {
+			hint(c, nsLabel("变更目标：", "Change target: ")+rec.Target.Summary()+nsLabel("；网关 ", "; gateways ")+strings.Join(rec.Target.GatewayAddresses(), ", "))
 		}
-		ui.Column(c).Gap(3).Children(meta)
-	})
+		hint(c, nsLabel("恢复范围：", "Restore scope: ")+rec.Before.RestoreScope().String()+restoreCaveat(rec.Before))
+		hint(c, nsLabel("结果：", "Result: ")+emptyDash(rec.Result))
+		if len(rec.Involved) > 0 {
+			hint(c, nsLabel("涉及：", "Involved: ")+strings.Join(rec.Involved, "；"))
+		}
+	}
+	ui.Column(c).Gap(3).Children(meta)
 }
 
 // restoreCaveat names what a restore of the state leaves alone, and why:
